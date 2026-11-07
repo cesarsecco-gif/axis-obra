@@ -127,3 +127,7 @@ O repositório traz um modelo de workflow em `deploy/github-actions-deploy.yml`.
 - `VPS_PORT`: Porta SSH (padrão `22`)
 - `VPS_APP_DIR`: Caminho da pasta na VPS (ex: `/var/www/axis-obra`)
 
+
+## Versão
+
+A versão em execução aparece no menu lateral, abaixo de "Gestão de Engenharia" (mesmo sistema do AXIS Orçamento). Ela vem do `versao.json` na raiz: **a cada PR, adicione uma entrada no topo do `historico`** (na ordem real dos merges, mesmo que o número do PR seja menor que o anterior) com o número do PR, a data, os módulos alterados (`fotos`, `rdo`, `ocorrencias`, `cadastros`, `geral`) e as novidades. A versão fica `v PR.fotos.rdo.ocorrencias.cadastros.geral`; cada casa conta quantas vezes o módulo mudou e nunca zera. Clicar no número abre as novidades.

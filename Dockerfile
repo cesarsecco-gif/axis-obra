@@ -14,6 +14,7 @@ RUN npm --prefix frontend run build
 
 # 3. Copiar código do Backend e criar diretórios persistentes
 COPY backend/src ./backend/src
+COPY versao.json ./versao.json
 RUN mkdir -p /app/backend/data /app/backend/uploads
 
 ENV NODE_ENV=production
