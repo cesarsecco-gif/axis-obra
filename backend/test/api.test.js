@@ -547,3 +547,67 @@ test('somente Administrador atribui o perfil Administrador', async () => {
   // RH não altera o próprio perfil
   assert.equal((await api(`/api/roles/${role.data.key}`, { method: 'PUT', token: rh, body: { name: 'RH+' } })).status, 403);
 });
+
+test('excluir obra: somente ADMIN, exige o código e apaga registros e arquivos', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const proj = await api('/api/projects', {
+    method: 'POST',
+    token: admin,
+    body: { code: 'OBR-DEL-01', name: 'Obra para excluir', client: 'Teste', address: 'Rua A', city: 'Maringá', state: 'PR' }
+  });
+  assert.equal(proj.status, 201);
+  const pid = proj.data.id;
+
+  const photo = await api('/api/photos', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: pid, title: 'Foto', stage: 'ESTRUTURA', image_base64: `data:image/png;base64,${png}` }
+  });
+  assert.equal(photo.status, 201, JSON.stringify(photo.data));
+  const occ = await api('/api/occurrences', {
+    method: 'POST',
+    token: admin,
+    body: {
+      project_id: pid,
+      title: 'Ocorrência',
+      type: 'SEGURANCA',
+      severity: 'MEDIA',
+      description: 'Teste',
+      photos: [{ base64: `data:image/png;base64,${png}` }]
+    }
+  });
+  assert.equal(occ.status, 201, JSON.stringify(occ.data));
+
+  const uploads = path.join(tmpDir, 'uploads');
+  const photoFile = path.join(uploads, path.basename(photo.data.image_url));
+  assert.ok(fs.existsSync(photoFile));
+
+  // Quem não é Administrador não exclui (nem consulta o resumo)
+  await api(`/api/projects/${pid}/users`, { method: 'POST', token: admin, body: { user_id: 2 } });
+  const enc = await login('joao@axisobra.com.br');
+  assert.equal((await api(`/api/projects/${pid}`, { method: 'DELETE', token: enc, body: { confirm_code: 'OBR-DEL-01' } })).status, 403);
+  assert.equal((await api(`/api/projects/${pid}/delete-summary`, { token: enc })).status, 403);
+
+  const sum = await api(`/api/projects/${pid}/delete-summary`, { token: admin });
+  assert.equal(sum.status, 200);
+  assert.equal(sum.data.summary.photos, 1);
+  assert.equal(sum.data.summary.occurrences, 1);
+  assert.equal(sum.data.summary.occurrence_photos, 1);
+  assert.equal(sum.data.summary.files, 2);
+  assert.ok(sum.data.summary.files_bytes > 0);
+
+  // Sem o código correto, nada é apagado
+  assert.equal((await api(`/api/projects/${pid}`, { method: 'DELETE', token: admin })).status, 400);
+  assert.equal((await api(`/api/projects/${pid}`, { method: 'DELETE', token: admin, body: { confirm_code: 'ERRADO' } })).status, 400);
+  assert.ok(fs.existsSync(photoFile));
+
+  const del = await api(`/api/projects/${pid}`, { method: 'DELETE', token: admin, body: { confirm_code: 'obr-del-01' } });
+  assert.equal(del.status, 200, JSON.stringify(del.data));
+  assert.equal(del.data.summary.files_deleted, 2);
+  assert.ok(!fs.existsSync(photoFile));
+  assert.equal((await api(`/api/projects/${pid}/delete-summary`, { token: admin })).status, 404);
+  const occs = await api('/api/occurrences', { token: admin });
+  assert.ok(!occs.data.some((o) => o.project_id === pid));
+});

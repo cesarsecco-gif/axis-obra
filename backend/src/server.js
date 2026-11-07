@@ -787,13 +787,135 @@ app.put('/api/projects/:id', authenticate, (req, res) => {
   }
 });
 
-app.delete('/api/projects/:id', authenticate, (req, res) => {
-  const projectId = Number(req.params.id);
-  if (!canUserAccessProject(req.user, projectId)) {
-    return res.status(403).json({ error: 'Sem permissão para excluir esta obra.' });
+// ----------------------------------------------------------------------------
+// Exclusão de obra (somente Administrador)
+// Remove a obra e TUDO que pertence a ela: registros fotográficos, ocorrências
+// (com fotos e histórico), RDOs (com histórico), pluviometria e vínculos de equipe.
+// Os arquivos de imagem no armazenamento também são apagados.
+// Funcionários e equipamentos são cadastros reaproveitáveis: ficam sem obra vinculada.
+// ----------------------------------------------------------------------------
+const uploadFilePath = (url) =>
+  typeof url === 'string' && url.startsWith('/uploads/') ? path.join(uploadsDir, path.basename(url)) : null;
+
+// URLs de arquivos ainda usados fora da obra (para nunca apagar um arquivo compartilhado)
+function uploadUrlsInUse() {
+  const urls = new Set();
+  const add = (rows) => rows.forEach((r) => r.url && urls.add(r.url));
+  add(db.prepare('SELECT image_url AS url FROM photos').all());
+  add(db.prepare('SELECT image_url AS url FROM occurrence_photos').all());
+  add(db.prepare('SELECT avatar_url AS url FROM users UNION SELECT signature_url FROM users').all());
+  const rs = db.prepare('SELECT * FROM report_settings WHERE id = 1').get();
+  if (rs) ['banner_image_url', 'banner_logo_left_url', 'banner_logo_right_url'].forEach((k) => rs[k] && urls.add(rs[k]));
+  return urls;
+}
+
+function projectFileUrls(projectId) {
+  const rows = [
+    ...db.prepare('SELECT image_url AS url FROM photos WHERE project_id = ?').all(projectId),
+    ...db
+      .prepare(
+        'SELECT op.image_url AS url FROM occurrence_photos op JOIN occurrences o ON o.id = op.occurrence_id WHERE o.project_id = ?'
+      )
+      .all(projectId)
+  ];
+  return [...new Set(rows.map((r) => r.url).filter((u) => uploadFilePath(u)))];
+}
+
+function projectDeletionSummary(projectId) {
+  const count = (sql) => db.prepare(sql).get(projectId).c;
+  const files = projectFileUrls(projectId);
+  let bytes = 0;
+  let filesFound = 0;
+  for (const url of files) {
+    try {
+      bytes += fs.statSync(uploadFilePath(url)).size;
+      filesFound += 1;
+    } catch {
+      /* arquivo já não existe */
+    }
   }
-  db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
-  res.json({ success: true });
+  return {
+    photos: count('SELECT COUNT(*) AS c FROM photos WHERE project_id = ?'),
+    occurrences: count('SELECT COUNT(*) AS c FROM occurrences WHERE project_id = ?'),
+    occurrence_photos: count(
+      'SELECT COUNT(*) AS c FROM occurrence_photos op JOIN occurrences o ON o.id = op.occurrence_id WHERE o.project_id = ?'
+    ),
+    rdos: count('SELECT COUNT(*) AS c FROM rdo_records WHERE project_id = ?'),
+    pluviometry: count('SELECT COUNT(*) AS c FROM pluviometry WHERE project_id = ?'),
+    team_links: count('SELECT COUNT(*) AS c FROM project_users WHERE project_id = ?'),
+    employees_unlinked: count('SELECT COUNT(*) AS c FROM employees WHERE project_id = ?'),
+    equipments_unlinked: count('SELECT COUNT(*) AS c FROM equipments WHERE project_id = ?'),
+    files: filesFound,
+    files_bytes: bytes
+  };
+}
+
+function requireAdmin(req, res) {
+  if (perms.isAdminRole(req.role)) return true;
+  res.status(403).json({ error: 'Somente o Administrador pode excluir uma obra.' });
+  return false;
+}
+
+app.get('/api/projects/:id/delete-summary', authenticate, (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const projectId = Number(req.params.id);
+  const project = db.prepare('SELECT id, code, name FROM projects WHERE id = ?').get(projectId);
+  if (!project) return res.status(404).json({ error: 'Obra não encontrada.' });
+  res.json({ project, summary: projectDeletionSummary(projectId) });
+});
+
+app.delete('/api/projects/:id', authenticate, (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const projectId = Number(req.params.id);
+  const project = db.prepare('SELECT id, code, name FROM projects WHERE id = ?').get(projectId);
+  if (!project) return res.status(404).json({ error: 'Obra não encontrada.' });
+
+  // Confirmação forte: o código da obra precisa ser digitado exatamente
+  const typed = String((req.body && req.body.confirm_code) || '').trim().toUpperCase();
+  if (typed !== String(project.code).trim().toUpperCase()) {
+    return res.status(400).json({ error: `Para confirmar, digite o código da obra (${project.code}).` });
+  }
+
+  const summary = projectDeletionSummary(projectId);
+  const files = projectFileUrls(projectId);
+
+  db.exec('BEGIN');
+  try {
+    const run = (sql) => db.prepare(sql).run(projectId);
+    run('DELETE FROM occurrence_photos WHERE occurrence_id IN (SELECT id FROM occurrences WHERE project_id = ?)');
+    run('DELETE FROM occurrence_history WHERE occurrence_id IN (SELECT id FROM occurrences WHERE project_id = ?)');
+    run('DELETE FROM occurrences WHERE project_id = ?');
+    run('DELETE FROM photos WHERE project_id = ?');
+    run('DELETE FROM rdo_history WHERE rdo_id IN (SELECT id FROM rdo_records WHERE project_id = ?)');
+    run('DELETE FROM rdo_records WHERE project_id = ?');
+    run('DELETE FROM pluviometry WHERE project_id = ?');
+    run('DELETE FROM project_users WHERE project_id = ?');
+    run('UPDATE employees SET project_id = NULL WHERE project_id = ?');
+    run('UPDATE equipments SET project_id = NULL WHERE project_id = ?');
+    run('DELETE FROM projects WHERE id = ?');
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: `Falha ao excluir a obra: ${err.message}` });
+  }
+
+  // Arquivos: apaga só depois do banco confirmado, e nunca um arquivo ainda usado em outro lugar
+  const inUse = uploadUrlsInUse();
+  let filesDeleted = 0;
+  for (const url of files) {
+    if (inUse.has(url)) continue;
+    try {
+      fs.unlinkSync(uploadFilePath(url));
+      filesDeleted += 1;
+    } catch {
+      /* arquivo já não existia */
+    }
+  }
+
+  console.log(
+    `Obra excluída: ${project.code} — ${project.name} (id ${project.id}) por ${req.user.email}; ${filesDeleted} arquivo(s) removido(s).`
+  );
+  res.json({ success: true, project, summary: { ...summary, files_deleted: filesDeleted } });
 });
 
 // Manage users linked to a project

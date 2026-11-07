@@ -10,7 +10,9 @@ import {
   Check,
   X,
   Lock,
-  Briefcase
+  Briefcase,
+  Trash2,
+  AlertTriangle
 } from 'lucide-react';
 import { apiRequest, formatCurrency, formatDateBR, can } from '../api';
 
@@ -45,6 +47,48 @@ export default function ProjectsUsersView({
   const canEditProject = can(currentUser, 'PROJECTS', 'edit');
   const canLinkTeam = can(currentUser, 'PROJECTS', 'link_team');
   const allProjectsAccess = currentUser?.permissions === 'ALL' || currentUser?.role_info?.scope === 'ALL';
+  // Exclusão de obra: somente o Administrador
+  const isAdmin = currentUser?.permissions === 'ALL';
+
+  const [deleteTarget, setDeleteTarget] = useState(null); // { project, summary }
+  const [deleteCode, setDeleteCode] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [deleteNotice, setDeleteNotice] = useState('');
+
+  const openDeleteProject = async (proj) => {
+    setDeleteCode('');
+    setDeleteError('');
+    setDeleteTarget({ project: proj, summary: null });
+    try {
+      const data = await apiRequest(`/api/projects/${proj.id}/delete-summary`);
+      setDeleteTarget({ project: proj, summary: data.summary });
+    } catch (err) {
+      setDeleteError(err.message);
+    }
+  };
+
+  const handleDeleteProject = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      const data = await apiRequest(`/api/projects/${deleteTarget.project.id}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ confirm_code: deleteCode })
+      });
+      setDeleteNotice(
+        `Obra ${data.project.code} — ${data.project.name} excluída. ${data.summary.files_deleted} arquivo(s) removido(s) do armazenamento.`
+      );
+      setDeleteTarget(null);
+      await loadData();
+      if (onProjectsUpdated) onProjectsUpdated();
+    } catch (err) {
+      setDeleteError(err.message);
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const initialProjectForm = {
     code: '',
@@ -233,6 +277,15 @@ export default function ProjectsUsersView({
         </div>
       )}
 
+      {deleteNotice && (
+        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center justify-between gap-2">
+          <span>{deleteNotice}</span>
+          <button onClick={() => setDeleteNotice('')} className="text-emerald-600 hover:text-emerald-900">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <div className="text-center py-12 bg-white rounded-xl border border-slate-200 text-slate-500">
           Carregando obras e vínculos de usuários...
@@ -262,15 +315,26 @@ export default function ProjectsUsersView({
                       <p className="text-xs font-medium text-slate-500">Cliente: {proj.client}</p>
                     </div>
 
-                    {canEditProject && (
-                    <button
-                      onClick={() => openEditProject(proj)}
-                      className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
-                      title="Editar dados e avanço físico da obra"
-                    >
-                      <Edit3 className="w-4 h-4" />
-                    </button>
-                    )}
+                    <div className="flex items-center gap-1">
+                      {canEditProject && (
+                      <button
+                        onClick={() => openEditProject(proj)}
+                        className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
+                        title="Editar dados e avanço físico da obra"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      )}
+                      {isAdmin && (
+                      <button
+                        onClick={() => openDeleteProject(proj)}
+                        className="p-2 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition"
+                        title="Excluir obra e todos os seus registros"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                      )}
+                    </div>
                   </div>
 
                   {proj.description && (
@@ -465,6 +529,112 @@ export default function ProjectsUsersView({
                 })}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Excluir obra (somente Administrador) */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-rose-200 my-8">
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
+              <div className="flex items-start gap-3">
+                <div className="p-2 rounded-full bg-rose-100 text-rose-700">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900">Excluir obra</h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    <span className="font-mono font-bold">{deleteTarget.project.code}</span> — {deleteTarget.project.name}
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setDeleteTarget(null)} className="text-slate-400 hover:text-slate-600" disabled={deleting}>
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4 text-sm">
+              <p className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium">
+                Esta ação é permanente e não pode ser desfeita. A obra e todos os registros abaixo serão apagados,
+                inclusive os arquivos de imagem no armazenamento. Se precisar guardar algo, faça o backup antes.
+              </p>
+
+              {!deleteTarget.summary && !deleteError && (
+                <p className="text-xs text-slate-500">Levantando os registros da obra…</p>
+              )}
+
+              {deleteTarget.summary && (
+                <ul className="grid grid-cols-2 gap-2 text-xs">
+                  {[
+                    ['Registros fotográficos', deleteTarget.summary.photos],
+                    ['Ocorrências', deleteTarget.summary.occurrences],
+                    ['Fotos de ocorrências', deleteTarget.summary.occurrence_photos],
+                    ['RDOs', deleteTarget.summary.rdos],
+                    ['Registros de pluviometria', deleteTarget.summary.pluviometry],
+                    ['Vínculos de equipe', deleteTarget.summary.team_links]
+                  ].map(([label, n]) => (
+                    <li key={label} className="p-2.5 rounded-lg bg-slate-50 border border-slate-100 flex justify-between">
+                      <span className="text-slate-600">{label}</span>
+                      <strong className="text-slate-900">{n}</strong>
+                    </li>
+                  ))}
+                  <li className="col-span-2 p-2.5 rounded-lg bg-slate-50 border border-slate-100 flex justify-between">
+                    <span className="text-slate-600">Arquivos no armazenamento</span>
+                    <strong className="text-slate-900">
+                      {deleteTarget.summary.files} ({(deleteTarget.summary.files_bytes / (1024 * 1024)).toFixed(2)} MB)
+                    </strong>
+                  </li>
+                  {(deleteTarget.summary.employees_unlinked > 0 || deleteTarget.summary.equipments_unlinked > 0) && (
+                    <li className="col-span-2 text-slate-500">
+                      {deleteTarget.summary.employees_unlinked} funcionário(s) e {deleteTarget.summary.equipments_unlinked}{' '}
+                      equipamento(s) não são apagados: continuam cadastrados, apenas sem obra vinculada.
+                    </li>
+                  )}
+                </ul>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Para confirmar, digite o código da obra: <span className="font-mono">{deleteTarget.project.code}</span>
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={deleteCode}
+                  onChange={(e) => setDeleteCode(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono uppercase"
+                />
+              </div>
+
+              {deleteError && (
+                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                  {deleteError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(null)}
+                  disabled={deleting}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm font-medium hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteProject}
+                  disabled={
+                    deleting ||
+                    deleteCode.trim().toUpperCase() !== String(deleteTarget.project.code).trim().toUpperCase()
+                  }
+                  className="px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  {deleting ? 'Excluindo…' : 'Excluir obra definitivamente'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
