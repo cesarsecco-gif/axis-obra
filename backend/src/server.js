@@ -1784,6 +1784,30 @@ app.put('/api/report-settings', authenticate, upload.single('banner_file'), (req
   res.json(updated);
 });
 
+// Tamanho (bytes) do arquivo de uma foto em /uploads — permite acompanhar o uso de armazenamento.
+function uploadFileSize(imageUrl) {
+  if (!imageUrl || !String(imageUrl).startsWith('/uploads/')) return null;
+  try {
+    return fs.statSync(path.join(uploadsDir, path.basename(imageUrl))).size;
+  } catch {
+    return null;
+  }
+}
+const withFileSize = (row) => (row ? { ...row, file_size: uploadFileSize(row.image_url) } : row);
+
+// Remove o arquivo de uma foto substituída/excluída, se nenhum outro registro ainda o usa.
+function removeUnusedPhotoFile(imageUrl) {
+  if (!imageUrl || !String(imageUrl).startsWith('/uploads/')) return;
+  const stillUsed = db.prepare('SELECT 1 FROM photos WHERE image_url = ? LIMIT 1').get(imageUrl);
+  if (stillUsed) return;
+  try {
+    const fp = path.join(uploadsDir, path.basename(imageUrl));
+    if (fs.existsSync(fp)) fs.unlinkSync(fp);
+  } catch (err) {
+    console.error('Falha ao remover arquivo de foto:', err.message);
+  }
+}
+
 app.get('/api/photos', authenticate, (req, res) => {
   const { projectId, stage } = req.query;
   const accessible = req.accessibleProjectIds;
@@ -1815,7 +1839,7 @@ app.get('/api/photos', authenticate, (req, res) => {
 
   query += ' ORDER BY ph.taken_at DESC, ph.id DESC';
   const rows = db.prepare(query).all(...params);
-  res.json(rows);
+  res.json(rows.map(withFileSize));
 });
 
 app.post('/api/photos', authenticate, upload.single('image'), (req, res) => {
@@ -1886,7 +1910,7 @@ app.post('/api/photos', authenticate, upload.single('image'), (req, res) => {
     `)
     .get(Number(info.lastInsertRowid));
 
-  res.status(201).json(created);
+  res.status(201).json(withFileSize(created));
 });
 
 app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
@@ -1959,7 +1983,9 @@ app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
     `)
     .get(photoId);
 
-  res.json(updated);
+  if (imageUrl !== existing.image_url) removeUnusedPhotoFile(existing.image_url);
+
+  res.json(withFileSize(updated));
 });
 
 app.delete('/api/photos/:id', authenticate, (req, res) => {
@@ -1972,6 +1998,7 @@ app.delete('/api/photos/:id', authenticate, (req, res) => {
   }
 
   db.prepare('DELETE FROM photos WHERE id = ?').run(photoId);
+  removeUnusedPhotoFile(existing.image_url);
   res.json({ success: true });
 });
 
