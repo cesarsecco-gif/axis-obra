@@ -85,8 +85,15 @@ export async function compressPhoto(file, { maxDimension = PHOTO_MAX_DIMENSION, 
   }
 }
 
-// Celular/tablet: tela de toque como ponteiro principal.
+// Celular/tablet: qualquer tela de toque. Não basta '(pointer: coarse)': alguns Android
+// (ex.: Samsung com caneta/teclado) informam ponteiro principal 'fine'.
 export function isTouchDevice() {
-  if (typeof window === 'undefined' || !window.matchMedia) return false;
-  return window.matchMedia('(pointer: coarse)').matches;
+  if (typeof window === 'undefined') return false;
+  const nav = window.navigator || {};
+  if (nav.userAgentData && nav.userAgentData.mobile) return true;
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(nav.userAgent || '')) return true;
+  if (window.matchMedia && (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(any-pointer: coarse)').matches)) {
+    return true;
+  }
+  return (nav.maxTouchPoints || 0) > 0;
 }

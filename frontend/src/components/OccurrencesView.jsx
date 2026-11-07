@@ -39,6 +39,7 @@ import {
   Inbox
 } from 'lucide-react';
 import { apiRequest, formatDateBR, can } from '../api';
+import { isTouchDevice } from '../imageUtils';
 import OccurrenceFlowModal from './OccurrenceFlowModal';
 
 const COLOR_PALETTE = {
@@ -231,6 +232,9 @@ export default function OccurrencesView({
   const [quickPhotoItems, setQuickPhotoItems] = useState([]);
   const [quickPhotoUploading, setQuickPhotoUploading] = useState(false);
   const quickFileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
+  const quickCameraInputRef = useRef(null);
+  const showCameraButton = useMemo(() => isTouchDevice(), []);
 
   // Fluxo de atendimento (trilha + ações)
   const [flowTarget, setFlowTarget] = useState(null);
@@ -722,6 +726,7 @@ export default function OccurrencesView({
     }
     setPendingPhotos((prev) => [...prev, ...loaded]);
     if (fileInputRef.current) fileInputRef.current.value = '';
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
   };
 
   const handleDeleteExistingPhoto = async (photoId) => {
@@ -816,6 +821,7 @@ export default function OccurrencesView({
     }
     setQuickPhotoItems((prev) => [...prev, ...loaded]);
     if (quickFileInputRef.current) quickFileInputRef.current.value = '';
+    if (quickCameraInputRef.current) quickCameraInputRef.current.value = '';
   };
 
   const handleSaveQuickPhotos = async (e) => {
@@ -2765,14 +2771,34 @@ export default function OccurrencesView({
                     onChange={handleFilesSelected}
                     className="hidden"
                   />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition shrink-0"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    Selecionar Fotos
-                  </button>
+                  <input
+                    ref={cameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleFilesSelected}
+                    className="hidden"
+                  />
+                  <div className="flex items-center gap-2 shrink-0">
+                    {showCameraButton && (
+                      <button
+                        type="button"
+                        onClick={() => cameraInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold shadow-xs transition"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        Tirar Foto
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      {showCameraButton ? 'Galeria' : 'Selecionar Fotos'}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Fotos já salvas (em modo edição) */}
@@ -2964,6 +2990,26 @@ export default function OccurrencesView({
                     JPG, PNG, WEBP ou SVG • Registro Inicial, Tratativa ou Conclusão
                   </span>
                 </button>
+                {showCameraButton && (
+                  <>
+                    <input
+                      ref={quickCameraInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handleQuickFilesSelected}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => quickCameraInputRef.current?.click()}
+                      className="mt-2 w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-sm font-bold inline-flex items-center justify-center gap-2"
+                    >
+                      <Camera className="w-4 h-4" />
+                      Tirar foto com a câmera
+                    </button>
+                  </>
+                )}
               </div>
 
               {quickPhotoItems.length > 0 && (
