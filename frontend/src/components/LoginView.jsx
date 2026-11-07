@@ -222,8 +222,8 @@ export default function LoginView({ onLoggedIn }) {
       <div className="lg:w-7/12 p-8 lg:p-14 flex flex-col justify-between bg-gradient-to-br from-slate-900 via-slate-950 to-slate-900 border-b lg:border-b-0 lg:border-r border-slate-800">
         <div>
           <div className="inline-flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-amber-500 flex items-center justify-center text-slate-950 font-black text-xl shadow-lg shadow-amber-500/20">
-              AX
+            <div className="w-11 h-11 rounded-xl bg-white p-1 flex items-center justify-center shrink-0 shadow-lg shadow-amber-500/20">
+              <img src="/marca/icone-192.png" alt="AXIS" className="w-full h-full object-contain" />
             </div>
             <div>
               <h1 className="text-2xl font-black tracking-tight text-white">AXIS OBRA</h1>
@@ -266,7 +266,9 @@ export default function LoginView({ onLoggedIn }) {
       <div className="order-first lg:order-none lg:w-5/12 p-6 sm:p-8 lg:p-12 flex flex-col justify-center bg-slate-950">
         <div className="max-w-md w-full mx-auto space-y-6">
           <div className="flex items-center gap-2.5 lg:hidden">
-            <div className="w-9 h-9 rounded-xl bg-amber-500 flex items-center justify-center text-slate-950 font-black">AX</div>
+            <div className="w-9 h-9 rounded-xl bg-white p-1 flex items-center justify-center shrink-0">
+              <img src="/marca/icone-192.png" alt="AXIS" className="w-full h-full object-contain" />
+            </div>
             <span className="text-lg font-black tracking-tight">AXIS OBRA</span>
           </div>
           <div>

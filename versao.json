@@ -1,0 +1,7 @@
+{
+  "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR. Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
+  "historico": [
+    {"pr": 10, "data": "2026-11-07", "modulos": ["geral"], "novidades": ["Nova marca AXIS no menu lateral e no ícone da aba do navegador, a mesma do AXIS Orçamento", "Número da versão logo abaixo de Gestão de Engenharia. Clique nele para ver as novidades de cada atualização"]},
+    {"pr": 9, "data": "2026-11-07", "modulos": [], "novidades": ["Início da numeração (v9.0.0.0.0.0): versão em execução no menu lateral.", "Registro fotográfico: tamanho do arquivo, câmera no celular e compressão no upload"]}
+  ]
+}

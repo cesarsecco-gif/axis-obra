@@ -259,6 +259,54 @@ const PASSWORD_MIN = 6;
 // 0. AUTENTICAÇÃO
 // ============================================================================
 
+// ============================================================================
+// VERSÃO (mesmo sistema do AXIS Orçamento): v PR.fotos.rdo.ocorrencias.cadastros.geral, lida do versao.json
+// ============================================================================
+const VERSAO_MODULOS = [
+  ['fotos', 'Registro Fotográfico'],
+  ['rdo', 'Diário de Obras e Pluviometria'],
+  ['ocorrencias', 'Ocorrências'],
+  ['cadastros', 'Cadastros'],
+  ['geral', 'Geral']
+];
+
+function lerVersao() {
+  let hist = [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'versao.json'), 'utf8'));
+    hist = Array.isArray(raw.historico) ? raw.historico : [];
+  } catch {
+    return { numero: '', historico: [] };
+  }
+  hist = [...hist].sort((a, b) => (a.pr || 0) - (b.pr || 0));
+  const cont = Object.fromEntries(VERSAO_MODULOS.map(([k]) => [k, 0]));
+  const base = hist.length ? hist[0].pr || 0 : 0;
+  const saida = hist.map((h) => {
+    const mods = Array.isArray(h.modulos) ? h.modulos : [];
+    // o primeiro registro é o ponto de partida (tudo zero)
+    if ((h.pr || 0) > base) mods.forEach((m) => { if (m in cont) cont[m] += 1; });
+    return {
+      ...h,
+      numero: [h.pr || 0, ...VERSAO_MODULOS.map(([k]) => cont[k])].join('.'),
+      modulos_txt: VERSAO_MODULOS.filter(([k]) => mods.includes(k)).map(([, n]) => n)
+    };
+  });
+  saida.reverse();
+  return { numero: saida.length ? saida[0].numero : '', historico: saida };
+}
+
+const VERSAO_NUM = lerVersao();
+const VERSAO_COMMIT = String(process.env.SOURCE_COMMIT || process.env.GIT_COMMIT || '').slice(0, 7);
+const VERSAO_INICIO = new Date().toISOString();
+
+app.get('/api/versao', (_req, res) => {
+  res.json({ numero: VERSAO_NUM.numero, commit: VERSAO_COMMIT, iniciado_em: VERSAO_INICIO });
+});
+
+app.get('/api/novidades', (_req, res) => {
+  res.json(VERSAO_NUM);
+});
+
 // Healthcheck endpoint for Coolify / Docker
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'axis-obra', timestamp: new Date().toISOString() });

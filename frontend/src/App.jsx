@@ -31,6 +31,7 @@ import {
 import LoginView from './components/LoginView';
 import ChangePasswordModal from './components/ChangePasswordModal';
 import DashboardView from './components/DashboardView';
+import AppVersion from './components/AppVersion';
 
 // Módulos carregados sob demanda (reduz o tamanho do carregamento inicial)
 const PhotosView = lazy(() => import('./components/PhotosView'));
@@ -183,12 +184,13 @@ export default function App() {
       {/* Sidebar Desktop */}
       <aside className="hidden lg:flex lg:w-72 lg:flex-col bg-slate-950 text-white shrink-0 border-r border-slate-800">
         <div className="p-5 border-b border-slate-800 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500 flex items-center justify-center text-slate-950 font-black text-lg">
-            AX
+          <div className="w-10 h-10 rounded-xl bg-white p-1 flex items-center justify-center shrink-0">
+            <img src="/marca/icone-192.png" alt="AXIS" className="w-full h-full object-contain" />
           </div>
           <div>
             <h1 className="font-black text-lg tracking-tight leading-none">AXIS OBRA</h1>
             <span className="text-[11px] text-amber-400 font-semibold">Gestão de Engenharia</span>
+            <AppVersion />
           </div>
         </div>
 
@@ -280,8 +282,8 @@ export default function App() {
                   <Menu className="w-5 h-5" />
                 </button>
                 <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-lg bg-amber-500 flex items-center justify-center text-slate-950 font-black text-sm">
-                    AX
+                  <div className="w-8 h-8 rounded-lg bg-white p-1 flex items-center justify-center shrink-0">
+                    <img src="/marca/icone-192.png" alt="AXIS" className="w-full h-full object-contain" />
                   </div>
                   <div>
                     <h1 className="font-black text-sm tracking-tight text-slate-900 leading-none">
@@ -366,12 +368,13 @@ export default function App() {
               <div>
                 <div className="p-4 border-b border-slate-800 flex items-center justify-between">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-amber-500 flex items-center justify-center text-slate-950 font-black text-base">
-                      AX
+                    <div className="w-9 h-9 rounded-xl bg-white p-1 flex items-center justify-center shrink-0">
+                      <img src="/marca/icone-192.png" alt="AXIS" className="w-full h-full object-contain" />
                     </div>
                     <div>
                       <h2 className="font-black text-base tracking-tight leading-none">AXIS OBRA</h2>
                       <span className="text-[11px] text-amber-400 font-semibold">Gestão de Engenharia</span>
+                      <AppVersion />
                     </div>
                   </div>
                   <button
