@@ -25,9 +25,11 @@ import {
   ArrowDown,
   ArrowUp,
   FileText,
-  FileSpreadsheet
+  FileSpreadsheet,
+  HardDrive
 } from 'lucide-react';
 import { apiRequest, formatDateBR } from '../api';
+import { compressPhoto, formatBytes, isTouchDevice, PHOTO_MAX_DIMENSION } from '../imageUtils';
 import PhotoReportModal from './PhotoReportModal';
 
 // Classes completas (literais) para o Tailwind gerar o CSS das cores configuráveis.
@@ -167,6 +169,13 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
   const [selectedFile, setSelectedFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [generatedBase64, setGeneratedBase64] = useState('');
+  // Info da foto de substituição (edição): tamanho original x otimizado
+  const [selectedFileInfo, setSelectedFileInfo] = useState(null);
+  // Otimização das imagens em andamento (redimensionamento no navegador)
+  const [optimizing, setOptimizing] = useState(0);
+  // Dimensões (px) da imagem aberta no lightbox
+  const [lightboxDims, setLightboxDims] = useState(null);
+  const showCameraButton = useMemo(() => isTouchDevice(), []);
 
   useEffect(() => {
     if (!editingPhoto) {
@@ -207,6 +216,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     });
     setBatchItems([]);
     setSelectedFile(null);
+    setSelectedFileInfo(null);
     setGeneratedBase64('');
     setPreviewUrl('');
     setShowModal(true);
@@ -227,41 +237,60 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
       weather_condition: photo.weather_condition || 'SOL'
     });
     setSelectedFile(null);
+    setSelectedFileInfo(null);
     setGeneratedBase64('');
     setPreviewUrl(photo.image_url || '');
     setShowModal(true);
   };
 
-  // Handle selecting multiple files in Create Mode
-  const handleBatchFilesChange = (e) => {
+  const readAsDataURL = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+
+  // Handle selecting multiple files (or a camera capture) in Create Mode.
+  // Cada imagem é redimensionada/comprimida no navegador antes de entrar na fila.
+  const handleBatchFilesChange = async (e) => {
     const files = Array.from(e.target.files || []);
+    // Reset input so selecting the same file again works if needed
+    e.target.value = '';
     if (files.length === 0) return;
 
-    files.forEach((file, index) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const autoTitle =
-          cleanFileNameToTitle(file.name) ||
-          `Registro Fotográfico #${batchItems.length + index + 1}`;
+    setOptimizing((n) => n + files.length);
+    for (let index = 0; index < files.length; index++) {
+      const original = files[index];
+      try {
+        const result = await compressPhoto(original);
+        const preview = await readAsDataURL(result.file);
+        const autoTitle = cleanFileNameToTitle(original.name) || '';
         setBatchItems((prev) => [
           ...prev,
           {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`,
-            file,
+            file: result.file,
             base64: '',
-            previewUrl: reader.result,
-            title: autoTitle,
+            previewUrl: preview,
+            title: autoTitle || `Registro Fotográfico #${prev.length + 1}`,
             stage: form.default_stage || defaultStageCode,
             location_area: form.default_location_area || '',
-            description: ''
+            description: '',
+            originalSize: result.originalSize,
+            size: result.file.size,
+            width: result.width,
+            height: result.height,
+            compressed: result.compressed
           }
         ]);
-      };
-      reader.readAsDataURL(file);
-    });
-
-    // Reset input so selecting the same file again works if needed
-    e.target.value = '';
+      } catch (err) {
+        console.error('Falha ao preparar imagem:', err);
+        setError(`Não foi possível ler a imagem "${original.name}".`);
+      } finally {
+        setOptimizing((n) => n - 1);
+      }
+    }
   };
 
   const updateBatchItem = (itemId, field, value) => {
@@ -284,15 +313,30 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     );
   };
 
-  // Handle single file replacement in Edit Mode
-  const handleEditFileChange = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setSelectedFile(file);
-    setGeneratedBase64('');
-    const reader = new FileReader();
-    reader.onload = () => setPreviewUrl(reader.result);
-    reader.readAsDataURL(file);
+  // Handle single file replacement in Edit Mode (também otimiza a imagem)
+  const handleEditFileChange = async (e) => {
+    const original = e.target.files?.[0];
+    e.target.value = '';
+    if (!original) return;
+    setOptimizing((n) => n + 1);
+    try {
+      const result = await compressPhoto(original);
+      setSelectedFile(result.file);
+      setSelectedFileInfo({
+        originalSize: result.originalSize,
+        size: result.file.size,
+        width: result.width,
+        height: result.height,
+        compressed: result.compressed
+      });
+      setGeneratedBase64('');
+      setPreviewUrl(await readAsDataURL(result.file));
+    } catch (err) {
+      console.error('Falha ao preparar imagem:', err);
+      setError(`Não foi possível ler a imagem "${original.name}".`);
+    } finally {
+      setOptimizing((n) => n - 1);
+    }
   };
 
   const buildStampedSvgBase64 = ({ projectId, title, locationArea, stage, takenAt }) => {
@@ -364,6 +408,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
       takenAt: form.taken_at
     });
     setSelectedFile(null);
+    setSelectedFileInfo(null);
     setGeneratedBase64(b64);
     setPreviewUrl(b64);
   };
@@ -557,6 +602,12 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     });
   }, [photos, yearFilter, monthFilter, searchQuery, sortOrder]);
 
+  // Soma do tamanho dos arquivos (para acompanhar o armazenamento)
+  const filteredStorageBytes = useMemo(
+    () => filteredPhotos.reduce((sum, p) => sum + (Number(p.file_size) || 0), 0),
+    [filteredPhotos]
+  );
+
   // Group filtered photos according to groupBy mode
   const groupedPhotos = useMemo(() => {
     if (groupBy === 'NONE') {
@@ -634,7 +685,10 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
       >
         <div
           className="relative h-52 bg-slate-900 cursor-pointer group overflow-hidden"
-          onClick={() => setLightboxPhoto(photo)}
+          onClick={() => {
+            setLightboxDims(null);
+            setLightboxPhoto(photo);
+          }}
         >
           <img
             src={photo.image_url}
@@ -672,9 +726,20 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
               <Building2 className="w-3.5 h-3.5 text-amber-400" />
               {photo.project_code}
             </span>
-            <span className="inline-flex items-center gap-1 bg-slate-900/75 px-2 py-1 rounded">
-              <Calendar className="w-3.5 h-3.5 text-amber-400" />
-              {formatDateBR(photo.taken_at)}
+            <span className="inline-flex items-center gap-1.5">
+              {photo.file_size > 0 && (
+                <span
+                  className="inline-flex items-center gap-1 bg-slate-900/75 px-2 py-1 rounded"
+                  title="Tamanho do arquivo armazenado"
+                >
+                  <HardDrive className="w-3.5 h-3.5 text-amber-400" />
+                  {formatBytes(photo.file_size)}
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1 bg-slate-900/75 px-2 py-1 rounded">
+                <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                {formatDateBR(photo.taken_at)}
+              </span>
             </span>
           </div>
         </div>
@@ -905,6 +970,13 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
             <div className="text-xs text-slate-500 font-medium">
               Exibindo <strong>{filteredPhotos.length}</strong> registro(s) em{' '}
               <strong>{groupedPhotos.length}</strong> período(s)/grupo(s)
+              {filteredStorageBytes > 0 && (
+                <span className="ml-2 inline-flex items-center gap-1 text-slate-600" title="Soma do tamanho dos arquivos das fotos exibidas">
+                  <HardDrive className="w-3.5 h-3.5 text-amber-600" />
+                  <strong>{formatBytes(filteredStorageBytes)}</strong> em arquivos
+                  {filteredPhotos.length > 0 && <> (média {formatBytes(filteredStorageBytes / filteredPhotos.length)}/foto)</>}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -1138,7 +1210,42 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                           Clique caso queira enviar uma nova foto para substituir a atual
                         </span>
                       </label>
+                      {showCameraButton && (
+                        <>
+                          <input
+                            id="photo-edit-camera-input"
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            onChange={handleEditFileChange}
+                            className="hidden"
+                          />
+                          <label
+                            htmlFor="photo-edit-camera-input"
+                            className="mt-3 cursor-pointer inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-amber-400 text-sm font-semibold"
+                          >
+                            <Camera className="w-4 h-4" />
+                            Tirar foto com a câmera
+                          </label>
+                        </>
+                      )}
                     </div>
+
+                    {optimizing > 0 && (
+                      <p className="text-xs font-semibold text-amber-700">Otimizando imagem...</p>
+                    )}
+                    {selectedFileInfo && (
+                      <p className="text-xs text-slate-500">
+                        Nova foto: <strong>{formatBytes(selectedFileInfo.size)}</strong>
+                        {selectedFileInfo.width && ` • ${selectedFileInfo.width} × ${selectedFileInfo.height} px`}
+                        {selectedFileInfo.compressed && ` (original ${formatBytes(selectedFileInfo.originalSize)})`}
+                      </p>
+                    )}
+                    {!selectedFileInfo && !generatedBase64 && editingPhoto.file_size > 0 && (
+                      <p className="text-xs text-slate-500">
+                        Foto atual: <strong>{formatBytes(editingPhoto.file_size)}</strong>
+                      </p>
+                    )}
 
                     {previewUrl && (
                       <div className="mt-3 relative rounded-xl overflow-hidden border border-slate-200 h-44 bg-slate-900">
@@ -1280,7 +1387,35 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                           Você pode selecionar múltiplos arquivos (Ctrl/Shift ou galeria do celular) e editar os dados de cada foto abaixo.
                         </span>
                       </label>
+                      {showCameraButton && (
+                        <>
+                          <input
+                            id="photo-batch-camera-input"
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            onChange={handleBatchFilesChange}
+                            className="hidden"
+                          />
+                          <label
+                            htmlFor="photo-batch-camera-input"
+                            className="mt-3 cursor-pointer inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 text-amber-400 text-sm font-bold"
+                          >
+                            <Camera className="w-4 h-4" />
+                            Tirar foto com a câmera
+                          </label>
+                        </>
+                      )}
                     </div>
+                    <p className="text-[11px] text-slate-500">
+                      As fotos são redimensionadas automaticamente (lado maior até {PHOTO_MAX_DIMENSION} px, JPEG) antes do envio,
+                      mantendo qualidade de impressão no relatório fotográfico.
+                    </p>
+                    {optimizing > 0 && (
+                      <p className="text-xs font-semibold text-amber-700">
+                        Otimizando {optimizing} foto(s)...
+                      </p>
+                    )}
                   </div>
 
                   {/* 3. Lista de Fotos Selecionadas com Edição Individual */}
@@ -1315,6 +1450,16 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                               <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/80 text-amber-400 font-mono text-[11px] font-bold">
                                 Foto #{idx + 1}
                               </span>
+                              {item.size > 0 && (
+                                <span
+                                  className="absolute bottom-2 left-2 right-2 px-2 py-0.5 rounded bg-slate-900/80 text-white text-[10px] font-medium text-center"
+                                  title={item.compressed ? `Original: ${formatBytes(item.originalSize)}` : 'Arquivo enviado sem alteração'}
+                                >
+                                  {formatBytes(item.size)}
+                                  {item.width ? ` • ${item.width}×${item.height}` : ''}
+                                  {item.compressed && ` (era ${formatBytes(item.originalSize)})`}
+                                </span>
+                              )}
                             </div>
 
                             {/* Individual Fields */}
@@ -1418,7 +1563,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                   </button>
                   <button
                     type="submit"
-                    disabled={submitting}
+                    disabled={submitting || optimizing > 0}
                     className="px-5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-sm shadow-sm disabled:opacity-50"
                   >
                     {submitting
@@ -1451,6 +1596,9 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                 src={lightboxPhoto.image_url}
                 alt={lightboxPhoto.title}
                 className="max-h-[65vh] w-auto object-contain"
+                onLoad={(e) =>
+                  setLightboxDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
+                }
               />
               <div className="absolute top-4 right-4 flex items-center gap-2">
                 <button
@@ -1488,6 +1636,13 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
               </p>
               {lightboxPhoto.description && (
                 <p className="text-sm text-slate-300 pt-1 leading-relaxed">{lightboxPhoto.description}</p>
+              )}
+              {(lightboxPhoto.file_size > 0 || lightboxDims) && (
+                <p className="text-xs text-slate-400 pt-1 inline-flex items-center gap-1.5">
+                  <HardDrive className="w-3.5 h-3.5 text-amber-400" />
+                  Arquivo: {lightboxPhoto.file_size > 0 ? formatBytes(lightboxPhoto.file_size) : '—'}
+                  {lightboxDims && ` • ${lightboxDims.w} × ${lightboxDims.h} px`}
+                </p>
               )}
             </div>
           </div>

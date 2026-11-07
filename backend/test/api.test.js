@@ -320,6 +320,30 @@ test('arquivos enviados são servidos com cabeçalhos de proteção', async () =
   assert.match(res.headers.get('content-security-policy') || '', /sandbox/);
 });
 
+test('registro fotográfico informa o tamanho do arquivo e remove o arquivo ao excluir', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const created = await api('/api/photos', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: 1, title: 'Teste tamanho', stage: 'ESTRUTURA', image_base64: `data:image/png;base64,${png}` }
+  });
+  assert.equal(created.status, 201);
+  const expected = Buffer.from(png, 'base64').length;
+  assert.equal(created.data.file_size, expected);
+
+  const list = await api('/api/photos?projectId=1', { token: admin });
+  const row = list.data.find((p) => p.id === created.data.id);
+  assert.equal(row.file_size, expected);
+
+  const filePath = path.join(tmpDir, 'uploads', path.basename(created.data.image_url));
+  assert.ok(fs.existsSync(filePath));
+  const del = await api(`/api/photos/${created.data.id}`, { method: 'DELETE', token: admin });
+  assert.equal(del.status, 200);
+  assert.ok(!fs.existsSync(filePath), 'arquivo da foto excluída deveria ser removido');
+});
+
 test('restaurar campos padrão de ocorrência (rota que faltava)', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const res = await api('/api/occurrence-params/reset', { method: 'POST', token: admin });
