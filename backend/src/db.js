@@ -317,6 +317,7 @@ function initDatabase() {
   ensureRdoColumns();
   ensureEmployeeColumns();
   ensureOccurrenceColumns();
+  ensureOccurrenceFlowTables();
   ensureUserColumns();
   ensureProjectUserColumns();
   ensureSystemRoles();
@@ -324,6 +325,7 @@ function initDatabase() {
   ensureRdoFolioIndex();
   seedOccurrenceParamsIfEmpty();
   seedPhotoStagesIfEmpty();
+  ensureFlowStatusParam();
   seedReportSettingsIfEmpty();
   const freshDatabase = seedIfEmpty();
   // Dados extras de demonstração só são criados em banco novo — nunca alteram dados reais de produção.
@@ -428,13 +430,75 @@ function ensureOccurrenceColumns() {
   const additions = [
     ['due_date', "TEXT DEFAULT ''"],
     ['resolved_at', "TEXT DEFAULT ''"],
-    ['updated_at', "TEXT DEFAULT ''"]
+    ['updated_at', "TEXT DEFAULT ''"],
+    // Responsável atual pelo atendimento (fluxo de atendimento). Vazio = está com o dono.
+    ['assigned_to', 'INTEGER']
   ];
   for (const [colName, colDef] of additions) {
     if (!cols.includes(colName)) {
       db.exec(`ALTER TABLE occurrences ADD COLUMN ${colName} ${colDef};`);
     }
   }
+}
+
+// Fluxo de atendimento: etapas (cada passagem da ocorrência para um responsável) e alertas aos usuários.
+function ensureOccurrenceFlowTables() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS occurrence_steps (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      occurrence_id INTEGER NOT NULL,
+      seq INTEGER NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'ASSIGN',
+      from_user_id INTEGER,
+      from_user_name TEXT DEFAULT '',
+      to_user_id INTEGER,
+      to_user_name TEXT DEFAULT '',
+      guidance TEXT DEFAULT '',
+      priority TEXT DEFAULT 'NORMAL',
+      due_date TEXT DEFAULT '',
+      received_at TEXT NOT NULL,
+      viewed_at TEXT DEFAULT '',
+      responded_at TEXT DEFAULT '',
+      outcome TEXT DEFAULT '',
+      response TEXT DEFAULT '',
+      overdue_notified INTEGER DEFAULT 0,
+      FOREIGN KEY (occurrence_id) REFERENCES occurrences(id) ON DELETE CASCADE,
+      FOREIGN KEY (from_user_id) REFERENCES users(id) ON DELETE SET NULL,
+      FOREIGN KEY (to_user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_occ_steps_occ ON occurrence_steps(occurrence_id);
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      occurrence_id INTEGER,
+      project_id INTEGER,
+      kind TEXT NOT NULL,
+      message TEXT NOT NULL,
+      actor_name TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      read_at TEXT DEFAULT '',
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (occurrence_id) REFERENCES occurrences(id) ON DELETE CASCADE,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read_at);
+  `);
+  const photoCols = db.prepare("PRAGMA table_info('occurrence_photos')").all().map((c) => c.name);
+  if (!photoCols.includes('step_id')) db.exec('ALTER TABLE occurrence_photos ADD COLUMN step_id INTEGER;');
+}
+
+// Status usado quando o responsável devolve a ocorrência ao dono (bancos já existentes também recebem).
+function ensureFlowStatusParam() {
+  const exists = db
+    .prepare("SELECT 1 FROM occurrence_params WHERE group_key = 'STATUS' AND code = 'AGUARDANDO_VALIDACAO'")
+    .get();
+  if (exists) return;
+  const maxOrder = db.prepare("SELECT MAX(sort_order) as m FROM occurrence_params WHERE group_key = 'STATUS'").get().m || 0;
+  db.prepare(
+    `INSERT INTO occurrence_params (group_key, code, label, color, is_resolved, is_critical, sort_order)
+     VALUES ('STATUS', 'AGUARDANDO_VALIDACAO', 'Aguardando Validação', 'purple', 0, 0, ?)`
+  ).run(maxOrder + 1);
 }
 
 function ensureOccurrenceSeedExtras() {
@@ -750,7 +814,8 @@ function seedOccurrenceParamsIfEmpty() {
     ['STATUS', 'ABERTA', 'Aberta', 'rose', 0, 0, 1],
     ['STATUS', 'EM_ANDAMENTO', 'Em Tratamento', 'amber', 0, 0, 2],
     ['STATUS', 'AGUARDANDO_TERCEIRO', 'Aguardando Fornecedor / Projetista', 'sky', 0, 0, 3],
-    ['STATUS', 'RESOLVIDA', 'Resolvida / Concluída', 'emerald', 1, 0, 4]
+    ['STATUS', 'AGUARDANDO_VALIDACAO', 'Aguardando Validação', 'purple', 0, 0, 4],
+    ['STATUS', 'RESOLVIDA', 'Resolvida / Concluída', 'emerald', 1, 0, 5]
   ];
 
   // 4. Setor / Frente de Serviço (SECTOR)
@@ -1125,6 +1190,7 @@ module.exports = {
   isLegacyHash,
   seedOccurrenceParamsIfEmpty,
   seedPhotoStagesIfEmpty,
+  ensureFlowStatusParam,
   dataDir,
   uploadsDir
 };

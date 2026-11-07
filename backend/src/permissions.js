@@ -209,6 +209,10 @@ const ROUTE_RULES = [
   { method: 'POST', re: /^\/api\/rdo$/, module: 'RDO', action: null },
   { re: /^\/api\/rdo/, module: 'RDO' },
 
+  // Alertas do próprio usuário
+  { re: /^\/api\/notifications/, open: true },
+  // Fluxo de atendimento: basta ver o módulo; a rota confere se o usuário é o dono, o responsável ou admin
+  { re: /^\/api\/occurrences\/\d+\/(flow|steps|assignable-users)/, module: 'OCCURRENCES', action: 'view' },
   { method: 'POST', re: /^\/api\/occurrences\/\d+\/photos$/, module: 'OCCURRENCES', action: 'edit' },
   { re: /^\/api\/(occurrences|occurrence-photos)/, module: 'OCCURRENCES' },
   { re: /^\/api\/employees/, module: 'EMPLOYEES' },
