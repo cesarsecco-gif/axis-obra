@@ -178,6 +178,8 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
   const canEditOcc = can(currentUser, 'OCCURRENCES', 'edit');
   const canDeleteOcc = can(currentUser, 'OCCURRENCES', 'delete');
   const canChangeStatus = can(currentUser, 'OCCURRENCES', 'change_status');
+  // Somente quem abriu a ocorrência ou um administrador pode alterá-la
+  const ownsOcc = (item) => currentUser?.permissions === 'ALL' || Number(item?.user_id) === Number(currentUser?.id);
   const canEditFields = can(currentUser, 'SETTINGS', 'edit');
   const [activeView, setActiveView] = useState('LIST'); // 'LIST' | 'REPORT' | 'PARAMS'
   const [occurrences, setOccurrences] = useState([]);
@@ -2369,7 +2371,7 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
                       {/* Quick Actions */}
                       <div className="flex lg:flex-col items-center lg:items-end justify-between gap-2 shrink-0 border-t lg:border-t-0 pt-3 lg:pt-0 border-slate-100">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {canEditOcc && (
+                          {canEditOcc && ownsOcc(item) && (
                           <button
                             type="button"
                             onClick={() => openQuickPhotoModal(item)}
@@ -2381,7 +2383,7 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
                           </button>
                           )}
 
-                          {!resolved && canChangeStatus && (
+                          {!resolved && canChangeStatus && ownsOcc(item) && (
                             <button
                               onClick={() => handleQuickStatus(item, 'RESOLVIDA')}
                               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
@@ -2390,7 +2392,7 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
                               Marcar Resolvida
                             </button>
                           )}
-                          {item.status === 'ABERTA' && canChangeStatus && (
+                          {item.status === 'ABERTA' && canChangeStatus && ownsOcc(item) && (
                             <button
                               onClick={() => handleQuickStatus(item, 'EM_ANDAMENTO')}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-semibold transition"
@@ -2401,7 +2403,7 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
                         </div>
 
                         <div className="flex items-center gap-1">
-                          {canEditOcc && (
+                          {canEditOcc && ownsOcc(item) && (
                           <button
                             onClick={() => openEditModal(item)}
                             className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
@@ -2410,7 +2412,7 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
                             <Edit3 className="w-4 h-4" />
                           </button>
                           )}
-                          {canDeleteOcc && (
+                          {canDeleteOcc && ownsOcc(item) && (
                           <button
                             onClick={() => handleDelete(item.id)}
                             className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"

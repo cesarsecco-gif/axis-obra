@@ -477,12 +477,65 @@ test('alterar status de ocorrência exige a ação especial', async () => {
     body: { name: 'Apontador Teste', email: 'apontador@exemplo.com', password: 'apont123', role: role.data.key, assignments: [{ project_id: 1 }] }
   });
   const t = await login('apontador@exemplo.com', 'apont123');
-  const list = await api('/api/occurrences?projectId=1', { token: t });
-  const occ = list.data.find((o) => o.status !== 'RESOLVIDA');
+  const created = await api('/api/occurrences', {
+    method: 'POST',
+    token: t,
+    body: { project_id: 1, title: 'Buraco na pista', type: 'SEGURANCA', severity: 'MEDIA', description: 'Teste' }
+  });
+  assert.equal(created.status, 201);
+  const occ = created.data;
   const res = await api(`/api/occurrences/${occ.id}`, { method: 'PUT', token: t, body: { ...occ, status: 'RESOLVIDA' } });
   assert.equal(res.status, 403);
   const ok = await api(`/api/occurrences/${occ.id}`, { method: 'PUT', token: t, body: { ...occ, title: occ.title + ' (rev)' } });
   assert.equal(ok.status, 200);
+});
+
+test('ocorrência só pode ser alterada por quem a abriu ou por um administrador', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const role = await api('/api/roles', {
+    method: 'POST',
+    token: admin,
+    body: { name: 'Fiscal Campo', permissions: { OCCURRENCES: { view: true, create: true, edit: true, delete: true } } }
+  });
+  for (const [name, email] of [['Autor Ocorrência', 'autor@exemplo.com'], ['Outro Usuário', 'outro@exemplo.com']]) {
+    await api('/api/users', {
+      method: 'POST',
+      token: admin,
+      body: { name, email, password: 'senha123', role: role.data.key, assignments: [{ project_id: 1 }] }
+    });
+  }
+  const autor = await login('autor@exemplo.com', 'senha123');
+  const outro = await login('outro@exemplo.com', 'senha123');
+  const created = await api('/api/occurrences', {
+    method: 'POST',
+    token: autor,
+    body: { project_id: 1, title: 'Sinalização faltando', type: 'SEGURANCA', severity: 'ALTA', description: 'Placa caída' }
+  });
+  assert.equal(created.status, 201);
+  const occ = created.data;
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  // Outro usuário da mesma obra, mesmo com permissão de editar/excluir, é barrado
+  const body = { ...occ, title: 'Alterado por outro' };
+  assert.equal((await api(`/api/occurrences/${occ.id}`, { method: 'PUT', token: outro, body })).status, 403);
+  assert.equal(
+    (await api(`/api/occurrences/${occ.id}/photos`, { method: 'POST', token: outro, body: { photos: [{ base64: `data:image/png;base64,${png}` }] } })).status,
+    403
+  );
+  assert.equal((await api(`/api/occurrences/${occ.id}`, { method: 'DELETE', token: outro })).status, 403);
+  // Ver continua liberado
+  const list = await api('/api/occurrences?projectId=1', { token: outro });
+  assert.ok(list.data.some((o) => o.id === occ.id));
+
+  // Autor edita e anexa foto; administrador também edita
+  assert.equal((await api(`/api/occurrences/${occ.id}`, { method: 'PUT', token: autor, body: { ...occ, title: 'Rev autor' } })).status, 200);
+  const ph = await api(`/api/occurrences/${occ.id}/photos`, { method: 'POST', token: autor, body: { photos: [{ base64: `data:image/png;base64,${png}` }] } });
+  assert.equal(ph.status, 201);
+  const photoId = ph.data.photos[0].id;
+  assert.equal((await api(`/api/occurrence-photos/${photoId}`, { method: 'DELETE', token: outro })).status, 403);
+  assert.equal((await api(`/api/occurrences/${occ.id}`, { method: 'PUT', token: admin, body: { ...occ, title: 'Rev admin' } })).status, 200);
+  assert.equal((await api(`/api/occurrences/${occ.id}`, { method: 'DELETE', token: autor })).status, 200);
 });
 
 test('conta criada por convite: código do e-mail cria a senha e encerra o convite pendente', async () => {

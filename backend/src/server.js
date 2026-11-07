@@ -2039,6 +2039,10 @@ const saveBase64Image = (dataUrl, prefix = 'occ') => {
   return `/uploads/${filename}`;
 };
 
+// Somente quem abriu a ocorrência ou um administrador pode alterá-la (editar, mudar status, fotos, excluir).
+const canManageOccurrence = (req, occ) => perms.isAdminRole(req.role) || Number(occ.user_id) === Number(req.user.id);
+const OCC_OWNER_ONLY = 'Somente quem abriu a ocorrência ou um administrador pode alterá-la.';
+
 const logOccurrenceHistory = (occId, user, fromStatus, toStatus, note) => {
   db.prepare(
     `INSERT INTO occurrence_history (occurrence_id, user_id, user_name, from_status, to_status, note)
@@ -2169,6 +2173,7 @@ app.put('/api/occurrences/:id', authenticate, (req, res) => {
   if (!canUserAccessProject(req.user, existing.project_id)) {
     return res.status(403).json({ error: 'Sem permissão.' });
   }
+  if (!canManageOccurrence(req, existing)) return res.status(403).json({ error: OCC_OWNER_ONLY });
 
   const {
     title,
@@ -2238,6 +2243,7 @@ app.delete('/api/occurrences/:id', authenticate, (req, res) => {
   if (!canUserAccessProject(req.user, existing.project_id)) {
     return res.status(403).json({ error: 'Sem permissão.' });
   }
+  if (!canManageOccurrence(req, existing)) return res.status(403).json({ error: OCC_OWNER_ONLY });
 
   const photos = db.prepare('SELECT image_url FROM occurrence_photos WHERE occurrence_id = ?').all(occId);
   db.prepare('DELETE FROM occurrence_photos WHERE occurrence_id = ?').run(occId);
@@ -2262,6 +2268,7 @@ app.post('/api/occurrences/:id/photos', authenticate, (req, res) => {
   if (!canUserAccessProject(req.user, existing.project_id)) {
     return res.status(403).json({ error: 'Sem permissão.' });
   }
+  if (!canManageOccurrence(req, existing)) return res.status(403).json({ error: OCC_OWNER_ONLY });
 
   const { photos } = req.body;
   if (!Array.isArray(photos) || photos.length === 0) {
@@ -2288,10 +2295,11 @@ app.put('/api/occurrence-photos/:photoId', authenticate, (req, res) => {
   const photoId = Number(req.params.photoId);
   const photo = db.prepare('SELECT * FROM occurrence_photos WHERE id = ?').get(photoId);
   if (!photo) return res.status(404).json({ error: 'Foto não encontrada.' });
-  const occ = db.prepare('SELECT project_id FROM occurrences WHERE id = ?').get(photo.occurrence_id);
+  const occ = db.prepare('SELECT project_id, user_id FROM occurrences WHERE id = ?').get(photo.occurrence_id);
   if (!occ || !canUserAccessProject(req.user, occ.project_id)) {
     return res.status(403).json({ error: 'Sem permissão.' });
   }
+  if (!canManageOccurrence(req, occ)) return res.status(403).json({ error: OCC_OWNER_ONLY });
   const { caption, phase } = req.body;
   db.prepare('UPDATE occurrence_photos SET caption = ?, phase = ? WHERE id = ?').run(
     caption !== undefined ? caption : photo.caption,
@@ -2305,10 +2313,11 @@ app.delete('/api/occurrence-photos/:photoId', authenticate, (req, res) => {
   const photoId = Number(req.params.photoId);
   const photo = db.prepare('SELECT * FROM occurrence_photos WHERE id = ?').get(photoId);
   if (!photo) return res.status(404).json({ error: 'Foto não encontrada.' });
-  const occ = db.prepare('SELECT project_id FROM occurrences WHERE id = ?').get(photo.occurrence_id);
+  const occ = db.prepare('SELECT project_id, user_id FROM occurrences WHERE id = ?').get(photo.occurrence_id);
   if (!occ || !canUserAccessProject(req.user, occ.project_id)) {
     return res.status(403).json({ error: 'Sem permissão.' });
   }
+  if (!canManageOccurrence(req, occ)) return res.status(403).json({ error: OCC_OWNER_ONLY });
   db.prepare('DELETE FROM occurrence_photos WHERE id = ?').run(photoId);
   try {
     const fp = path.join(uploadsDir, path.basename(photo.image_url || ''));
