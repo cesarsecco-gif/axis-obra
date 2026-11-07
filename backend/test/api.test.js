@@ -344,6 +344,22 @@ test('registro fotográfico informa o tamanho do arquivo e remove o arquivo ao e
   assert.ok(!fs.existsSync(filePath), 'arquivo da foto excluída deveria ser removido');
 });
 
+test('fotos novas enviadas ao editar uma ocorrência são salvas', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const list = await api('/api/occurrences', { token: admin });
+  const count = (list.data.find((o) => o.id === 1)?.photos || []).length;
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const r = await api('/api/occurrences/1', {
+    method: 'PUT',
+    token: admin,
+    body: { photos: [{ base64: `data:image/png;base64,${png}`, caption: 'Foto da câmera', phase: 'TRATATIVA' }] }
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.photos.length, count + 1);
+  assert.equal(r.data.photos[r.data.photos.length - 1].caption, 'Foto da câmera');
+});
+
 test('restaurar campos padrão de ocorrência (rota que faltava)', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const res = await api('/api/occurrence-params/reset', { method: 'POST', token: admin });

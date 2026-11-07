@@ -2397,7 +2397,8 @@ app.put('/api/occurrences/:id', authenticate, (req, res) => {
     responsible,
     due_date,
     resolved_at,
-    status_note
+    status_note,
+    photos
   } = req.body;
 
   const newStatus = status || existing.status;
@@ -2443,6 +2444,17 @@ app.put('/api/occurrences/:id', authenticate, (req, res) => {
     new Date().toISOString(),
     occId
   );
+
+  // Fotos novas anexadas no formulário de edição (galeria ou câmera).
+  if (Array.isArray(photos) && photos.length > 0) {
+    const ins = db.prepare(
+      'INSERT INTO occurrence_photos (occurrence_id, user_id, image_url, caption, phase) VALUES (?, ?, ?, ?, ?)'
+    );
+    photos.slice(0, 20).forEach((ph) => {
+      const url = saveBase64Image(ph?.base64);
+      if (url) ins.run(occId, req.user.id, url, ph.caption || '', ph.phase || 'REGISTRO');
+    });
+  }
 
   if (newStatus !== existing.status) {
     logOccurrenceHistory(occId, req.user, existing.status, newStatus, status_note || '');
