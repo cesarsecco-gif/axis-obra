@@ -132,6 +132,16 @@ Upload múltiplo de fotos (JPG, PNG, WEBP, GIF até 15 MB) por etapa construtiva
 ### 5.3 Módulo 3 — Registro de Ocorrências
 Categoria, severidade, status e setor configuráveis (Módulo 8); prazo e data de resolução; fotos por fase (registro, tratativa, conclusão) reduzidas automaticamente antes do envio; histórico de mudanças de status; indicadores de SLA/lead time; relatórios por status (PDF/Excel).
 
+Somente quem abriu a ocorrência ou um administrador pode editá-la, mudar o status, mexer nas fotos ou excluí-la.
+
+**Fluxo de atendimento** (botão "Atendimento" em cada ocorrência):
+- O dono atribui um responsável (vinculado à obra), com prioridade (Baixa, Normal, Alta, Urgente), prazo e orientação. Status passa para *Em Tratamento*.
+- O responsável registra o atendimento (descrição + fotos, com câmera no celular) e **devolve ao dono** (status *Aguardando Validação*) ou **encaminha a outro responsável** (orientação obrigatória, prioridade e prazo).
+- O dono **aceita e encerra** ou marca como **não atendida** (motivo obrigatório), devolvendo ao mesmo responsável ou a outro. O dono também pode trocar o responsável, cobrá-lo ou encerrar direto.
+- Cada etapa guarda de quem para quem, data de recebimento, de visualização e de resposta, orientação, prioridade, prazo, descrição do atendimento e fotos. Etapas enviadas não podem ser editadas.
+- Enquanto há responsável, o status segue o fluxo; o dono só pode mudá-lo para um status de encerramento.
+- **Alertas:** sino no topo (atribuição, encaminhamento, devolução, aceite, cobrança e prazo vencido, avisado uma vez no dia seguinte ao vencimento) e e-mail quando o SMTP está configurado. Filtro e aviso "Aguardando você" na lista.
+
 ### 5.4 Módulo 4 — Cadastro de Funcionários
 Nome, CPF, matrícula, função, regime (CLT/terceirizado/PJ), empresa, diária, validade do ASO, certificações NR e status.
 
@@ -157,11 +167,13 @@ Opções dos campos de ocorrência (com restauração do padrão), dados do cont
 
 ## 6. Modelagem do Banco de Dados (SQLite)
 
-Arquivo `backend/data/axis_obra.db` — 16 tabelas, `FOREIGN KEYS = ON`. Migrações são **aditivas** (`ensure*Columns`) e rodam a cada inicialização.
+Arquivo `backend/data/axis_obra.db` — 18 tabelas, `FOREIGN KEYS = ON`. Migrações são **aditivas** (`ensure*Columns`) e rodam a cada inicialização.
 
 | Tabela | Conteúdo |
 | :--- | :--- |
 | `users` | Contas: dados pessoais e profissionais, `role` (chave do perfil), `active`, validade do acesso, convite pendente, troca de senha obrigatória, último acesso, foto e assinatura; `password_hash` em `scrypt$salt$hash`. |
+| `occurrence_steps` | Etapas do fluxo de atendimento: de/para, tipo (atribuída, encaminhada, troca, não atendida), orientação, prioridade, prazo, datas de recebimento/visualização/resposta, resultado e resposta. |
+| `notifications` | Alertas por usuário (mensagem, ocorrência, obra, lido em). |
 | `roles` | Perfis de acesso: nome, cor, abrangência (`LINKED`/`ALL`), permissões em JSON, perfil padrão ou não. |
 | `projects` | Obras. |
 | `project_users` | Vínculo N:N usuário × obra, com função na obra e data de início. |
