@@ -688,3 +688,156 @@ test('excluir obra: somente ADMIN, exige o código e apaga registros e arquivos'
   const occs = await api('/api/occurrences', { token: admin });
   assert.ok(!occs.data.some((o) => o.project_id === pid));
 });
+
+test('fluxo de atendimento: atribuir, encaminhar, devolver, não atendida e aceitar', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const role = await api('/api/roles', {
+    method: 'POST',
+    token: admin,
+    body: { name: 'Equipe Atendimento', permissions: { OCCURRENCES: { view: true, create: true, edit: true, special: { change_status: true } } } }
+  });
+  const ids = {};
+  for (const [key, name] of [['dono', 'Dono Fluxo'], ['resp', 'Resp Fluxo'], ['resp2', 'Resp Dois'], ['fora', 'Fora Obra']]) {
+    const r = await api('/api/users', {
+      method: 'POST',
+      token: admin,
+      body: {
+        name,
+        email: `${key}.fluxo@exemplo.com`,
+        password: 'senha123',
+        role: role.data.key,
+        assignments: key === 'fora' ? [] : [{ project_id: 1 }]
+      }
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    ids[key] = r.data.id;
+  }
+  const dono = await login('dono.fluxo@exemplo.com', 'senha123');
+  const resp = await login('resp.fluxo@exemplo.com', 'senha123');
+  const resp2 = await login('resp2.fluxo@exemplo.com', 'senha123');
+
+  const occ = (
+    await api('/api/occurrences', {
+      method: 'POST',
+      token: dono,
+      body: { project_id: 1, title: 'Bueiro obstruído', type: 'CLIMA', severity: 'ALTA', description: 'Água na pista' }
+    })
+  ).data;
+
+  // Lista de responsáveis possíveis não traz quem não está na obra
+  const assignable = await api(`/api/occurrences/${occ.id}/assignable-users`, { token: dono });
+  assert.equal(assignable.status, 200);
+  assert.ok(assignable.data.some((u) => u.id === ids.resp));
+  assert.ok(!assignable.data.some((u) => u.id === ids.fora));
+  assert.equal(
+    (await api(`/api/occurrences/${occ.id}/flow/assign`, { method: 'POST', token: dono, body: { to_user_id: ids.fora } })).status,
+    400
+  );
+
+  // Só o dono atribui
+  assert.equal(
+    (await api(`/api/occurrences/${occ.id}/flow/assign`, { method: 'POST', token: resp, body: { to_user_id: ids.resp } })).status,
+    403
+  );
+  const assigned = await api(`/api/occurrences/${occ.id}/flow/assign`, {
+    method: 'POST',
+    token: dono,
+    body: { to_user_id: ids.resp, priority: 'ALTA', due_date: '2026-11-20', guidance: 'Liberar a faixa hoje' }
+  });
+  assert.equal(assigned.status, 200);
+  assert.equal(assigned.data.status, 'EM_ANDAMENTO');
+  assert.equal(assigned.data.assigned_to, ids.resp);
+  assert.equal(assigned.data.assignee_name, 'Resp Fluxo');
+
+  // Responsável recebeu alerta
+  const n1 = await api('/api/notifications', { token: resp });
+  assert.ok(n1.data.unread >= 1);
+  assert.match(n1.data.items[0].message, /atribuiu a você/);
+
+  // Com responsável, o dono não muda o status manualmente (só encerra)
+  assert.equal(
+    (await api(`/api/occurrences/${occ.id}`, { method: 'PUT', token: dono, body: { ...assigned.data, status: 'ABERTA' } })).status,
+    409
+  );
+
+  // Outro usuário não responde; encaminhar exige orientação
+  assert.equal(
+    (await api(`/api/occurrences/${occ.id}/flow/respond`, { method: 'POST', token: resp2, body: { action: 'RETURN', response: 'x' } })).status,
+    403
+  );
+  assert.equal(
+    (
+      await api(`/api/occurrences/${occ.id}/flow/respond`, {
+        method: 'POST',
+        token: resp,
+        body: { action: 'FORWARD', response: 'Sinalizei', to_user_id: ids.resp2 }
+      })
+    ).status,
+    400
+  );
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const fwd = await api(`/api/occurrences/${occ.id}/flow/respond`, {
+    method: 'POST',
+    token: resp,
+    body: {
+      action: 'FORWARD',
+      response: 'Sinalizei a faixa',
+      to_user_id: ids.resp2,
+      guidance: 'Mobilizar retroescavadeira',
+      priority: 'URGENTE',
+      photos: [{ base64: `data:image/png;base64,${png}` }]
+    }
+  });
+  assert.equal(fwd.status, 200);
+  assert.equal(fwd.data.assigned_to, ids.resp2);
+  const nDono = await api('/api/notifications', { token: dono });
+  assert.ok(nDono.data.items.some((n) => /encaminhada por Resp Fluxo para atendimento de Resp Dois/.test(n.message)));
+
+  // Novo responsável devolve ao dono
+  const ret = await api(`/api/occurrences/${occ.id}/flow/respond`, {
+    method: 'POST',
+    token: resp2,
+    body: { action: 'RETURN', response: 'Desobstruído' }
+  });
+  assert.equal(ret.data.status, 'AGUARDANDO_VALIDACAO');
+  assert.equal(ret.data.assigned_to, null);
+
+  // Dono marca como não atendida: motivo obrigatório
+  assert.equal(
+    (await api(`/api/occurrences/${occ.id}/flow/assign`, { method: 'POST', token: dono, body: { to_user_id: ids.resp2 } })).status,
+    400
+  );
+  const reopen = await api(`/api/occurrences/${occ.id}/flow/assign`, {
+    method: 'POST',
+    token: dono,
+    body: { to_user_id: ids.resp2, reason: 'Ainda acumula água' }
+  });
+  assert.equal(reopen.data.status, 'EM_ANDAMENTO');
+  await api(`/api/occurrences/${occ.id}/flow/respond`, { method: 'POST', token: resp2, body: { action: 'RETURN', response: 'Ajustei a saída' } });
+
+  // Só o dono aceita
+  assert.equal((await api(`/api/occurrences/${occ.id}/flow/accept`, { method: 'POST', token: resp2 })).status, 403);
+  const acc = await api(`/api/occurrences/${occ.id}/flow/accept`, { method: 'POST', token: dono, body: { note: 'Ok' } });
+  assert.equal(acc.status, 200);
+  assert.equal(acc.data.status, 'RESOLVIDA');
+  assert.ok(acc.data.resolved_at);
+
+  // Trilha completa com datas e foto na etapa certa
+  const steps = (await api(`/api/occurrences/${occ.id}/steps`, { token: dono })).data;
+  assert.deepEqual(steps.map((s) => [s.kind, s.outcome]), [
+    ['ASSIGN', 'FORWARDED'],
+    ['FORWARD', 'RETURNED'],
+    ['REOPEN', 'RETURNED']
+  ]);
+  assert.equal(steps[0].priority, 'ALTA');
+  assert.equal(steps[0].due_date, '2026-11-20');
+  assert.equal(steps[0].response, 'Sinalizei a faixa');
+  assert.equal(steps[0].photos.length, 1);
+  assert.ok(steps.every((s) => s.received_at && s.responded_at));
+  assert.match(steps[2].guidance, /Ainda acumula água/);
+
+  // Marcar alertas como lidos
+  await api('/api/notifications/read', { method: 'POST', token: resp2, body: {} });
+  assert.equal((await api('/api/notifications', { token: resp2 })).data.unread, 0);
+});

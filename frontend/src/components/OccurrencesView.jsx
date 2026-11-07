@@ -34,9 +34,12 @@ import {
   ChevronRight,
   Eye,
   Filter,
-  CheckSquare
+  CheckSquare,
+  Workflow,
+  Inbox
 } from 'lucide-react';
 import { apiRequest, formatDateBR, can } from '../api';
+import OccurrenceFlowModal from './OccurrenceFlowModal';
 
 const COLOR_PALETTE = {
   slate: {
@@ -172,7 +175,14 @@ async function readFileAsDataURL(file) {
   }
 }
 
-export default function OccurrencesView({ projects, selectedProjectId, currentUser, onRefreshDashboard }) {
+export default function OccurrencesView({
+  projects,
+  selectedProjectId,
+  currentUser,
+  onRefreshDashboard,
+  focusOccurrenceId,
+  onFocusHandled
+}) {
   // Permissões do perfil de acesso (o servidor também confere)
   const canCreateOcc = can(currentUser, 'OCCURRENCES', 'create');
   const canEditOcc = can(currentUser, 'OCCURRENCES', 'edit');
@@ -221,6 +231,9 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
   const [quickPhotoItems, setQuickPhotoItems] = useState([]);
   const [quickPhotoUploading, setQuickPhotoUploading] = useState(false);
   const quickFileInputRef = useRef(null);
+
+  // Fluxo de atendimento (trilha + ações)
+  const [flowTarget, setFlowTarget] = useState(null);
 
   // Lightbox Modal
   const [lightboxState, setLightboxState] = useState(null); // { occurrence, photos, index }
@@ -366,15 +379,38 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
     }
   };
 
+  // Ocorrências que dependem do usuário: atender (responsável atual) ou validar (dono, após a devolução).
+  const isWaitingOnMe = (oc) =>
+    (oc.assigned_to && Number(oc.assigned_to) === Number(currentUser?.id)) ||
+    (!oc.assigned_to && oc.status === 'AGUARDANDO_VALIDACAO' && Number(oc.user_id) === Number(currentUser?.id));
+  const waitingOnMeCount = useMemo(() => occurrences.filter(isWaitingOnMe).length, [occurrences, currentUser?.id]);
+
+  const flowStatusInfo = (code) => ({ ...resolveParamInfo('STATUS', code), resolved: resolvedStatusCodes.has(String(code || '').toUpperCase()) });
+
+  const handleFlowChanged = (updated) => {
+    setOccurrences((prev) => prev.map((o) => (o.id === updated.id ? { ...o, ...updated } : o)));
+    onRefreshDashboard?.();
+  };
+
+  // Abre a ocorrência vinda de um alerta
+  useEffect(() => {
+    if (!focusOccurrenceId || loading) return;
+    const found = occurrences.find((o) => Number(o.id) === Number(focusOccurrenceId));
+    if (found) setFlowTarget(found);
+    onFocusHandled?.();
+  }, [focusOccurrenceId, loading, occurrences]);
+
   // Filtered occurrences for main list
   const filtered = useMemo(() => {
     return occurrences.filter((oc) => {
+      if (statusFilter === 'WAITING_ME' && !isWaitingOnMe(oc)) return false;
       if (statusFilter === 'OPEN_ONLY' && isOccurrenceResolved(oc)) return false;
       if (statusFilter === 'RESOLVED_ONLY' && !isOccurrenceResolved(oc)) return false;
       if (
         statusFilter !== 'ALL' &&
         statusFilter !== 'OPEN_ONLY' &&
         statusFilter !== 'RESOLVED_ONLY' &&
+        statusFilter !== 'WAITING_ME' &&
         oc.status !== statusFilter
       ) {
         return false;
@@ -2124,6 +2160,7 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
                 className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-amber-500"
               >
                 <option value="ALL">Todos os Status</option>
+                <option value="WAITING_ME">Aguardando você ({waitingOnMeCount})</option>
                 <option value="OPEN_ONLY">⚡ Apenas Em Aberto / Pendentes</option>
                 <option value="RESOLVED_ONLY">✅ Apenas Atendidas / Resolvidas</option>
                 {groupedParams.STATUS.map((st) => (
@@ -2195,6 +2232,20 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
               </div>
             )}
           </div>
+
+          {waitingOnMeCount > 0 && statusFilter !== 'WAITING_ME' && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter('WAITING_ME')}
+              className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-amber-50 border border-amber-300 text-left hover:bg-amber-100 transition"
+            >
+              <span className="flex items-center gap-2 text-sm font-bold text-amber-900">
+                <Inbox className="w-4 h-4" />
+                {waitingOnMeCount} ocorrência(s) aguardando você
+              </span>
+              <span className="text-xs font-bold text-amber-800">Ver agora</span>
+            </button>
+          )}
 
           {/* Occurrences List */}
           {loading ? (
@@ -2363,14 +2414,51 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
                           )}
                           <span className="inline-flex items-center gap-1">
                             <User className="w-3.5 h-3.5 text-slate-400" />
-                            Responsável: <strong className="text-slate-700">{item.responsible || item.author_name}</strong>
+                            Aberta por: <strong className="text-slate-700">{item.author_name || '—'}</strong>
                           </span>
+                          {!resolved && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${
+                                isWaitingOnMe(item) ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-slate-50 border-slate-200'
+                              }`}
+                            >
+                              <Workflow className="w-3.5 h-3.5 text-slate-400" />
+                              Com quem está:{' '}
+                              <strong className="text-slate-800">
+                                {item.assigned_to
+                                  ? item.assignee_name
+                                  : item.status === 'AGUARDANDO_VALIDACAO'
+                                    ? `${item.author_name} (validar)`
+                                    : `${item.author_name || '—'} (sem responsável)`}
+                              </strong>
+                              {isWaitingOnMe(item) && <span className="font-bold">· você</span>}
+                            </span>
+                          )}
+                          {item.assigned_to && item.step_due_date && (
+                            <span className={`inline-flex items-center gap-1 ${item.step_due_date < todayISO ? 'text-rose-700 font-bold' : ''}`}>
+                              <Clock className="w-3.5 h-3.5" />
+                              Prazo da etapa: <strong>{formatDateBR(item.step_due_date)}</strong>
+                            </span>
+                          )}
                         </div>
                       </div>
 
                       {/* Quick Actions */}
                       <div className="flex lg:flex-col items-center lg:items-end justify-between gap-2 shrink-0 border-t lg:border-t-0 pt-3 lg:pt-0 border-slate-100">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setFlowTarget(item)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                              isWaitingOnMe(item)
+                                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-500'
+                                : 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900'
+                            }`}
+                            title="Trilha de atendimento"
+                          >
+                            <Workflow className="w-3.5 h-3.5" />
+                            Atendimento{item.steps_count ? ` (${item.steps_count})` : ''}
+                          </button>
                           {canEditOcc && ownsOcc(item) && (
                           <button
                             type="button"
@@ -2392,7 +2480,7 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
                               Marcar Resolvida
                             </button>
                           )}
-                          {item.status === 'ABERTA' && canChangeStatus && ownsOcc(item) && (
+                          {item.status === 'ABERTA' && !item.assigned_to && canChangeStatus && ownsOcc(item) && (
                             <button
                               onClick={() => handleQuickStatus(item, 'EM_ANDAMENTO')}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-semibold transition"
@@ -2960,6 +3048,19 @@ export default function OccurrencesView({ projects, selectedProjectId, currentUs
       {/* =====================================================================
           MODAL 3: LIGHTBOX DE VISUALIZAÇÃO DE FOTOS DA OCORRÊNCIA
          ===================================================================== */}
+      {flowTarget && (
+        <OccurrenceFlowModal
+          occurrence={flowTarget}
+          currentUser={currentUser}
+          statusInfo={flowStatusInfo}
+          onClose={() => {
+            setFlowTarget(null);
+            loadOccurrences();
+          }}
+          onChanged={handleFlowChanged}
+        />
+      )}
+
       {lightboxState && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"

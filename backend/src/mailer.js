@@ -78,4 +78,24 @@ async function sendAuthCode({ to, name, code, purpose, minutes, link, invitedBy 
   await transporter.sendMail({ from: SMTP_FROM, to, subject: texts.subject, text, html });
 }
 
-module.exports = { sendAuthCode, emailAvailable, emailConfigured };
+// Alerta do fluxo de atendimento de ocorrências. Sem SMTP o alerta fica só no sistema (e no log fora de produção).
+async function sendNotificationEmail({ to, name, subject, message, link }) {
+  if (!to) return;
+  if (!emailConfigured) {
+    if (!isProduction) console.log(`[AXIS OBRA][DEV] Alerta para ${to}: ${message}`);
+    return;
+  }
+  const text = `Olá${name ? `, ${name}` : ''}!\n\n${message}\n\n${link ? `Abrir o AXIS OBRA: ${link}\n\n` : ''}AXIS OBRA`;
+  const html = `
+    <div style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:0 auto;color:#0f172a">
+      <div style="background:#0f172a;color:#f59e0b;padding:16px 20px;font-weight:900;font-size:18px;border-radius:8px 8px 0 0">AXIS OBRA</div>
+      <div style="border:1px solid #e2e8f0;border-top:0;padding:20px;border-radius:0 0 8px 8px">
+        <p>Olá${name ? `, <b>${escapeHtml(name)}</b>` : ''}!</p>
+        <p>${escapeHtml(message)}</p>
+        ${link ? `<p style="text-align:center;margin:20px 0"><a href="${escapeHtml(link)}" style="background:#f59e0b;color:#0f172a;font-weight:700;text-decoration:none;padding:12px 22px;border-radius:8px;display:inline-block">Ver ocorrência</a></p>` : ''}
+      </div>
+    </div>`;
+  await transporter.sendMail({ from: SMTP_FROM, to, subject, text, html });
+}
+
+module.exports = { sendAuthCode, sendNotificationEmail, emailAvailable, emailConfigured };

@@ -32,6 +32,7 @@ import LoginView from './components/LoginView';
 import ChangePasswordModal from './components/ChangePasswordModal';
 import DashboardView from './components/DashboardView';
 import AppVersion from './components/AppVersion';
+import NotificationsBell from './components/NotificationsBell';
 
 // Módulos carregados sob demanda (reduz o tamanho do carregamento inicial)
 const PhotosView = lazy(() => import('./components/PhotosView'));
@@ -63,6 +64,7 @@ export default function App() {
   const [activeNav, setActiveNav] = useState('DASHBOARD');
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState('ALL');
+  const [focusOccurrenceId, setFocusOccurrenceId] = useState(null);
   const [dashboardData, setDashboardData] = useState(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
@@ -171,6 +173,16 @@ export default function App() {
   const roleLabel = currentUser.role_info?.name || currentUser.role;
   const allProjectsAccess = currentUser.permissions === 'ALL' || currentUser.role_info?.scope === 'ALL';
   const mustChangePassword = Boolean(currentUser.must_change_password) && !impersonator;
+  const canSee = (moduleKey) => can(currentUser, moduleKey);
+
+  // Alerta clicado: abre o módulo de ocorrências já na ocorrência (troca a obra do filtro se preciso).
+  const openOccurrenceFromAlert = (occurrenceId, projectId) => {
+    if (projectId && selectedProjectId !== 'ALL' && String(selectedProjectId) !== String(projectId)) {
+      setSelectedProjectId(String(projectId));
+    }
+    setActiveNav('OCCURRENCES');
+    setFocusOccurrenceId(occurrenceId);
+  };
 
   const moduleFallback = (
     <div className="p-10 text-center text-sm text-slate-500 font-semibold">Carregando módulo...</div>
@@ -296,6 +308,8 @@ export default function App() {
                 </div>
               </div>
 
+              <div className="flex items-center gap-2">
+              {canSee('OCCURRENCES') && <NotificationsBell onOpenOccurrence={openOccurrenceFromAlert} />}
               <button
                 onClick={() => setShowPasswordModal(true)}
                 className="p-2 rounded-lg bg-slate-100 border border-slate-200 text-slate-600"
@@ -304,6 +318,7 @@ export default function App() {
               >
                 <KeyRound className="w-4 h-4" />
               </button>
+              </div>
             </div>
 
             {/* Project Filter Selector (Full width on mobile, auto on desktop) */}
@@ -331,6 +346,7 @@ export default function App() {
             </div>
 
             <div className="hidden lg:flex items-center gap-2 shrink-0">
+              {canSee('OCCURRENCES') && <NotificationsBell onOpenOccurrence={openOccurrenceFromAlert} />}
               <div className="flex items-center gap-2 bg-slate-100 px-3 py-1.5 rounded-lg border border-slate-200">
                 <UserCheck className="w-4 h-4 text-slate-600 shrink-0" />
                 <span className="text-xs font-bold text-slate-900">{currentUser.name}</span>
@@ -500,6 +516,8 @@ export default function App() {
               selectedProjectId={selectedProjectId}
               currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}
+              focusOccurrenceId={focusOccurrenceId}
+              onFocusHandled={() => setFocusOccurrenceId(null)}
             />
           )}
 

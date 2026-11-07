@@ -278,13 +278,13 @@ function lerVersao() {
   } catch {
     return { numero: '', historico: [] };
   }
-  hist = [...hist].sort((a, b) => (a.pr || 0) - (b.pr || 0));
+  // o historico fica na ordem real dos merges, o mais recente no topo (um PR pode entrar antes de outro de número menor)
+  hist = [...hist].reverse();
   const cont = Object.fromEntries(VERSAO_MODULOS.map(([k]) => [k, 0]));
-  const base = hist.length ? hist[0].pr || 0 : 0;
-  const saida = hist.map((h) => {
+  const saida = hist.map((h, i) => {
     const mods = Array.isArray(h.modulos) ? h.modulos : [];
     // o primeiro registro é o ponto de partida (tudo zero)
-    if ((h.pr || 0) > base) mods.forEach((m) => { if (m in cont) cont[m] += 1; });
+    if (i > 0) mods.forEach((m) => { if (m in cont) cont[m] += 1; });
     return {
       ...h,
       numero: [h.pr || 0, ...VERSAO_MODULOS.map(([k]) => cont[k])].join('.'),
@@ -2190,10 +2190,20 @@ const getResolvedStatusCodes = () => {
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
 const OCC_SELECT = `
-  SELECT oc.*, p.name as project_name, p.code as project_code, u.name as author_name
+  SELECT oc.*, p.name as project_name, p.code as project_code, u.name as author_name,
+         a.name as assignee_name,
+         (SELECT COUNT(*) FROM occurrence_steps st WHERE st.occurrence_id = oc.id) as steps_count,
+         cs.id as current_step_id, cs.priority as step_priority, cs.due_date as step_due_date,
+         cs.received_at as step_received_at,
+         ls.responded_at as last_response_at, ls.to_user_name as last_responder_name
   FROM occurrences oc
   JOIN projects p ON p.id = oc.project_id
   LEFT JOIN users u ON u.id = oc.user_id
+  LEFT JOIN users a ON a.id = oc.assigned_to
+  LEFT JOIN occurrence_steps cs ON cs.id = (
+    SELECT id FROM occurrence_steps WHERE occurrence_id = oc.id AND outcome = '' ORDER BY seq DESC LIMIT 1)
+  LEFT JOIN occurrence_steps ls ON ls.id = (
+    SELECT id FROM occurrence_steps WHERE occurrence_id = oc.id AND outcome <> '' ORDER BY seq DESC LIMIT 1)
 `;
 
 const attachOccurrencePhotos = (rows) => {
@@ -2395,6 +2405,12 @@ app.put('/api/occurrences/:id', authenticate, (req, res) => {
     return res.status(403).json({ error: 'Seu perfil não permite alterar o status de ocorrências.' });
   }
   const resolvedCodes = getResolvedStatusCodes();
+  // Com responsável definido, o status segue o fluxo de atendimento; o dono só pode encerrar direto.
+  if (existing.assigned_to && newStatus !== existing.status && !resolvedCodes.includes(newStatus)) {
+    return res
+      .status(409)
+      .json({ error: 'Esta ocorrência está em atendimento. Use as ações do atendimento para mudar o status.' });
+  }
   const wasResolved = resolvedCodes.includes(existing.status);
   const nowResolved = resolvedCodes.includes(newStatus);
 
@@ -2430,6 +2446,13 @@ app.put('/api/occurrences/:id', authenticate, (req, res) => {
 
   if (newStatus !== existing.status) {
     logOccurrenceHistory(occId, req.user, existing.status, newStatus, status_note || '');
+  }
+  // Encerrada pelo dono com alguém ainda atendendo: fecha a etapa aberta e avisa o responsável.
+  if (existing.assigned_to && nowResolved) {
+    closeOpenStep(occId, 'CANCELLED', 'Encerrada pelo dono sem atendimento');
+    db.prepare('UPDATE occurrences SET assigned_to = NULL WHERE id = ?').run(occId);
+    notifyUsers(req, [existing.assigned_to], existing, 'CLOSED',
+      `${req.user.name} encerrou a ocorrência "${existing.title}" que estava com você.`);
   }
 
   res.json(getOccurrenceFull(occId));
@@ -2527,6 +2550,340 @@ app.delete('/api/occurrence-photos/:photoId', authenticate, (req, res) => {
   }
   res.json({ success: true });
 });
+
+// ---------------------------------------------------------------------------
+// FLUXO DE ATENDIMENTO DE OCORRÊNCIAS
+// Dono atribui um responsável -> responsável responde e devolve ao dono, ou encaminha a outro
+// -> dono aceita (encerra) ou marca como não atendida (volta ao responsável ou a outro).
+// Cada passagem é uma etapa em occurrence_steps; cada mudança de mãos gera alertas.
+// ---------------------------------------------------------------------------
+const FLOW_PRIORITIES = ['BAIXA', 'NORMAL', 'ALTA', 'URGENTE'];
+const PRIORITY_LABEL = { BAIXA: 'Baixa', NORMAL: 'Normal', ALTA: 'Alta', URGENTE: 'Urgente' };
+const STATUS_IN_SERVICE = 'EM_ANDAMENTO';
+const STATUS_AWAITING_OWNER = 'AGUARDANDO_VALIDACAO';
+const nowISO = () => new Date().toISOString();
+
+const isOccOwner = (req, occ) => Number(occ.user_id) === Number(req.user.id);
+const isOccAssignee = (req, occ) => occ.assigned_to && Number(occ.assigned_to) === Number(req.user.id);
+const isAdminReq = (req) => perms.isAdminRole(req.role);
+
+const getOpenStep = (occId) =>
+  db.prepare("SELECT * FROM occurrence_steps WHERE occurrence_id = ? AND outcome = '' ORDER BY seq DESC LIMIT 1").get(occId);
+
+const closeOpenStep = (occId, outcome, response = '') => {
+  const open = getOpenStep(occId);
+  if (!open) return null;
+  db.prepare('UPDATE occurrence_steps SET outcome = ?, response = ?, responded_at = ? WHERE id = ?').run(
+    outcome,
+    response || '',
+    nowISO(),
+    open.id
+  );
+  return open;
+};
+
+const createStep = (occId, { kind, from, to, guidance, priority, due_date }) => {
+  const seq = (db.prepare('SELECT MAX(seq) as m FROM occurrence_steps WHERE occurrence_id = ?').get(occId).m || 0) + 1;
+  const info = db
+    .prepare(`
+      INSERT INTO occurrence_steps (occurrence_id, seq, kind, from_user_id, from_user_name, to_user_id, to_user_name,
+                                    guidance, priority, due_date, received_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    .run(occId, seq, kind, from.id, from.name, to.id, to.name, guidance || '', priority, due_date || '', nowISO());
+  return Number(info.lastInsertRowid);
+};
+
+// Alerta no sistema + e-mail (quando há SMTP). Quem fez a ação não recebe o próprio alerta.
+function notifyUsers(req, userIds, occ, kind, message) {
+  const actorId = req?.user?.id;
+  const unique = [...new Set(userIds.filter(Boolean).map(Number))].filter((id) => id !== Number(actorId));
+  const ins = db.prepare(
+    'INSERT INTO notifications (user_id, occurrence_id, project_id, kind, message, actor_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  );
+  const link = req ? appBaseUrl(req) : (process.env.APP_URL || '').replace(/\/$/, '');
+  for (const uid of unique) {
+    ins.run(uid, occ.id, occ.project_id, kind, message, req?.user?.name || 'Sistema', nowISO());
+    const u = db.prepare('SELECT name, email, active FROM users WHERE id = ?').get(uid);
+    if (u && u.active && u.email) {
+      mailer
+        .sendNotificationEmail({ to: u.email, name: u.name, subject: `Ocorrência: ${occ.title}`, message, link })
+        .catch((err) => console.warn('Falha ao enviar alerta por e-mail:', err.message));
+    }
+  }
+}
+
+// Pessoa que pode receber a ocorrência: ativa, com acesso à obra e ao módulo de ocorrências.
+function loadAssignableUser(userId, projectId) {
+  const u = db.prepare(`SELECT ${USER_PUBLIC_FIELDS} FROM users WHERE id = ?`).get(Number(userId));
+  if (!u || !u.active || isAccessExpired(u)) return null;
+  if (!perms.can(getRole(u.role), 'OCCURRENCES', 'view')) return null;
+  if (!canUserAccessProject(u, projectId)) return null;
+  return u;
+}
+
+const loadFlowOccurrence = (req, res) => {
+  const occ = db.prepare('SELECT * FROM occurrences WHERE id = ?').get(Number(req.params.id));
+  if (!occ) {
+    res.status(404).json({ error: 'Ocorrência não encontrada.' });
+    return null;
+  }
+  if (!canUserAccessProject(req.user, occ.project_id)) {
+    res.status(403).json({ error: 'Sem permissão.' });
+    return null;
+  }
+  return occ;
+};
+
+// Dados de destino (responsável, orientação, prioridade, prazo) validados.
+function parseTarget(body, occ) {
+  const priority = String(body.priority || 'NORMAL').toUpperCase();
+  if (!FLOW_PRIORITIES.includes(priority)) return { error: 'Prioridade inválida.' };
+  const dueDate = String(body.due_date || '').slice(0, 10);
+  if (dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return { error: 'Prazo inválido.' };
+  const to = loadAssignableUser(body.to_user_id, occ.project_id);
+  if (!to) return { error: 'Escolha um responsável ativo e vinculado a esta obra.' };
+  return { to, priority, dueDate, guidance: String(body.guidance || '').trim() };
+}
+
+function saveStepPhotos(occId, stepId, userId, photos) {
+  if (!Array.isArray(photos)) return 0;
+  const ins = db.prepare(
+    "INSERT INTO occurrence_photos (occurrence_id, user_id, image_url, caption, phase, step_id) VALUES (?, ?, ?, ?, 'ATENDIMENTO', ?)"
+  );
+  let saved = 0;
+  photos.slice(0, 20).forEach((ph) => {
+    const url = saveBase64Image(ph?.base64);
+    if (url) {
+      ins.run(occId, userId, url, ph.caption || '', stepId);
+      saved += 1;
+    }
+  });
+  return saved;
+}
+
+// Atualiza status e responsável atual (o campo texto "responsável" acompanha, para relatórios).
+const setOccurrenceFlowState = (occId, status, assignee) => {
+  db.prepare('UPDATE occurrences SET status = ?, assigned_to = ?, updated_at = ? WHERE id = ?').run(
+    status,
+    assignee ? assignee.id : null,
+    nowISO(),
+    occId
+  );
+  if (assignee) db.prepare('UPDATE occurrences SET responsible = ? WHERE id = ?').run(assignee.name, occId);
+};
+
+// Trilha de atendimento (etapas + fotos de cada etapa). Marca como visualizada quando o responsável abre.
+app.get('/api/occurrences/:id/steps', authenticate, (req, res) => {
+  const occ = loadFlowOccurrence(req, res);
+  if (!occ) return;
+  const open = getOpenStep(occ.id);
+  if (open && !open.viewed_at && Number(open.to_user_id) === Number(req.user.id)) {
+    db.prepare('UPDATE occurrence_steps SET viewed_at = ? WHERE id = ?').run(nowISO(), open.id);
+  }
+  const steps = db.prepare('SELECT * FROM occurrence_steps WHERE occurrence_id = ? ORDER BY seq ASC').all(occ.id);
+  const photos = db
+    .prepare('SELECT * FROM occurrence_photos WHERE occurrence_id = ? AND step_id IS NOT NULL ORDER BY id ASC')
+    .all(occ.id)
+    .map(withFileSize);
+  res.json(steps.map((st) => ({ ...st, photos: photos.filter((p) => p.step_id === st.id) })));
+});
+
+// Pessoas que podem receber a ocorrência (vinculadas à obra, com acesso ao módulo).
+app.get('/api/occurrences/:id/assignable-users', authenticate, (req, res) => {
+  const occ = loadFlowOccurrence(req, res);
+  if (!occ) return;
+  const users = db.prepare(`SELECT ${USER_PUBLIC_FIELDS} FROM users WHERE active = 1 ORDER BY name ASC`).all();
+  res.json(
+    users
+      .filter((u) => loadAssignableUser(u.id, occ.project_id))
+      .map((u) => ({ id: u.id, name: u.name, job_title: u.job_title || '', company: u.company || '' }))
+  );
+});
+
+// Dono (ou admin) atribui, troca o responsável ou devolve uma ocorrência não atendida.
+app.post('/api/occurrences/:id/flow/assign', authenticate, (req, res) => {
+  const occ = loadFlowOccurrence(req, res);
+  if (!occ) return;
+  if (!isOccOwner(req, occ) && !isAdminReq(req)) {
+    return res.status(403).json({ error: 'Somente quem abriu a ocorrência ou um administrador pode definir o responsável.' });
+  }
+  if (getResolvedStatusCodes().includes(occ.status)) {
+    return res.status(409).json({ error: 'Ocorrência encerrada. Reabra antes de atribuir um responsável.' });
+  }
+  const target = parseTarget(req.body, occ);
+  if (target.error) return res.status(400).json({ error: target.error });
+
+  const awaitingOwner = occ.status === STATUS_AWAITING_OWNER && !occ.assigned_to;
+  const reason = String(req.body.reason || '').trim();
+  if (awaitingOwner && !reason) {
+    return res.status(400).json({ error: 'Informe o motivo de a ocorrência não ter sido atendida.' });
+  }
+  if (occ.assigned_to && Number(occ.assigned_to) === Number(target.to.id)) {
+    return res.status(400).json({ error: 'Esta pessoa já é a responsável atual.' });
+  }
+
+  const previous = occ.assigned_to;
+  if (previous) closeOpenStep(occ.id, 'REASSIGNED', `Responsável trocado por ${req.user.name}`);
+  const kind = awaitingOwner ? 'REOPEN' : previous ? 'REASSIGN' : 'ASSIGN';
+  const guidance = awaitingOwner ? `Não atendida: ${reason}${target.guidance ? `\n${target.guidance}` : ''}` : target.guidance;
+  createStep(occ.id, { kind, from: req.user, to: target.to, guidance, priority: target.priority, due_date: target.dueDate });
+  setOccurrenceFlowState(occ.id, STATUS_IN_SERVICE, target.to);
+  logOccurrenceHistory(occ.id, req.user, occ.status, STATUS_IN_SERVICE,
+    awaitingOwner ? `Não atendida, encaminhada para ${target.to.name}: ${reason}` : `Atribuída a ${target.to.name}`);
+
+  const prio = PRIORITY_LABEL[target.priority];
+  notifyUsers(req, [target.to.id], occ, 'ASSIGNED',
+    awaitingOwner
+      ? `${req.user.name} marcou a ocorrência "${occ.title}" como não atendida e a enviou para você. Motivo: ${reason}. Prioridade ${prio}.`
+      : `${req.user.name} atribuiu a você a ocorrência "${occ.title}". Prioridade ${prio}.`);
+  if (previous) {
+    notifyUsers(req, [previous], occ, 'REASSIGNED', `${req.user.name} passou a ocorrência "${occ.title}" para ${target.to.name}.`);
+  }
+  if (!isOccOwner(req, occ)) {
+    notifyUsers(req, [occ.user_id], occ, 'FORWARDED', `${req.user.name} enviou a ocorrência "${occ.title}" para ${target.to.name}.`);
+  }
+  res.json(getOccurrenceFull(occ.id));
+});
+
+// Responsável atual (ou admin) registra o atendimento e devolve ao dono ou encaminha a outro.
+app.post('/api/occurrences/:id/flow/respond', authenticate, (req, res) => {
+  const occ = loadFlowOccurrence(req, res);
+  if (!occ) return;
+  if (!occ.assigned_to) return res.status(409).json({ error: 'Esta ocorrência não está em atendimento.' });
+  if (!isOccAssignee(req, occ) && !isAdminReq(req)) {
+    return res.status(403).json({ error: 'Somente o responsável atual ou um administrador pode responder.' });
+  }
+  const action = String(req.body.action || '').toUpperCase();
+  if (!['RETURN', 'FORWARD'].includes(action)) return res.status(400).json({ error: 'Ação inválida.' });
+  const response = String(req.body.response || '').trim();
+  if (!response) return res.status(400).json({ error: 'Descreva o atendimento realizado.' });
+
+  let target = null;
+  if (action === 'FORWARD') {
+    target = parseTarget(req.body, occ);
+    if (target.error) return res.status(400).json({ error: target.error });
+    if (Number(target.to.id) === Number(occ.assigned_to)) {
+      return res.status(400).json({ error: 'Escolha outra pessoa para encaminhar.' });
+    }
+    if (!target.guidance) return res.status(400).json({ error: 'Escreva a orientação para o próximo responsável.' });
+  }
+
+  const open = closeOpenStep(occ.id, action === 'RETURN' ? 'RETURNED' : 'FORWARDED', response);
+  if (open) saveStepPhotos(occ.id, open.id, req.user.id, req.body.photos);
+
+  if (action === 'RETURN') {
+    setOccurrenceFlowState(occ.id, STATUS_AWAITING_OWNER, null);
+    logOccurrenceHistory(occ.id, req.user, occ.status, STATUS_AWAITING_OWNER, 'Atendimento respondido e devolvido ao dono');
+    notifyUsers(req, [occ.user_id], occ, 'RETURNED',
+      `${req.user.name} respondeu a ocorrência "${occ.title}" e devolveu para você validar.`);
+  } else {
+    createStep(occ.id, {
+      kind: 'FORWARD', from: req.user, to: target.to, guidance: target.guidance, priority: target.priority, due_date: target.dueDate
+    });
+    setOccurrenceFlowState(occ.id, STATUS_IN_SERVICE, target.to);
+    logOccurrenceHistory(occ.id, req.user, occ.status, STATUS_IN_SERVICE, `Encaminhada para ${target.to.name}`);
+    const prio = PRIORITY_LABEL[target.priority];
+    notifyUsers(req, [target.to.id], occ, 'ASSIGNED',
+      `${req.user.name} encaminhou a você a ocorrência "${occ.title}" para atendimento. Prioridade ${prio}.`);
+    notifyUsers(req, [occ.user_id], occ, 'FORWARDED',
+      `A ocorrência "${occ.title}" foi encaminhada por ${req.user.name} para atendimento de ${target.to.name}. Prioridade ${prio}.`);
+  }
+  res.json(getOccurrenceFull(occ.id));
+});
+
+// Dono (ou admin) aceita o atendimento e encerra a ocorrência.
+app.post('/api/occurrences/:id/flow/accept', authenticate, (req, res) => {
+  const occ = loadFlowOccurrence(req, res);
+  if (!occ) return;
+  if (!isOccOwner(req, occ) && !isAdminReq(req)) {
+    return res.status(403).json({ error: 'Somente quem abriu a ocorrência ou um administrador pode encerrá-la.' });
+  }
+  if (occ.status !== STATUS_AWAITING_OWNER || occ.assigned_to) {
+    return res.status(409).json({ error: 'A ocorrência não está aguardando validação.' });
+  }
+  const resolvedCodes = getResolvedStatusCodes();
+  const finalStatus = resolvedCodes.includes('RESOLVIDA') ? 'RESOLVIDA' : resolvedCodes[0];
+  const note = String(req.body.note || '').trim();
+  db.prepare('UPDATE occurrences SET status = ?, resolved_at = ?, updated_at = ? WHERE id = ?').run(
+    finalStatus,
+    todayISO(),
+    nowISO(),
+    occ.id
+  );
+  logOccurrenceHistory(occ.id, req.user, occ.status, finalStatus, note ? `Atendimento aceito: ${note}` : 'Atendimento aceito');
+  const last = db
+    .prepare("SELECT to_user_id FROM occurrence_steps WHERE occurrence_id = ? AND outcome = 'RETURNED' ORDER BY seq DESC LIMIT 1")
+    .get(occ.id);
+  if (last) {
+    notifyUsers(req, [last.to_user_id], occ, 'ACCEPTED', `${req.user.name} aceitou seu atendimento e encerrou a ocorrência "${occ.title}".`);
+  }
+  res.json(getOccurrenceFull(occ.id));
+});
+
+// Dono (ou admin) cobra o responsável atual.
+app.post('/api/occurrences/:id/flow/remind', authenticate, (req, res) => {
+  const occ = loadFlowOccurrence(req, res);
+  if (!occ) return;
+  if (!isOccOwner(req, occ) && !isAdminReq(req)) return res.status(403).json({ error: OCC_OWNER_ONLY });
+  if (!occ.assigned_to) return res.status(409).json({ error: 'Esta ocorrência não está com um responsável.' });
+  if (!rateLimit(`remind:${occ.id}`, 1, 60 * 60 * 1000)) {
+    return res.status(429).json({ error: 'O responsável já foi cobrado na última hora.' });
+  }
+  notifyUsers(req, [occ.assigned_to], occ, 'REMINDER', `${req.user.name} está cobrando o atendimento da ocorrência "${occ.title}".`);
+  res.json({ success: true });
+});
+
+// Alertas do usuário logado
+app.get('/api/notifications', authenticate, (req, res) => {
+  const rows = db
+    .prepare(`
+      SELECT n.*, p.name as project_name FROM notifications n
+      LEFT JOIN projects p ON p.id = n.project_id
+      WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 40
+    `)
+    .all(req.user.id);
+  const unread = db.prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = ? AND read_at = ''").get(req.user.id).c;
+  res.json({ unread, items: rows });
+});
+
+app.post('/api/notifications/read', authenticate, (req, res) => {
+  const ids = Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter(Boolean) : null;
+  if (ids && ids.length) {
+    const ph = ids.map(() => '?').join(',');
+    db.prepare(`UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at = '' AND id IN (${ph})`).run(
+      nowISO(),
+      req.user.id,
+      ...ids
+    );
+  } else {
+    db.prepare("UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at = ''").run(nowISO(), req.user.id);
+  }
+  res.json({ success: true });
+});
+
+// Prazos vencidos: avisa responsável e dono uma vez, no dia seguinte ao vencimento.
+function checkOverdueSteps() {
+  try {
+    const overdue = db
+      .prepare(`
+        SELECT st.*, oc.title, oc.project_id, oc.user_id as owner_id FROM occurrence_steps st
+        JOIN occurrences oc ON oc.id = st.occurrence_id
+        WHERE st.outcome = '' AND st.due_date <> '' AND st.due_date < ? AND st.overdue_notified = 0
+      `)
+      .all(todayISO());
+    for (const st of overdue) {
+      const occ = { id: st.occurrence_id, project_id: st.project_id, title: st.title };
+      notifyUsers(null, [st.to_user_id, st.owner_id], occ, 'OVERDUE',
+        `A ocorrência "${st.title}" passou do prazo de atendimento (${st.due_date.split('-').reverse().join('/')}), com ${st.to_user_name}.`);
+      db.prepare('UPDATE occurrence_steps SET overdue_notified = 1 WHERE id = ?').run(st.id);
+    }
+  } catch (err) {
+    console.warn('Falha ao verificar prazos de ocorrências:', err.message);
+  }
+}
+setInterval(checkOverdueSteps, 60 * 60 * 1000).unref();
+setTimeout(checkOverdueSteps, 10 * 1000).unref();
 
 // ============================================================================
 // RDO - REGISTRO DIÁRIO DE OBRAS (MÓDULO 2)
