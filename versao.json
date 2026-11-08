@@ -2,6 +2,24 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 18,
+      "data": "2026-11-08",
+      "modulos": [
+        "rdo",
+        "fotos"
+      ],
+      "novidades": [
+        "Fechamento do mês no RDO: checklist (RDO e precipitação em todos os dias, folhas, responsáveis, fotos) e botão Fechar e emitir",
+        "Mês fechado fica congelado: folhas, reimpressão do RDO e relatório fotográfico usam a cópia gravada na emissão, mesmo se responsáveis, cabeçalho, efetivo ou pluviometria mudarem",
+        "Reabrir mês com motivo; a nova emissão sai como Rev. 01 e a anterior fica no histórico",
+        "Registrar mês já entregue, com os nomes que assinaram a entrega",
+        "Situação do dia na folha: trabalhado, parcial ou paralisado, com motivo (chuva, feriado, manutenção...) impresso nas observações da contratada",
+        "Dia paralisado sai com efetivo 0 e SEM ATIVIDADE nos serviços; feriados nacionais já vêm sugeridos",
+        "Precipitação pode ser digitada na folha quando o dia não tem lançamento, e grava também na Pluviometria",
+        "Impressão em lote usa o cabeçalho e o contrato de cada folha"
+      ]
+    },
+    {
       "pr": 17,
       "data": "2026-11-08",
       "modulos": [

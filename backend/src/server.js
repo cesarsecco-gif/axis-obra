@@ -938,6 +938,7 @@ app.delete('/api/projects/:id', authenticate, (req, res) => {
     run('DELETE FROM rdo_records WHERE project_id = ?');
     run('DELETE FROM pluviometry WHERE project_id = ?');
     run('DELETE FROM project_signatories WHERE project_id = ?');
+    run('DELETE FROM rdo_month_closures WHERE project_id = ?');
     run('DELETE FROM project_users WHERE project_id = ?');
     run('UPDATE employees SET project_id = NULL WHERE project_id = ?');
     run('UPDATE equipments SET project_id = NULL WHERE project_id = ?');
@@ -3058,8 +3059,11 @@ const countActiveEmployees = (projectId, date) =>
     .get(projectId, date, date).c;
 
 // O efetivo do RDO é dinâmico: toda leitura usa o quadro atual do Módulo 4 (rascunhos e finalizadas).
+// Dia paralisado: ninguém em atividade.
 const withLiveWorkForce = (rdo) =>
-  rdo ? { ...rdo, work_force_count: countActiveEmployees(rdo.project_id, rdo.rdo_date) } : rdo;
+  rdo
+    ? { ...rdo, work_force_count: rdo.day_status === 'PARALISADO' ? 0 : countActiveEmployees(rdo.project_id, rdo.rdo_date) }
+    : rdo;
 
 // ----------------------------------------------------------------------------
 // RESPONSÁVEIS POR OBRA COM VIGÊNCIA (assinaturas do RDO)
@@ -3252,6 +3256,317 @@ function syncRdoWorkForce(projectIds) {
   }
 }
 
+// ----------------------------------------------------------------------------
+// SITUAÇÃO DO DIA E FERIADOS
+// ----------------------------------------------------------------------------
+const DAY_STATUSES = ['TRABALHADO', 'PARCIAL', 'PARALISADO'];
+const STOPPAGE_REASONS = ['CHUVA', 'FERIADO', 'MANUTENCAO', 'FALTA_MATERIAL', 'LIBERACAO_FISCALIZACAO', 'OUTRO'];
+
+function easterSunday(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+// Feriados nacionais (fixos + Sexta-feira Santa). Usado só como sugestão de dia paralisado.
+function nationalHoliday(iso) {
+  const fixed = {
+    '01-01': 'Confraternização Universal',
+    '04-21': 'Tiradentes',
+    '05-01': 'Dia do Trabalho',
+    '09-07': 'Independência do Brasil',
+    '10-12': 'Nossa Senhora Aparecida',
+    '11-02': 'Finados',
+    '11-15': 'Proclamação da República',
+    '11-20': 'Dia da Consciência Negra',
+    '12-25': 'Natal'
+  };
+  const md = String(iso).slice(5, 10);
+  if (fixed[md]) return fixed[md];
+  const year = Number(String(iso).slice(0, 4));
+  const goodFriday = easterSunday(year);
+  goodFriday.setUTCDate(goodFriday.getUTCDate() - 2);
+  if (goodFriday.toISOString().slice(0, 10) === iso) return 'Sexta-feira Santa';
+  return null;
+}
+
+const holidayDefaults = (date) => {
+  const holiday = nationalHoliday(date);
+  return holiday
+    ? { day_status: 'PARALISADO', stoppage_reason: 'FERIADO', stoppage_detail: holiday }
+    : { day_status: 'TRABALHADO', stoppage_reason: '', stoppage_detail: '' };
+};
+
+// ----------------------------------------------------------------------------
+// FECHAMENTO DO MÊS (cópia congelada da emissão)
+// Mês fechado: as folhas e a reimpressão usam a cópia gravada, e nada do mês pode ser alterado
+// até um Engenheiro/Administrador reabrir o mês com motivo. Cada nova emissão é uma revisão.
+// ----------------------------------------------------------------------------
+const isMonth = (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(v || ''));
+const monthOf = (date) => String(date || '').slice(0, 7);
+const monthDays = (month) => {
+  const [y, m] = month.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return Array.from({ length: last }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
+};
+
+const getActiveClosure = (projectId, month) =>
+  db
+    .prepare("SELECT * FROM rdo_month_closures WHERE project_id = ? AND month = ? AND status = 'CLOSED' ORDER BY revision DESC LIMIT 1")
+    .get(Number(projectId), month);
+
+const closureMeta = (c) =>
+  c
+    ? {
+        id: c.id,
+        month: c.month,
+        revision: c.revision,
+        status: c.status,
+        retroactive: Boolean(c.retroactive),
+        closed_by: c.closed_by,
+        closed_at: c.closed_at,
+        reopened_by: c.reopened_by,
+        reopened_at: c.reopened_at,
+        reopen_reason: c.reopen_reason
+      }
+    : null;
+
+const parseSnapshot = (c) => {
+  try {
+    return JSON.parse(c.snapshot || '{}');
+  } catch {
+    return {};
+  }
+};
+
+// Folha de mês fechado: devolve a versão gravada na emissão (com o cabeçalho daquela data).
+function applyClosure(rdo) {
+  if (!rdo) return rdo;
+  const closure = getActiveClosure(rdo.project_id, monthOf(rdo.rdo_date));
+  if (!closure) return { ...rdo, month_closure: null };
+  const snap = parseSnapshot(closure);
+  const frozen = (snap.rdos || []).find((r) => r.rdo_date === rdo.rdo_date);
+  return { ...(frozen || rdo), settings: snap.settings || rdo.settings, month_closure: closureMeta(closure) };
+}
+
+const readRdo = (rdo) => applyClosure(withLiveRdo(rdo));
+
+const closedMonthError = (projectId, date) => {
+  const c = getActiveClosure(projectId, monthOf(date));
+  if (!c) return null;
+  const [y, m] = c.month.split('-');
+  return `O mês ${m}/${y} está fechado (emissão Rev. ${String(c.revision).padStart(2, '0')}). Reabra o mês no Fechamento do mês para alterar.`;
+};
+
+function buildMonthSnapshot(projectId, month, signatoriesOverride = null) {
+  const pid = Number(projectId);
+  const settings = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
+  const project = db.prepare('SELECT id, code, name, address, city, state FROM projects WHERE id = ?').get(pid);
+  const rows = db
+    .prepare("SELECT r.*, p.name as project_name, p.code as project_code FROM rdo_records r JOIN projects p ON p.id = r.project_id WHERE r.project_id = ? AND substr(r.rdo_date, 1, 7) = ? ORDER BY r.rdo_date ASC")
+    .all(pid, month);
+  const rdos = rows.map((r) => {
+    const live = withLiveRdo(r);
+    const pluviometry = getDayPluviometry(pid, r.rdo_date) || null;
+    const signatories = signatoriesOverride
+      ? { ...live.signatories, ...Object.fromEntries(Object.entries(signatoriesOverride).filter(([, v]) => String(v || '').trim())) }
+      : live.signatories;
+    return { ...live, pluviometry, signatories };
+  });
+  const photos = db
+    .prepare(`
+      SELECT ph.*, p.name as project_name, p.code as project_code, u.name as author_name
+      FROM photos ph
+      JOIN projects p ON p.id = ph.project_id
+      LEFT JOIN users u ON u.id = ph.user_id
+      WHERE ph.project_id = ? AND substr(ph.taken_at, 1, 7) = ?
+      ORDER BY ph.taken_at ASC, ph.id ASC
+    `)
+    .all(pid, month);
+  return { version: 1, month, project, settings, rdos, photos, generated_at: new Date().toISOString() };
+}
+
+function monthChecklist(projectId, month) {
+  const pid = Number(projectId);
+  const days = monthDays(month);
+  const rdos = db.prepare('SELECT * FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ?').all(pid, month);
+  const byDate = new Map(rdos.map((r) => [r.rdo_date, r]));
+  const pluvDates = new Set(
+    db.prepare('SELECT record_date FROM pluviometry WHERE project_id = ? AND substr(record_date, 1, 7) = ?').all(pid, month).map((r) => r.record_date)
+  );
+  const missingRdo = days.filter((d) => !byDate.has(d));
+  const missingPrecipitation = days.filter((d) => !pluvDates.has(d));
+  const drafts = rdos.filter((r) => r.status !== 'final').map((r) => r.rdo_date).sort();
+  const missingSignatories = [];
+  for (const d of days) {
+    const sig = signatoriesAt(pid, d);
+    for (const role of SIGNATORY_ROLES) {
+      if (role.key !== 'REPRESENTATIVE' && !sig[role.key]) missingSignatories.push({ date: d, role: role.label });
+    }
+  }
+  const photosCount = db.prepare('SELECT COUNT(*) as c FROM photos WHERE project_id = ? AND substr(taken_at, 1, 7) = ?').get(pid, month).c;
+
+  const live = rdos.map((r) => withLiveRdo(r));
+  const weatherCounts = { BOM: 0, INSTAVEL: 0, CHUVOSO: 0, IMPRATICAVEL: 0 };
+  const dayStatusCounts = { TRABALHADO: 0, PARCIAL: 0, PARALISADO: 0 };
+  let totalMm = 0;
+  let wfSum = 0;
+  let wfDays = 0;
+  for (const r of live) {
+    if (weatherCounts[r.weather_condition] !== undefined) weatherCounts[r.weather_condition]++;
+    const st = DAY_STATUSES.includes(r.day_status) ? r.day_status : 'TRABALHADO';
+    dayStatusCounts[st]++;
+    if (st !== 'PARALISADO') {
+      wfSum += Number(r.work_force_count) || 0;
+      wfDays++;
+    }
+  }
+  for (const d of days) {
+    const pl = pluvDates.has(d) ? getDayPluviometry(pid, d) : null;
+    if (pl) totalMm += Number(pl.rainfall_mm) || 0;
+  }
+  const signatoriesAtEnd = signatoriesAt(pid, days[days.length - 1]);
+
+  return {
+    month,
+    days: days.length,
+    rdo_count: rdos.length,
+    missing_rdo: missingRdo,
+    missing_precipitation: missingPrecipitation,
+    drafts,
+    missing_signatories: missingSignatories.slice(0, 20),
+    missing_signatories_count: missingSignatories.length,
+    photos_count: photosCount,
+    can_close: missingRdo.length === 0 && missingPrecipitation.length === 0 && missingSignatories.length === 0,
+    summary: {
+      precipitation_mm: Number(totalMm.toFixed(1)),
+      weather: weatherCounts,
+      day_status: dayStatusCounts,
+      avg_work_force: wfDays ? Math.round(wfSum / wfDays) : 0,
+      signatories: signatoriesAtEnd
+    }
+  };
+}
+
+const listClosures = (projectId) =>
+  db
+    .prepare('SELECT * FROM rdo_month_closures WHERE project_id = ? ORDER BY month DESC, revision DESC')
+    .all(Number(projectId))
+    .map(closureMeta);
+
+app.get('/api/rdo/months', authenticate, (req, res) => {
+  const pid = Number(req.query.projectId);
+  const month = String(req.query.month || '');
+  if (!pid || !isMonth(month)) return res.status(400).json({ error: 'Informe a obra e o mês (AAAA-MM).' });
+  if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  res.json({
+    ...monthChecklist(pid, month),
+    closure: closureMeta(getActiveClosure(pid, month)),
+    history: listClosures(pid)
+  });
+});
+
+app.get('/api/rdo/months/:id/snapshot', authenticate, (req, res) => {
+  const c = db.prepare('SELECT * FROM rdo_month_closures WHERE id = ?').get(Number(req.params.id));
+  if (!c) return res.status(404).json({ error: 'Emissão não encontrada.' });
+  if (!canUserAccessProject(req.user, c.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  res.json({ ...closureMeta(c), snapshot: parseSnapshot(c) });
+});
+
+function insertClosure(pid, month, user, snapshot, retroactive) {
+  const prev = db.prepare('SELECT MAX(revision) as r FROM rdo_month_closures WHERE project_id = ? AND month = ?').get(pid, month);
+  const revision = prev && prev.r !== null && prev.r !== undefined ? prev.r + 1 : 0;
+  const info = db
+    .prepare('INSERT INTO rdo_month_closures (project_id, month, revision, status, retroactive, snapshot, closed_by, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(pid, month, revision, 'CLOSED', retroactive ? 1 : 0, JSON.stringify(snapshot), user.name || '', new Date().toISOString());
+  return db.prepare('SELECT * FROM rdo_month_closures WHERE id = ?').get(Number(info.lastInsertRowid));
+}
+
+// Fechar e emitir: exige o mês completo, finaliza as folhas em rascunho e grava a cópia.
+app.post('/api/rdo/months/close', authenticate, (req, res) => {
+  const pid = Number(req.body.project_id);
+  const month = String(req.body.month || '');
+  if (!pid || !isMonth(month)) return res.status(400).json({ error: 'Informe a obra e o mês (AAAA-MM).' });
+  if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  if (!can(req, 'RDO', 'finalize')) return res.status(403).json({ error: 'Seu perfil não permite finalizar o RDO.' });
+  if (getActiveClosure(pid, month)) return res.status(409).json({ error: 'Este mês já está fechado. Reabra o mês para emitir uma nova revisão.' });
+
+  const check = monthChecklist(pid, month);
+  if (!check.can_close) {
+    const parts = [];
+    if (check.missing_rdo.length) parts.push(`${check.missing_rdo.length} dia(s) sem RDO`);
+    if (check.missing_precipitation.length) parts.push(`${check.missing_precipitation.length} dia(s) sem precipitação`);
+    if (check.missing_signatories_count) parts.push('responsáveis sem nome');
+    return res.status(409).json({ error: `O mês ainda não pode ser fechado: ${parts.join(', ')}.`, checklist: check });
+  }
+
+  db.exec('BEGIN');
+  let closure;
+  try {
+    const now = new Date().toISOString();
+    for (const date of check.drafts) {
+      const r = db.prepare('SELECT id FROM rdo_records WHERE project_id = ? AND rdo_date = ?').get(pid, date);
+      db.prepare("UPDATE rdo_records SET status = 'final', final_signature = ?, finalized_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.user.name || '', now, r.id);
+      logRdoHistory(r.id, req.user, 'FINALIZADO', `Fechamento do mês ${month}`);
+    }
+    closure = insertClosure(pid, month, req.user, buildMonthSnapshot(pid, month), false);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: `Falha ao fechar o mês: ${err.message}` });
+  }
+  res.status(201).json({ closure: closureMeta(closure), history: listClosures(pid) });
+});
+
+// Mês entregue antes do sistema ter fechamento: grava a cópia como está hoje, com os nomes que assinaram.
+app.post('/api/rdo/months/register-delivered', authenticate, (req, res) => {
+  const pid = Number(req.body.project_id);
+  const month = String(req.body.month || '');
+  const signatories = req.body.signatories && typeof req.body.signatories === 'object' ? req.body.signatories : {};
+  if (!pid || !isMonth(month)) return res.status(400).json({ error: 'Informe a obra e o mês (AAAA-MM).' });
+  if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  if (!can(req, 'RDO', 'finalize')) return res.status(403).json({ error: 'Seu perfil não permite finalizar o RDO.' });
+  if (getActiveClosure(pid, month)) return res.status(409).json({ error: 'Este mês já está fechado.' });
+  const cleanSig = {};
+  for (const key of SIGNATORY_KEYS) if (signatories[key]) cleanSig[key] = String(signatories[key]).trim();
+  const rdoCount = db.prepare('SELECT COUNT(*) as c FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ?').get(pid, month).c;
+  if (!rdoCount) return res.status(400).json({ error: 'Este mês não tem folhas de RDO para registrar.' });
+  const closure = insertClosure(pid, month, req.user, buildMonthSnapshot(pid, month, cleanSig), true);
+  res.status(201).json({ closure: closureMeta(closure), history: listClosures(pid) });
+});
+
+// Reabrir: a emissão vigente vira histórico (substituída) e o mês volta a aceitar alterações.
+app.post('/api/rdo/months/reopen', authenticate, (req, res) => {
+  const pid = Number(req.body.project_id);
+  const month = String(req.body.month || '');
+  const reason = String(req.body.reason || '').trim();
+  if (!pid || !isMonth(month)) return res.status(400).json({ error: 'Informe a obra e o mês (AAAA-MM).' });
+  if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  if (!can(req, 'RDO', 'reopen')) return res.status(403).json({ error: 'Seu perfil não permite reabrir o mês.' });
+  if (!reason) return res.status(400).json({ error: 'Informe o motivo da reabertura do mês.' });
+  const c = getActiveClosure(pid, month);
+  if (!c) return res.status(409).json({ error: 'Este mês não está fechado.' });
+  db.prepare("UPDATE rdo_month_closures SET status = 'SUPERSEDED', reopened_by = ?, reopened_at = ?, reopen_reason = ? WHERE id = ?").run(
+    req.user.name || '',
+    new Date().toISOString(),
+    reason,
+    c.id
+  );
+  res.json({ closure: null, history: listClosures(pid) });
+});
+
 app.get('/api/rdo', authenticate, (req, res) => {
   const { projectId, month, year, date, fromDate, toDate, order = 'ASC' } = req.query;
   const accessible = req.accessibleProjectIds;
@@ -3301,7 +3616,7 @@ app.get('/api/rdo', authenticate, (req, res) => {
   const sortDirection = String(order).toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
   query += ` ORDER BY r.rdo_date ${sortDirection}, r.folio_number ${sortDirection}`;
   const rows = db.prepare(query).all(...params);
-  res.json(rows.map(withLiveRdo));
+  res.json(rows.map(readRdo));
 });
 
 app.get('/api/rdo/by-date', authenticate, (req, res) => {
@@ -3344,16 +3659,20 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
   const autoWeather = suggestWeatherFromPluviometry(pluv, 'BOM');
 
   if (existing) {
+    const out = readRdo(existing);
+    // Mês fechado: pluviometria e cabeçalho vêm da cópia gravada na emissão.
     return res.json({
       exists: true,
-      ...withLiveRdo(existing),
+      ...out,
       photos_count: photos.length,
       available_photos: photos,
       suggested_services: autoServices,
-      pluviometry: pluv || null,
-      settings
+      pluviometry: out.month_closure ? out.pluviometry || null : pluv || null,
+      settings: out.month_closure ? out.settings : settings
     });
   }
+
+  const dayDefaults = holidayDefaults(date);
 
   const maxFolio = db.prepare('SELECT MAX(folio_number) as maxF FROM rdo_records WHERE project_id = ?').get(pid);
   const nextFolio = (maxFolio?.maxF || 0) + 1;
@@ -3371,7 +3690,9 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
     suggested_weather: pluv ? autoWeather : null,
     precipitation_mm: pluv ? Number(pluv.rainfall_mm) || 0 : null,
     work_code: project?.code || settings.contract_number || '',
-    work_force_count: countActiveEmployees(pid, date),
+    work_force_count: dayDefaults.day_status === 'PARALISADO' ? 0 : countActiveEmployees(pid, date),
+    ...dayDefaults,
+    month_closure: closureMeta(getActiveClosure(pid, monthOf(date))),
     work_force_sufficient: 1,
     representative_engineer: signatoriesAt(pid, date).REPRESENTATIVE || settings.contractor_representative || '',
     signatories: signatoriesAt(pid, date),
@@ -3399,7 +3720,7 @@ const logRdoHistory = (rdoId, user, action, note) => {
   );
 };
 const getRdoFull = (pid, rdoDate) =>
-  withLiveRdo(
+  readRdo(
     db
       .prepare(`
         SELECT r.*, p.name as project_name, p.code as project_code
@@ -3417,6 +3738,10 @@ app.post('/api/rdo', authenticate, (req, res) => {
     rdo_date,
     weather_condition,
     weather_manual,
+    day_status,
+    stoppage_reason,
+    stoppage_detail,
+    precipitation_mm,
     work_code,
     work_force_count,
     work_force_sufficient,
@@ -3446,6 +3771,9 @@ app.post('/api/rdo', authenticate, (req, res) => {
     : typeof services_developed === 'string'
     ? services_developed
     : '[]';
+
+  const closedError = closedMonthError(pid, rdo_date);
+  if (closedError) return res.status(409).json({ error: closedError });
 
   const existing = db.prepare('SELECT * FROM rdo_records WHERE project_id = ? AND rdo_date = ?').get(pid, rdo_date);
   const requestedStatus = status === 'final' ? 'final' : 'draft';
@@ -3484,6 +3812,31 @@ app.post('/api/rdo', authenticate, (req, res) => {
   const finalizedAtValue = requestedStatus === 'final' ? new Date().toISOString() : '';
   const reopenedReasonValue = existing ? existing.reopened_reason || '' : '';
 
+  // Precipitação digitada na folha quando o dia não tem lançamento na Pluviometria: grava também no Módulo 7.
+  if (precipitation_mm !== undefined && precipitation_mm !== null && precipitation_mm !== '' && !getDayPluviometry(pid, rdo_date)) {
+    const mm = Math.max(0, Number(String(precipitation_mm).replace(',', '.')) || 0);
+    const shift = mm >= 10 ? 'CHUVA_FORTE' : mm > 0 ? 'CHUVA_FRACA' : 'SOL';
+    db.prepare(`
+      INSERT INTO pluviometry (project_id, user_id, record_date, morning_weather, afternoon_weather, night_weather,
+        rainfall_mm, morning_mm, afternoon_mm, night_mm, work_impact, hours_lost, production_tons, station_name, notes)
+      VALUES (?, ?, ?, ?, ?, 'SEM_EXPEDIENTE', ?, 0, ?, 0, 'SEM_IMPACTO', 0, 0, 'Lançado pela folha do RDO', 'Precipitação informada na folha do RDO')
+    `).run(pid, req.user.id, rdo_date, shift, shift, mm, mm);
+  }
+
+  const dayStatusValue = DAY_STATUSES.includes(day_status) ? day_status : existing?.day_status || holidayDefaults(rdo_date).day_status;
+  const stoppageReasonValue =
+    dayStatusValue === 'TRABALHADO'
+      ? ''
+      : STOPPAGE_REASONS.includes(stoppage_reason)
+      ? stoppage_reason
+      : existing?.stoppage_reason || holidayDefaults(rdo_date).stoppage_reason || 'OUTRO';
+  const stoppageDetailValue =
+    dayStatusValue === 'TRABALHADO'
+      ? ''
+      : stoppage_detail !== undefined
+      ? String(stoppage_detail || '').trim()
+      : existing?.stoppage_detail || holidayDefaults(rdo_date).stoppage_detail || '';
+
   // Clima ajustado à mão: o usuário escolheu um clima diferente do sugerido pela pluviometria.
   // Sem pluviometria no dia, qualquer escolha diferente de BOM conta como ajuste manual.
   const daySuggested = suggestWeatherFromPluviometry(getDayPluviometry(pid, rdo_date), 'BOM');
@@ -3495,16 +3848,20 @@ app.post('/api/rdo', authenticate, (req, res) => {
 
   db.prepare(`
     INSERT INTO rdo_records (
-      project_id, user_id, folio_number, rdo_date, weather_condition, weather_manual, work_code,
+      project_id, user_id, folio_number, rdo_date, weather_condition, weather_manual,
+      day_status, stoppage_reason, stoppage_detail, work_code,
       work_force_count, work_force_sufficient, representative_engineer, representative_present,
       contractor_notes, supervisor_notes, fiscal_notes, services_developed, status,
       final_signature, finalized_at, reopened_reason, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(project_id, rdo_date) DO UPDATE SET
       folio_number = excluded.folio_number,
       weather_condition = excluded.weather_condition,
       weather_manual = excluded.weather_manual,
+      day_status = excluded.day_status,
+      stoppage_reason = excluded.stoppage_reason,
+      stoppage_detail = excluded.stoppage_detail,
       work_code = excluded.work_code,
       work_force_count = excluded.work_force_count,
       work_force_sufficient = excluded.work_force_sufficient,
@@ -3526,8 +3883,11 @@ app.post('/api/rdo', authenticate, (req, res) => {
     rdo_date,
     weatherValue,
     weatherManualValue,
+    dayStatusValue,
+    stoppageReasonValue,
+    stoppageDetailValue,
     work_code || '',
-    countActiveEmployees(pid, rdo_date),
+    dayStatusValue === 'PARALISADO' ? 0 : countActiveEmployees(pid, rdo_date),
     work_force_sufficient !== undefined ? (work_force_sufficient ? 1 : 0) : 1,
     representative_engineer || '',
     representative_present !== undefined ? (representative_present ? 1 : 0) : 1,
@@ -3617,15 +3977,17 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
     INSERT INTO rdo_records (
       project_id, user_id, folio_number, rdo_date, weather_condition, work_code,
       work_force_count, work_force_sufficient, representative_engineer, representative_present,
-      contractor_notes, supervisor_notes, fiscal_notes, services_developed, status, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', CURRENT_TIMESTAMP)
+      contractor_notes, supervisor_notes, fiscal_notes, services_developed, status, updated_at,
+      day_status, stoppage_reason, stoppage_detail
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', CURRENT_TIMESTAMP, ?, ?, ?)
   `);
 
   // Lote inteiro em uma transação: ou cria todas as folhas, ou nenhuma.
   db.exec('BEGIN');
   try {
     for (const date of targetDates) {
-      if (existingSet.has(date)) {
+      // Dia que já tem folha ou que pertence a um mês fechado não é gerado.
+      if (existingSet.has(date) || getActiveClosure(pid, monthOf(date))) {
         skipped.push(date);
         continue;
       }
@@ -3642,6 +4004,8 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
       const autoWeather = suggestWeatherFromPluviometry(pluv, defaults.weather || 'BOM');
 
       const workForce = countActiveEmployees(pid, date);
+      // Feriado nacional já nasce como dia paralisado, para só conferir.
+      const dayDefaults = holidayDefaults(date);
 
       const sufficient = defaults.sufficient === 'SIM' ? 1 : defaults.sufficient === 'NAO' || defaults.sufficient === 'NÃO' ? 0 : 1;
       const present = defaults.present === 'SIM' ? 1 : defaults.present === 'NAO' || defaults.present === 'NÃO' ? 0 : 1;
@@ -3653,14 +4017,17 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
         date,
         autoWeather,
         project?.code || settings.contract_number || '',
-        workForce,
+        dayDefaults.day_status === 'PARALISADO' ? 0 : workForce,
         sufficient,
         signatoriesAt(pid, date).REPRESENTATIVE || settings.contractor_representative || '',
         present,
         defaults.contractorNotes || '',
         settings.regional_superintendency || 'DER/PR SUPERINTENDÊNCIA REGIONAL NOROESTE',
         '',
-        JSON.stringify(servicesList)
+        JSON.stringify(servicesList),
+        dayDefaults.day_status,
+        dayDefaults.stoppage_reason,
+        dayDefaults.stoppage_detail
       );
 
       created.push(date);
@@ -3729,6 +4096,8 @@ app.delete('/api/rdo/:id', authenticate, (req, res) => {
   if (!canUserAccessProject(req.user, existing.project_id)) {
     return res.status(403).json({ error: 'Sem permissão.' });
   }
+  const closedError = closedMonthError(existing.project_id, existing.rdo_date);
+  if (closedError) return res.status(409).json({ error: closedError });
   if (existing.status === 'final') {
     return res.status(409).json({ error: 'Folha FINALIZADA não pode ser excluída. Reabra a folha antes de excluir.' });
   }

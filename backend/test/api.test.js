@@ -353,6 +353,81 @@ test('responsáveis com vigência: troca a partir de uma data não altera as fol
   assert.equal(unico.status, 409);
 });
 
+test('fechamento do mês congela as folhas, bloqueia alterações e gera revisão ao reabrir', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const month = '2026-06';
+  const days = Array.from({ length: 30 }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
+
+  const batch = await api('/api/rdo/batch', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: 1, include_empty: true, fromDate: days[0], toDate: days[29] }
+  });
+  assert.equal(batch.status, 200);
+
+  const incompleto = await api('/api/rdo/months/close', { method: 'POST', token: admin, body: { project_id: 1, month } });
+  assert.equal(incompleto.status, 409, 'sem precipitação em todos os dias o mês não fecha');
+
+  // Precipitação digitada na própria folha grava também na Pluviometria
+  for (const d of days) {
+    const r = await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: d, precipitation_mm: d === days[9] ? 8.2 : 0 } });
+    assert.equal(r.status, 200);
+  }
+  const paralisado = await api('/api/rdo', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: 1, rdo_date: days[3], day_status: 'PARALISADO', stoppage_reason: 'CHUVA', stoppage_detail: 'Chuva forte' }
+  });
+  assert.equal(paralisado.data.day_status, 'PARALISADO');
+  assert.equal(paralisado.data.work_force_count, 0);
+
+  const check = await api(`/api/rdo/months?projectId=1&month=${month}`, { token: admin });
+  assert.equal(check.data.can_close, true);
+  assert.equal(check.data.summary.precipitation_mm, 8.2);
+
+  const close = await api('/api/rdo/months/close', { method: 'POST', token: admin, body: { project_id: 1, month } });
+  assert.equal(close.status, 201);
+  assert.equal(close.data.closure.revision, 0);
+
+  const sheet = await api(`/api/rdo/by-date?projectId=1&date=${days[14]}`, { token: admin });
+  assert.equal(sheet.data.status, 'final');
+  assert.equal(sheet.data.month_closure.revision, 0);
+  const fiscalNaEmissao = sheet.data.signatories.FISCAL_ENGINEER;
+
+  await api('/api/signatories', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: 1, role_key: 'FISCAL_ENGINEER', name: 'Fiscal Posterior', valid_from: '2026-06-01' }
+  });
+  const aindaCongelado = await api(`/api/rdo/by-date?projectId=1&date=${days[14]}`, { token: admin });
+  assert.equal(aindaCongelado.data.signatories.FISCAL_ENGINEER, fiscalNaEmissao);
+
+  const editar = await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: days[14], status: 'draft', reopened_reason: 'x' } });
+  assert.equal(editar.status, 409);
+
+  const semMotivo = await api('/api/rdo/months/reopen', { method: 'POST', token: admin, body: { project_id: 1, month } });
+  assert.equal(semMotivo.status, 400);
+  const reabre = await api('/api/rdo/months/reopen', { method: 'POST', token: admin, body: { project_id: 1, month, reason: 'Corrigir serviço' } });
+  assert.equal(reabre.status, 200);
+  const rev1 = await api('/api/rdo/months/close', { method: 'POST', token: admin, body: { project_id: 1, month } });
+  assert.equal(rev1.data.closure.revision, 1);
+  const rev1Folha = await api(`/api/rdo/by-date?projectId=1&date=${days[14]}`, { token: admin });
+  assert.equal(rev1Folha.data.signatories.FISCAL_ENGINEER, 'Fiscal Posterior');
+  assert.equal(rev1.data.history.filter((h) => h.month === month).length, 2);
+
+  // Mês já entregue antes do fechamento existir: registra com os nomes informados
+  await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: '2026-05-10' } });
+  const entregue = await api('/api/rdo/months/register-delivered', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: 1, month: '2026-05', signatories: { FISCAL_ENGINEER: 'Fiscal de Maio' } }
+  });
+  assert.equal(entregue.status, 201);
+  const maio = await api('/api/rdo/by-date?projectId=1&date=2026-05-10', { token: admin });
+  assert.equal(maio.data.signatories.FISCAL_ENGINEER, 'Fiscal de Maio');
+  assert.equal(maio.data.month_closure.retroactive, true);
+});
+
 test('upload de SVG ou arquivo que não é imagem é recusado', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>').toString('base64');

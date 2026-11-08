@@ -21,9 +21,11 @@ import {
   AlertTriangle,
   AlertCircle,
   CalendarDays,
-  FileStack
+  FileStack,
+  ClipboardCheck
 } from 'lucide-react';
 import { apiRequest, formatDateBR, can } from '../api';
+import MonthClosingModal from './MonthClosingModal';
 
 const WEEKDAYS = [
   { key: 0, label: 'DOM' },
@@ -63,6 +65,37 @@ function formatMm(value) {
   if (value === null || value === undefined || value === '') return '';
   return `${Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} mm`;
 }
+
+// Situação do dia (D2): trabalhado, parcial ou paralisado, com motivo.
+const DAY_STATUS_CHOICES = [
+  { key: 'TRABALHADO', label: 'TRABALHADO' },
+  { key: 'PARCIAL', label: 'PARCIAL' },
+  { key: 'PARALISADO', label: 'PARALISADO' }
+];
+export const STOPPAGE_REASONS = [
+  { key: 'CHUVA', label: 'Chuva' },
+  { key: 'FERIADO', label: 'Feriado' },
+  { key: 'MANUTENCAO', label: 'Manutenção de equipamento' },
+  { key: 'FALTA_MATERIAL', label: 'Falta de material' },
+  { key: 'LIBERACAO_FISCALIZACAO', label: 'Liberação da fiscalização' },
+  { key: 'OUTRO', label: 'Outro' }
+];
+const reasonLabel = (key) => (STOPPAGE_REASONS.find((r) => r.key === key)?.label || key || '').toUpperCase();
+
+// Texto impresso nas observações da contratada para dia parcial ou paralisado.
+export function stoppageNote(rdo) {
+  if (!rdo || !rdo.day_status || rdo.day_status === 'TRABALHADO') return '';
+  const detail = String(rdo.stoppage_detail || '').trim().toUpperCase();
+  const motivo = `${reasonLabel(rdo.stoppage_reason || 'OUTRO')}${detail ? ` (${detail})` : ''}`;
+  if (rdo.day_status === 'PARALISADO') return `DIA PARALISADO. MOTIVO: ${motivo}.`;
+  const hours = Number(rdo.pluviometry?.hours_lost) || 0;
+  return `PARALISAÇÃO PARCIAL. MOTIVO: ${motivo}${hours > 0 ? ` – ${String(hours).replace('.', ',')} H PARADAS` : ''}.`;
+}
+
+const monthLabel = (ym) => {
+  const [y, m] = String(ym || '').split('-');
+  return y && m ? `${m}/${y}` : '';
+};
 
 const WEATHER_LABELS = { BOM: 'BOM', INSTAVEL: 'INSTÁVEL', CHUVOSO: 'CHUVOSO', IMPRATICAVEL: 'IMPRATICÁVEL' };
 
@@ -142,6 +175,11 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     weather_manual: 0,
     suggested_weather: null,
     precipitation_mm: null,
+    precipitation_input: '',
+    day_status: 'TRABALHADO',
+    stoppage_reason: '',
+    stoppage_detail: '',
+    month_closure: null,
     work_code: '',
     work_force_count: 0,
     work_force_sufficient: 1,
@@ -434,6 +472,15 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         rdo_date: currentDate,
         weather_condition: rdoData.weather_condition || 'BOM',
         weather_manual: rdoData.weather_manual ? 1 : 0,
+        day_status: rdoData.day_status || 'TRABALHADO',
+        stoppage_reason: rdoData.stoppage_reason || '',
+        stoppage_detail: rdoData.stoppage_detail || '',
+        precipitation_mm:
+          rdoData.precipitation_mm === null || rdoData.precipitation_mm === undefined
+            ? rdoData.precipitation_input === ''
+              ? null
+              : rdoData.precipitation_input
+            : undefined,
         work_code: rdoData.work_code || '',
         work_force_count: Number(rdoData.work_force_count) || 0,
         work_force_sufficient: rdoData.work_force_sufficient ? 1 : 0,
@@ -583,6 +630,15 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         rdo_date: currentDate,
         weather_condition: rdoData.weather_condition || 'BOM',
         weather_manual: rdoData.weather_manual ? 1 : 0,
+        day_status: rdoData.day_status || 'TRABALHADO',
+        stoppage_reason: rdoData.stoppage_reason || '',
+        stoppage_detail: rdoData.stoppage_detail || '',
+        precipitation_mm:
+          rdoData.precipitation_mm === null || rdoData.precipitation_mm === undefined
+            ? rdoData.precipitation_input === ''
+              ? null
+              : rdoData.precipitation_input
+            : undefined,
         work_code: rdoData.work_code || '',
         work_force_count: Number(rdoData.work_force_count) || 0,
         work_force_sufficient: rdoData.work_force_sufficient ? 1 : 0,
@@ -758,39 +814,59 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     return projects.find((p) => String(p.id) === String(targetProjectId)) || projects[0] || {};
   }, [projects, targetProjectId]);
 
-  const contractSettings = rdoData.settings || {};
-  const contractorCompany = contractSettings.contractor_company || 'Consórcio Rodovia PR-317 Iguaraçu Maringá';
-  const supervisorCompany = contractSettings.supervisor_company || 'Iguatemi Consultoria e Serviços de Engenharia LTDA.';
-  const contractNumber = rdoData.work_code || contractSettings.contract_number || 'CO141/2025 - DT';
-  // Responsáveis vigentes na data da folha (Configurações › Responsáveis e assinaturas).
-  // Sem cadastro por obra, usa os nomes gerais de Configurações.
-  const signatoriesFor = (rdo) => {
+  // Cabeçalho, contrato e assinaturas de uma folha. Usa as configurações gravadas na própria folha
+  // (cópia congelada de um mês fechado) ou, se não houver, as configurações atuais.
+  const sheetHeaderFor = (rdo) => {
+    const cs = rdo?.settings || {};
     const sig = rdo?.signatories || {};
+    const bannerMode = cs.banner_mode || 'TEXT';
+    const bannerImageUrl = cs.banner_image_url || '';
+    const bannerTextAlign = cs.banner_text_align || 'CENTER';
     return {
-      contractorManager: sig.CONTRACT_MANAGER || contractSettings.contractor_manager || '',
-      supervisorEngineer: sig.SUPERVISOR_ENGINEER || contractSettings.supervisor_engineer || '',
-      fiscalEngineer: sig.FISCAL_ENGINEER || contractSettings.fiscal_engineer || ''
+      contractSettings: cs,
+      contractorCompany: cs.contractor_company || 'Consórcio Rodovia PR-317 Iguaraçu Maringá',
+      supervisorCompany: cs.supervisor_company || 'Iguatemi Consultoria e Serviços de Engenharia LTDA.',
+      contractNumber: rdo?.work_code || cs.contract_number || 'CO141/2025 - DT',
+      // Responsáveis vigentes na data da folha (Configurações › Responsáveis e assinaturas).
+      // Sem cadastro por obra, usa os nomes gerais de Configurações.
+      contractorManager: sig.CONTRACT_MANAGER || cs.contractor_manager || '',
+      supervisorEngineer: sig.SUPERVISOR_ENGINEER || cs.supervisor_engineer || '',
+      fiscalEngineer: sig.FISCAL_ENGINEER || cs.fiscal_engineer || '',
+      bannerMode,
+      bannerImageUrl,
+      bannerText:
+        cs.banner_text ||
+        'AXIS OBRA ENGENHARIA E CONSTRUÇÕES LTDA\nSUPERINTENDÊNCIA DE ENGENHARIA E CONTROLE DE QUALIDADE',
+      bannerTextAlign,
+      bannerFontSize: cs.banner_font_size || 'MEDIUM',
+      bannerBold: cs.banner_bold !== undefined ? Boolean(cs.banner_bold) : true,
+      bannerItalic: Boolean(cs.banner_italic),
+      bannerUnderline: Boolean(cs.banner_underline),
+      bannerColor: cs.banner_color || '#0f172a',
+      bannerAlignCss: bannerTextAlign === 'LEFT' ? 'left' : bannerTextAlign === 'RIGHT' ? 'right' : 'center',
+      showBannerImg: (bannerMode === 'IMAGE' || bannerMode === 'BOTH') && Boolean(bannerImageUrl),
+      showBannerTxt: bannerMode === 'TEXT' || bannerMode === 'BOTH' || !bannerImageUrl
     };
   };
-  const { contractorManager, supervisorEngineer, fiscalEngineer } = signatoriesFor(rdoData);
-
-  // Banner settings from Module 8 (same criterion as Photo Report)
-  const bannerMode = contractSettings.banner_mode || 'TEXT';
-  const bannerImageUrl = contractSettings.banner_image_url || '';
-  const bannerText =
-    contractSettings.banner_text ||
-    'AXIS OBRA ENGENHARIA E CONSTRUÇÕES LTDA\nSUPERINTENDÊNCIA DE ENGENHARIA E CONTROLE DE QUALIDADE';
-  const bannerTextAlign = contractSettings.banner_text_align || 'CENTER';
-  const bannerFontSize = contractSettings.banner_font_size || 'MEDIUM';
-  const bannerBold = contractSettings.banner_bold !== undefined ? Boolean(contractSettings.banner_bold) : true;
-  const bannerItalic = Boolean(contractSettings.banner_italic);
-  const bannerUnderline = Boolean(contractSettings.banner_underline);
-  const bannerColor = contractSettings.banner_color || '#0f172a';
-
-  const bannerAlignCss =
-    bannerTextAlign === 'LEFT' ? 'left' : bannerTextAlign === 'RIGHT' ? 'right' : 'center';
-  const showBannerImg = (bannerMode === 'IMAGE' || bannerMode === 'BOTH') && Boolean(bannerImageUrl);
-  const showBannerTxt = bannerMode === 'TEXT' || bannerMode === 'BOTH' || !bannerImageUrl;
+  const {
+    contractSettings,
+    contractorCompany,
+    supervisorCompany,
+    contractNumber,
+    contractorManager,
+    supervisorEngineer,
+    fiscalEngineer,
+    bannerImageUrl,
+    bannerText,
+    bannerFontSize,
+    bannerBold,
+    bannerItalic,
+    bannerUnderline,
+    bannerColor,
+    bannerAlignCss,
+    showBannerImg,
+    showBannerTxt
+  } = sheetHeaderFor(rdoData);
 
   const dateParts = useMemo(() => {
     if (!currentDate) return { day: '01', month: '01', year: '2026', weekdayKey: 1 };
@@ -805,7 +881,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   }, [currentDate]);
 
   const totalPages = Math.max(1, Math.ceil(servicesLines.length / 12));
-  const isLocked = rdoData.status === 'final';
+  const monthClosure = rdoData.month_closure || null;
+  const isLocked = rdoData.status === 'final' || Boolean(monthClosure);
+  const [closingOpen, setClosingOpen] = useState(false);
 
   // ============================================================================
   // CUSTOM CALENDAR GRID GENERATION (MONTH VIEW WITH PHOTO DOTS & RDO HIGHLIGHT)
@@ -905,7 +983,24 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     let fullHtmlPages = '';
 
     recordsToPrint.forEach(({ rdo, date, lines }) => {
-      const { contractorManager, supervisorEngineer, fiscalEngineer } = signatoriesFor(rdo);
+      const {
+        contractorCompany,
+        supervisorCompany,
+        contractNumber,
+        contractorManager,
+        supervisorEngineer,
+        fiscalEngineer,
+        bannerImageUrl,
+        bannerText,
+        bannerFontSize,
+        bannerBold,
+        bannerItalic,
+        bannerUnderline,
+        bannerColor,
+        bannerAlignCss,
+        showBannerImg,
+        showBannerTxt
+      } = sheetHeaderFor(rdo.settings ? rdo : { ...rdo, settings: rdoData.settings });
       const [y, m, d] = date.split('-').map(Number);
       const dt = new Date(Date.UTC(y, m - 1, d));
       const dayStr = String(d).padStart(2, '0');
@@ -913,7 +1008,19 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       const yearStr = String(y);
       const weekdayIdx = dt.getUTCDay();
 
-      const activeLines = lines.length > 0 ? lines : Array(12).fill('');
+      // Dia paralisado sem serviço lançado: a linha 1 registra o motivo.
+      const hasService = lines.some((l) => String(l || '').trim());
+      const idleLine =
+        rdo.day_status === 'PARALISADO' && !hasService
+          ? `SEM ATIVIDADE – ${reasonLabel(rdo.stoppage_reason || 'OUTRO')}${
+              rdo.stoppage_detail ? ` (${String(rdo.stoppage_detail).toUpperCase()})` : ''
+            }`
+          : '';
+      const activeLines = idleLine ? [idleLine] : lines.length > 0 ? lines : Array(12).fill('');
+      const contractorNotesText = [stoppageNote(rdo), rdo.contractor_notes || ''].filter(Boolean).join(' ');
+      const emissionTag = rdo.month_closure
+        ? `EMISSÃO ${monthLabel(rdo.month_closure.month)} · REV. ${String(rdo.month_closure.revision).padStart(2, '0')} - `
+        : '';
       const pCount = Math.max(1, Math.ceil(activeLines.length / 12));
 
       for (let pIdx = 0; pIdx < pCount; pIdx++) {
@@ -1096,7 +1203,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             <!-- Notes 1: Contratada -->
             <div class="notes-block">
               <div class="notes-header">OBSERVAÇÕES DA CONTRATADA:</div>
-              <div class="notes-content">${rdo.contractor_notes || ''}</div>
+              <div class="notes-content">${contractorNotesText}</div>
             </div>
 
             <!-- Notes 2: Supervisora -->
@@ -1128,7 +1235,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             </div>
 
             <div class="page-footer-note">
-              ${isFinal ? '' : 'RASCUNHO - '}FOLHA ${rdo.folio_number || 1} - PÁGINA ${pIdx + 1} DE ${pCount}
+              ${isFinal ? '' : 'RASCUNHO - '}FOLHA ${rdo.folio_number || 1} - ${emissionTag}PÁGINA ${pIdx + 1} DE ${pCount}
             </div>
           </div>
         `;
@@ -1677,6 +1784,15 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
 
           <button
             type="button"
+            onClick={() => setClosingOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold shadow-xs transition"
+          >
+            <ClipboardCheck className="w-4 h-4 text-indigo-200" />
+            Fechamento do mês
+          </button>
+
+          <button
+            type="button"
             onClick={() => setExportModalOpen(true)}
             className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold shadow-xs transition"
           >
@@ -2088,7 +2204,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             </>
           )}
 
-          {dayExists && isLocked && canReopenRdo && (
+          {dayExists && isLocked && !monthClosure && canReopenRdo && (
             <button
               type="button"
               onClick={handleReopenRdo}
@@ -2206,6 +2322,89 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       {/* =========================================================================
           OFFICIAL DER/PR TEMPLATE VIEW (APPROVED LAYOUT)
          ========================================================================= */}
+      {dayExists && monthClosure && (
+        <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs font-semibold flex flex-wrap items-center gap-2">
+          <Lock className="w-4 h-4 text-indigo-600 shrink-0" />
+          <span className="flex-1 min-w-0">
+            Mês {monthLabel(monthClosure.month)} fechado em {brDate(String(monthClosure.closed_at || '').slice(0, 10))}
+            {monthClosure.retroactive ? ' (registrado como já entregue)' : ''}. Esta folha mostra os dados da emissão Rev.{' '}
+            {String(monthClosure.revision).padStart(2, '0')}. Para alterar, reabra o mês no Fechamento do mês.
+          </span>
+          <button type="button" onClick={() => setClosingOpen(true)} className="text-indigo-700 underline font-bold">
+            Abrir fechamento
+          </button>
+        </div>
+      )}
+
+      {dayExists && (
+        <div className="bg-white p-3 sm:p-4 rounded-2xl border border-slate-200 shadow-xs space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-bold text-slate-500 uppercase mr-1">Situação do dia</span>
+            {DAY_STATUS_CHOICES.map((st) => {
+              const active = (rdoData.day_status || 'TRABALHADO') === st.key;
+              return (
+                <button
+                  key={st.key}
+                  type="button"
+                  disabled={isLocked}
+                  onClick={() =>
+                    setRdoData({
+                      ...rdoData,
+                      day_status: st.key,
+                      stoppage_reason: st.key === 'TRABALHADO' ? '' : rdoData.stoppage_reason || 'CHUVA',
+                      stoppage_detail: st.key === 'TRABALHADO' ? '' : rdoData.stoppage_detail || ''
+                    })
+                  }
+                  className={`px-3 py-1.5 rounded border text-[11px] font-bold transition ${
+                    active
+                      ? st.key === 'TRABALHADO'
+                        ? 'bg-emerald-700 border-emerald-700 text-white'
+                        : 'bg-amber-600 border-amber-600 text-white'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  } ${isLocked ? 'cursor-default' : ''}`}
+                >
+                  {st.label}
+                </button>
+              );
+            })}
+          </div>
+          {rdoData.day_status && rdoData.day_status !== 'TRABALHADO' && (
+            <div className="grid grid-cols-1 sm:grid-cols-[220px_1fr] gap-2">
+              <label className="text-[11px] font-bold text-slate-600">
+                Motivo
+                <select
+                  disabled={isLocked}
+                  value={rdoData.stoppage_reason || 'OUTRO'}
+                  onChange={(e) => setRdoData({ ...rdoData, stoppage_reason: e.target.value })}
+                  className="mt-1 w-full px-2 py-1.5 rounded border border-slate-300 text-xs bg-white"
+                >
+                  {STOPPAGE_REASONS.map((r) => (
+                    <option key={r.key} value={r.key}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-[11px] font-bold text-slate-600">
+                Detalhe
+                <input
+                  type="text"
+                  disabled={isLocked}
+                  value={rdoData.stoppage_detail || ''}
+                  onChange={(e) => setRdoData({ ...rdoData, stoppage_detail: e.target.value })}
+                  placeholder="Ex.: Finados, quebra da escavadeira EC-02"
+                  className="mt-1 w-full px-2 py-1.5 rounded border border-slate-300 text-xs bg-white"
+                />
+              </label>
+              <p className="sm:col-span-2 text-[10px] text-slate-500">
+                Sai impresso nas observações da contratada: <strong>{stoppageNote(rdoData)}</strong>
+                {rdoData.day_status === 'PARALISADO' ? ' Profissionais em atividade: 0.' : ''}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
       {dayExists && (
         <div className="bg-slate-100 p-2 sm:p-6 rounded-2xl border border-slate-300 flex justify-center">
           <div className="bg-white w-full max-w-[850px] p-3 sm:p-8 rounded-xl shadow-md border border-slate-300 space-y-3 font-sans text-xs">
@@ -2315,8 +2514,21 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                       )}
                     </div>
                   ) : (
-                    <div className="mt-1.5 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800">
-                      Precipitação: sem lançamento na Pluviometria (Módulo 7) para este dia.
+                    <div className="mt-1.5 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800 flex flex-wrap items-center gap-2">
+                      <span>Precipitação:</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.1"
+                        disabled={isLocked}
+                        value={rdoData.precipitation_input ?? ''}
+                        onChange={(e) => setRdoData({ ...rdoData, precipitation_input: e.target.value })}
+                        placeholder="0,0"
+                        aria-label="Precipitação do dia em mm"
+                        className="w-20 px-1.5 py-0.5 rounded border border-amber-300 bg-white text-xs font-mono text-slate-900"
+                      />
+                      <span>mm</span>
+                      <span className="font-medium">Sem lançamento na Pluviometria. Ao salvar, grava também no Módulo 7.</span>
                     </div>
                   )}
                 </div>
@@ -2831,6 +3043,24 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
           </div>
         </div>
       )}
+
+      <MonthClosingModal
+        isOpen={closingOpen}
+        onClose={() => setClosingOpen(false)}
+        projectId={targetProjectId}
+        projects={projects}
+        initialMonth={String(currentDate || '').slice(0, 7)}
+        canFinalize={canFinalizeRdo}
+        canReopen={canReopenRdo}
+        onPrint={(records) => handlePrintA4Rdo(records)}
+        onGoToDate={(d) => setCurrentDate(d)}
+        onChanged={() => {
+          if (targetProjectId) {
+            loadExistingRdos(targetProjectId);
+            loadRdoForDate(currentDate, targetProjectId);
+          }
+        }}
+      />
     </div>
   );
 }
