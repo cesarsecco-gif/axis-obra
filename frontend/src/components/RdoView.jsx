@@ -437,7 +437,8 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         work_code: rdoData.work_code || '',
         work_force_count: Number(rdoData.work_force_count) || 0,
         work_force_sufficient: rdoData.work_force_sufficient ? 1 : 0,
-        representative_engineer: rdoData.representative_engineer || rdoData.settings?.contractor_representative || '',
+        representative_engineer:
+          rdoData.representative_engineer || rdoData.signatories?.REPRESENTATIVE || rdoData.settings?.contractor_representative || '',
         representative_present: rdoData.representative_present ? 1 : 0,
         contractor_notes: rdoData.contractor_notes || '',
         supervisor_notes: rdoData.supervisor_notes || rdoData.settings?.regional_superintendency || 'DER/PR SUPERINTENDÊNCIA REGIONAL NOROESTE',
@@ -761,9 +762,17 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   const contractorCompany = contractSettings.contractor_company || 'Consórcio Rodovia PR-317 Iguaraçu Maringá';
   const supervisorCompany = contractSettings.supervisor_company || 'Iguatemi Consultoria e Serviços de Engenharia LTDA.';
   const contractNumber = rdoData.work_code || contractSettings.contract_number || 'CO141/2025 - DT';
-  const contractorManager = contractSettings.contractor_manager || 'DANIELLE NARDINO';
-  const supervisorEngineer = contractSettings.supervisor_engineer || 'João Carlos Deríssio';
-  const fiscalEngineer = contractSettings.fiscal_engineer || 'Alisson';
+  // Responsáveis vigentes na data da folha (Configurações › Responsáveis e assinaturas).
+  // Sem cadastro por obra, usa os nomes gerais de Configurações.
+  const signatoriesFor = (rdo) => {
+    const sig = rdo?.signatories || {};
+    return {
+      contractorManager: sig.CONTRACT_MANAGER || contractSettings.contractor_manager || '',
+      supervisorEngineer: sig.SUPERVISOR_ENGINEER || contractSettings.supervisor_engineer || '',
+      fiscalEngineer: sig.FISCAL_ENGINEER || contractSettings.fiscal_engineer || ''
+    };
+  };
+  const { contractorManager, supervisorEngineer, fiscalEngineer } = signatoriesFor(rdoData);
 
   // Banner settings from Module 8 (same criterion as Photo Report)
   const bannerMode = contractSettings.banner_mode || 'TEXT';
@@ -896,6 +905,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     let fullHtmlPages = '';
 
     recordsToPrint.forEach(({ rdo, date, lines }) => {
+      const { contractorManager, supervisorEngineer, fiscalEngineer } = signatoriesFor(rdo);
       const [y, m, d] = date.split('-').map(Number);
       const dt = new Date(Date.UTC(y, m - 1, d));
       const dayStr = String(d).padStart(2, '0');

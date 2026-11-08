@@ -2,6 +2,21 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 17,
+      "data": "2026-11-08",
+      "modulos": [
+        "rdo",
+        "geral"
+      ],
+      "novidades": [
+        "Configurações: responsáveis e assinaturas por obra, com a data a partir da qual cada nome vale",
+        "Trocar responsável a partir de uma data encerra o anterior no dia anterior; folhas já feitas não mudam",
+        "Corrigir a grafia de um nome e desfazer a última troca",
+        "RDO: assinaturas e engenheiro preposto vêm dos responsáveis vigentes na data de cada folha, inclusive na impressão em lote",
+        "Os nomes atuais de Configurações viram a primeira vigência de cada obra"
+      ]
+    },
+    {
       "pr": 16,
       "data": "2026-11-08",
       "modulos": [
