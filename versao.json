@@ -2,6 +2,18 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 20,
+      "data": "2026-11-08",
+      "modulos": [
+        "fotos"
+      ],
+      "novidades": [
+        "Clique na miniatura da fila de envio (Personalizar opções de cada foto) para ver a foto ampliada em tela cheia",
+        "Visualizador com zoom: clique na foto para aproximar, roda do mouse ou dois dedos no celular, arraste para mover e setas para passar entre as fotos da fila",
+        "Também abre ampliada a prévia na edição de um registro e a foto aberta na galeria (botão Ampliar)"
+      ]
+    },
+    {
       "pr": 19,
       "data": "2026-11-08",
       "modulos": [
