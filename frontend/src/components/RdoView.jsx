@@ -58,6 +58,14 @@ const WEATHER_CHOICES = [
   { key: 'IMPRATICAVEL', label: 'IMPRATICÁVEL' }
 ];
 
+// Precipitação no padrão da folha: "12,4 mm".
+function formatMm(value) {
+  if (value === null || value === undefined || value === '') return '';
+  return `${Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} mm`;
+}
+
+const WEATHER_LABELS = { BOM: 'BOM', INSTAVEL: 'INSTÁVEL', CHUVOSO: 'CHUVOSO', IMPRATICAVEL: 'IMPRATICÁVEL' };
+
 function brDate(iso) {
   if (!iso || typeof iso !== 'string') return '';
   return iso.split('-').reverse().join('/');
@@ -131,6 +139,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     folio_number: 1,
     rdo_date: '',
     weather_condition: 'BOM',
+    weather_manual: 0,
+    suggested_weather: null,
+    precipitation_mm: null,
     work_code: '',
     work_force_count: 0,
     work_force_sufficient: 1,
@@ -284,11 +295,20 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       if (document.visibilityState === 'hidden') return;
       try {
         const data = await apiRequest(`/api/rdo/by-date?projectId=${targetProjectId}&date=${currentDate}`);
-        setRdoData((prev) =>
-          prev.rdo_date === currentDate && prev.work_force_count !== data.work_force_count
-            ? { ...prev, work_force_count: data.work_force_count }
-            : prev
-        );
+        setRdoData((prev) => {
+          if (prev.rdo_date !== currentDate) return prev;
+          // Pluviometria lançada ou alterada em outra tela: atualiza a precipitação e, se o clima
+          // não foi ajustado à mão, também o clima sugerido.
+          const followsPluviometry = prev.status !== 'final' && !prev.weather_manual && data.suggested_weather;
+          return {
+            ...prev,
+            work_force_count: data.work_force_count,
+            precipitation_mm: data.precipitation_mm,
+            suggested_weather: data.suggested_weather,
+            pluviometry: data.pluviometry,
+            weather_condition: followsPluviometry ? data.suggested_weather : prev.weather_condition
+          };
+        });
       } catch {
         // silencioso: a próxima carga da folha corrige
       }
@@ -413,6 +433,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         folio_number: rdoData.folio_number || 1,
         rdo_date: currentDate,
         weather_condition: rdoData.weather_condition || 'BOM',
+        weather_manual: rdoData.weather_manual ? 1 : 0,
         work_code: rdoData.work_code || '',
         work_force_count: Number(rdoData.work_force_count) || 0,
         work_force_sufficient: rdoData.work_force_sufficient ? 1 : 0,
@@ -560,6 +581,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         folio_number: rdoData.folio_number || 1,
         rdo_date: currentDate,
         weather_condition: rdoData.weather_condition || 'BOM',
+        weather_manual: rdoData.weather_manual ? 1 : 0,
         work_code: rdoData.work_code || '',
         work_force_count: Number(rdoData.work_force_count) || 0,
         work_force_sufficient: rdoData.work_force_sufficient ? 1 : 0,
@@ -978,6 +1000,11 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                     <span class="w-item ${weatherChuvoso}">CHUVOSO</span>
                     <span class="w-item ${weatherImpraticavel}">IMPRATICÁVEL</span>
                   </div>
+                  <div class="precip-line">Precipitação: <span class="precip-val">${
+                    rdo.precipitation_mm !== null && rdo.precipitation_mm !== undefined
+                      ? formatMm(rdo.precipitation_mm)
+                      : '&nbsp;'.repeat(10) + 'mm'
+                  }</span></div>
                 </div>
                 <div class="sub-cell">
                   <span class="label">CÓDIGO</span>
@@ -1033,9 +1060,8 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             <!-- Workforce & Representative -->
             <div class="workforce-grid">
               <div class="wf-left">
-                <div class="wf-row">
-                  <span class="label">PROFISSIONAIS EM ATIVIDADE:</span>
-                  <div class="val-box">${rdo.work_force_count ?? ''}</div>
+                <div class="wf-row wf-inline">
+                  <span class="label">PROFISSIONAIS EM ATIVIDADE: <span class="wf-num">${rdo.work_force_count ?? ''}</span></span>
                 </div>
                 <div class="wf-row" style="margin-top: 4px;">
                   <span class="label">ENGENHEIRO PREPOSTO</span>
@@ -1385,6 +1411,27 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
               align-items: center;
               justify-content: space-between;
             }
+            .wf-inline {
+              justify-content: flex-start;
+              min-height: 17px;
+            }
+            .wf-num {
+              font-size: 9px;
+              margin-left: 3px;
+              color: #000;
+            }
+            .precip-line {
+              margin-top: 2px;
+              font-size: 7.5px;
+              font-weight: bold;
+            }
+            .precip-val {
+              display: inline-block;
+              min-width: 48px;
+              border-bottom: 1px solid #000;
+              padding: 0 4px;
+              font-size: 8px;
+            }
             .val-box {
               border: 1px solid #000;
               padding: 2px 6px;
@@ -1542,7 +1589,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       setExportModalOpen(false);
     } else if (fmt === 'xlsx') {
       let csv = '\uFEFF';
-      csv += 'Nº RDO;Data;Dia da Semana;Status;Clima;Profissionais;Equipe Suficiente;Preposto Presente;Serviços do Dia;Observações Contratada;Observações Supervisora;Observações Fiscal\n';
+      csv += 'Nº RDO;Data;Dia da Semana;Status;Clima;Precipitação (mm);Profissionais;Equipe Suficiente;Preposto Presente;Serviços do Dia;Observações Contratada;Observações Supervisora;Observações Fiscal\n';
       records.forEach(({ rdo, date, lines }) => {
         const [y, m, d] = date.split('-').map(Number);
         const dt = new Date(Date.UTC(y, m - 1, d));
@@ -1554,6 +1601,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
           wName,
           rdo.status === 'final' ? 'Finalizado' : 'Rascunho',
           rdo.weather_condition || 'BOM',
+          rdo.precipitation_mm !== null && rdo.precipitation_mm !== undefined
+            ? String(rdo.precipitation_mm).replace('.', ',')
+            : '',
           rdo.work_force_count ?? 0,
           rdo.work_force_sufficient ? 'SIM' : 'NÃO',
           rdo.representative_present ? 'SIM' : 'NÃO',
@@ -2196,11 +2246,22 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                 <div className="p-2">
                   <div className="flex flex-wrap items-center justify-between gap-1 mb-1.5">
                     <span className="text-[10px] font-bold text-slate-500 uppercase">TEMPO (CLIMA)</span>
-                    {rdoData.pluviometry && (
-                      <span className="text-[10px] font-medium text-sky-700 bg-sky-50 px-1.5 rounded">
-                        Pluviometria: {rdoData.pluviometry.rainfall_mm} mm
+                    {rdoData.weather_manual ? (
+                      <span className="flex items-center gap-1">
+                        <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 rounded">Ajustado à mão</span>
+                        {rdoData.suggested_weather && !isLocked && (
+                          <button
+                            type="button"
+                            onClick={() => setRdoData({ ...rdoData, weather_condition: rdoData.suggested_weather, weather_manual: 0 })}
+                            className="text-[10px] font-semibold text-emerald-700 hover:underline"
+                          >
+                            Usar sugestão ({WEATHER_LABELS[rdoData.suggested_weather] || rdoData.suggested_weather})
+                          </button>
+                        )}
                       </span>
-                    )}
+                    ) : rdoData.suggested_weather ? (
+                      <span className="text-[10px] font-medium text-sky-700 bg-sky-50 px-1.5 rounded">Sugerido pela pluviometria</span>
+                    ) : null}
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     {WEATHER_CHOICES.map((w) => {
@@ -2210,7 +2271,13 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                           key={w.key}
                           type="button"
                           disabled={isLocked}
-                          onClick={() => setRdoData({ ...rdoData, weather_condition: w.key })}
+                          onClick={() =>
+                            setRdoData({
+                              ...rdoData,
+                              weather_condition: w.key,
+                              weather_manual: w.key !== (rdoData.suggested_weather || 'BOM') ? 1 : 0
+                            })
+                          }
                           className={`py-1.5 sm:py-1 text-center font-bold text-[10px] rounded border transition ${
                             isActive
                               ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
@@ -2222,6 +2289,26 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                       );
                     })}
                   </div>
+                  {rdoData.precipitation_mm !== null && rdoData.precipitation_mm !== undefined ? (
+                    <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded border border-sky-200 bg-sky-50 px-2 py-1 text-sky-800">
+                      <span className="text-[11px] font-bold">
+                        Precipitação: <span className="font-mono text-xs text-slate-900">{formatMm(rdoData.precipitation_mm)}</span>
+                      </span>
+                      {rdoData.pluviometry && (
+                        <span className="text-[10px] text-sky-700">
+                          manhã {formatMm(rdoData.pluviometry.morning_mm)} · tarde {formatMm(rdoData.pluviometry.afternoon_mm)} · noite{' '}
+                          {formatMm(rdoData.pluviometry.night_mm)}
+                          {Number(rdoData.pluviometry.hours_lost) > 0
+                            ? ` · ${String(rdoData.pluviometry.hours_lost).replace('.', ',')} h paradas`
+                            : ''}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="mt-1.5 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800">
+                      Precipitação: sem lançamento na Pluviometria (Módulo 7) para este dia.
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-2">
