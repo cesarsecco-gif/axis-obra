@@ -2,6 +2,21 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 19,
+      "data": "2026-11-08",
+      "modulos": [
+        "rdo",
+        "cadastros"
+      ],
+      "novidades": [
+        "Equipamentos com data de mobilização e desmobilização na obra",
+        "Folha do RDO mostra e imprime EQUIPAMENTOS EM ATIVIDADE na mesma linha, calculado pelo Módulo 5 (0 em dia paralisado)",
+        "Painel Fontes deste dia: fotos e serviços, profissionais por função, equipamentos por categoria, chuva e responsáveis da data",
+        "Serviços das fotos que ainda não estão na folha podem ser incluídos com um clique; cada linha mostra se veio de foto ou foi digitada",
+        "Exportação em planilha com a coluna Equipamentos e média de equipamentos no fechamento do mês"
+      ]
+    },
+    {
       "pr": 18,
       "data": "2026-11-08",
       "modulos": [

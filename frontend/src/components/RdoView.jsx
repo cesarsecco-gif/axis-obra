@@ -22,7 +22,8 @@ import {
   AlertCircle,
   CalendarDays,
   FileStack,
-  ClipboardCheck
+  ClipboardCheck,
+  Layers
 } from 'lucide-react';
 import { apiRequest, formatDateBR, can } from '../api';
 import MonthClosingModal from './MonthClosingModal';
@@ -118,6 +119,170 @@ function parseServices(raw) {
   return [];
 }
 
+const normService = (v) => String(v || '').trim().replace(/\s+/g, ' ').toUpperCase();
+
+const SIGNATORY_LABELS = [
+  ['CONTRACT_MANAGER', 'Gerente de contrato'],
+  ['REPRESENTATIVE', 'Engenheiro preposto'],
+  ['SUPERVISOR_ENGINEER', 'Eng. da supervisora'],
+  ['FISCAL_ENGINEER', 'Eng. fiscal do DER']
+];
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// Painel "Fontes deste dia": de onde vem cada informação da folha (fotos, efetivo, equipamentos,
+// pluviometria e responsáveis). Não sai na impressão.
+function SourcesPanel({ rdo, isLocked, missingPhotoServices, onInclude }) {
+  const [open, setOpen] = useState(true);
+  const wf = rdo.work_force_detail || {};
+  const eq = rdo.equipment_detail || {};
+  const sig = rdo.signatories || {};
+  const stopped = rdo.day_status === 'PARALISADO';
+  const mm = rdo.precipitation_mm;
+  const hasMm = mm !== null && mm !== undefined && mm !== '';
+  const chip = 'inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold';
+  const card = 'rounded-lg border border-slate-200 bg-white p-2.5 space-y-1.5 min-w-0';
+  const title = 'text-[10px] font-bold uppercase text-slate-500 flex items-center justify-between gap-2';
+
+  return (
+    <div className="bg-white p-3 sm:p-4 rounded-2xl border border-slate-200 shadow-xs print:hidden">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="w-full flex items-center justify-between gap-2 text-left"
+        aria-expanded={open}
+      >
+        <span className="text-xs font-bold text-slate-800 flex items-center gap-2">
+          <Layers className="w-4 h-4 text-sky-600" /> Fontes deste dia
+          {missingPhotoServices.length > 0 && !isLocked && (
+            <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+              {plural(missingPhotoServices.length, 'serviço novo', 'serviços novos')} nas fotos
+            </span>
+          )}
+        </span>
+        <span className="text-[11px] font-semibold text-slate-500">{open ? 'Ocultar' : 'Mostrar'}</span>
+      </button>
+
+      {open && (
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
+          <div className={card}>
+            <div className={title}>
+              <span>Fotos · Mód. 1</span>
+              <span className="font-mono text-slate-900">{rdo.photos_count || 0}</span>
+            </div>
+            {(rdo.suggested_services || []).length === 0 ? (
+              <p className="text-[11px] text-slate-500">Nenhuma foto com título neste dia.</p>
+            ) : (
+              <ul className="space-y-1">
+                {(rdo.suggested_services || []).map((sv) => {
+                  const missing = missingPhotoServices.includes(sv);
+                  return (
+                    <li key={sv} className="flex items-start justify-between gap-1.5 text-[11px]">
+                      <span className={`min-w-0 break-words ${missing ? 'text-slate-900 font-semibold' : 'text-slate-500'}`}>{sv}</span>
+                      {missing && !isLocked ? (
+                        <button
+                          type="button"
+                          onClick={() => onInclude([sv])}
+                          className="shrink-0 text-[10px] font-bold text-emerald-700 hover:underline"
+                        >
+                          Incluir
+                        </button>
+                      ) : (
+                        <Check className="w-3.5 h-3.5 shrink-0 text-emerald-600" aria-label="Já está na folha" />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {missingPhotoServices.length > 1 && !isLocked && (
+              <button
+                type="button"
+                onClick={() => onInclude(missingPhotoServices)}
+                className="text-[10px] font-bold text-emerald-700 hover:underline"
+              >
+                Incluir todos ({missingPhotoServices.length})
+              </button>
+            )}
+          </div>
+
+          <div className={card}>
+            <div className={title}>
+              <span>Profissionais · Mód. 4</span>
+              <span className="font-mono text-slate-900">{rdo.work_force_count ?? 0}</span>
+            </div>
+            {stopped && <p className="text-[11px] text-amber-700">Dia paralisado: a folha mostra 0.</p>}
+            <div className="flex flex-wrap gap-1">
+              {(wf.by_role || []).map((r) => (
+                <span key={r.label} className={chip}>
+                  {r.count} {r.label}
+                </span>
+              ))}
+              {(wf.by_role || []).length === 0 && <span className="text-[11px] text-slate-500">Ninguém ativo na obra nesta data.</span>}
+            </div>
+            {(wf.started_today > 0 || wf.last_day_today > 0) && (
+              <p className="text-[10px] text-slate-500">
+                {wf.started_today > 0 ? `${plural(wf.started_today, 'começou', 'começaram')} hoje. ` : ''}
+                {wf.last_day_today > 0 ? `${plural(wf.last_day_today, 'tem', 'têm')} hoje o último dia.` : ''}
+              </p>
+            )}
+          </div>
+
+          <div className={card}>
+            <div className={title}>
+              <span>Equipamentos · Mód. 5</span>
+              <span className="font-mono text-slate-900">{rdo.equipment_count ?? 0}</span>
+            </div>
+            {stopped && <p className="text-[11px] text-amber-700">Dia paralisado: a folha mostra 0.</p>}
+            <div className="flex flex-wrap gap-1">
+              {(eq.by_category || []).map((c) => (
+                <span key={c.label} className={chip}>
+                  {c.count} {c.label}
+                </span>
+              ))}
+              {(eq.by_category || []).length === 0 && (
+                <span className="text-[11px] text-slate-500">Nenhum equipamento mobilizado nesta data.</span>
+              )}
+            </div>
+            {eq.in_maintenance_now > 0 && (
+              <p className="text-[10px] text-amber-700">{plural(eq.in_maintenance_now, 'equipamento', 'equipamentos')} em manutenção agora.</p>
+            )}
+          </div>
+
+          <div className={card}>
+            <div className={title}>
+              <span>Pluviometria · Mód. 7</span>
+              <span className="font-mono text-slate-900 whitespace-nowrap shrink-0">{hasMm ? `${String(mm).replace('.', ',')} mm` : '—'}</span>
+            </div>
+            {hasMm ? (
+              <p className="text-[11px] text-slate-600">
+                Clima sugerido: <strong>{WEATHER_LABELS[rdo.suggested_weather] || '—'}</strong>
+                {rdo.weather_manual ? ' (ajustado à mão na folha)' : ''}
+              </p>
+            ) : (
+              <p className="text-[11px] text-rose-700">Sem lançamento de chuva neste dia. O mês só fecha com todos os dias lançados.</p>
+            )}
+          </div>
+
+          <div className={card}>
+            <div className={title}>
+              <span>Responsáveis · Mód. 8</span>
+            </div>
+            <ul className="space-y-0.5">
+              {SIGNATORY_LABELS.map(([key, label]) => (
+                <li key={key} className="text-[11px] leading-tight">
+                  <span className="text-slate-500">{label}: </span>
+                  <span className={sig[key] ? 'font-semibold text-slate-900' : 'text-rose-700'}>{sig[key] || 'não cadastrado'}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function RdoView({ projects, selectedProjectId, currentUser }) {
   // Permissões do perfil de acesso (o servidor também confere)
   const canCreateRdo = can(currentUser, 'RDO', 'create');
@@ -182,6 +347,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     month_closure: null,
     work_code: '',
     work_force_count: 0,
+    work_force_detail: null,
+    equipment_count: 0,
+    equipment_detail: null,
     work_force_sufficient: 1,
     representative_engineer: '',
     representative_present: 1,
@@ -341,6 +509,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
           return {
             ...prev,
             work_force_count: data.work_force_count,
+            work_force_detail: data.work_force_detail,
+            equipment_count: data.equipment_count,
+            equipment_detail: data.equipment_detail,
             precipitation_mm: data.precipitation_mm,
             suggested_weather: data.suggested_weather,
             pluviometry: data.pluviometry,
@@ -883,6 +1054,25 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   const totalPages = Math.max(1, Math.ceil(servicesLines.length / 12));
   const monthClosure = rdoData.month_closure || null;
   const isLocked = rdoData.status === 'final' || Boolean(monthClosure);
+
+  // Serviços vindos das fotos do dia (Módulo 1) que ainda não estão nas linhas da folha.
+  const photoServiceSet = new Set((rdoData.suggested_services || []).map(normService));
+  const lineServiceSet = new Set(servicesLines.map(normService).filter(Boolean));
+  const missingPhotoServices = (rdoData.suggested_services || []).filter((sv) => !lineServiceSet.has(normService(sv)));
+  const includePhotoServices = (list) => {
+    if (isLocked || !list.length) return;
+    setServicesLines((prev) => {
+      const next = [...prev];
+      list.forEach((sv) => {
+        const free = next.findIndex((l) => !String(l || '').trim());
+        if (free >= 0) next[free] = sv;
+        else next.push(sv);
+      });
+      const pages = Math.max(1, Math.ceil(next.length / 12));
+      while (next.length < pages * 12) next.push('');
+      return next;
+    });
+  };
   const [closingOpen, setClosingOpen] = useState(false);
 
   // ============================================================================
@@ -1179,6 +1369,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
               <div class="wf-left">
                 <div class="wf-row wf-inline">
                   <span class="label">PROFISSIONAIS EM ATIVIDADE: <span class="wf-num">${rdo.work_force_count ?? ''}</span></span>
+                </div>
+                <div class="wf-row wf-inline">
+                  <span class="label">EQUIPAMENTOS EM ATIVIDADE: <span class="wf-num">${rdo.equipment_count ?? ''}</span></span>
                 </div>
                 <div class="wf-row" style="margin-top: 4px;">
                   <span class="label">ENGENHEIRO PREPOSTO</span>
@@ -1706,7 +1899,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       setExportModalOpen(false);
     } else if (fmt === 'xlsx') {
       let csv = '\uFEFF';
-      csv += 'Nº RDO;Data;Dia da Semana;Status;Clima;Precipitação (mm);Profissionais;Equipe Suficiente;Preposto Presente;Serviços do Dia;Observações Contratada;Observações Supervisora;Observações Fiscal\n';
+      csv += 'Nº RDO;Data;Dia da Semana;Status;Clima;Precipitação (mm);Profissionais;Equipamentos;Equipe Suficiente;Preposto Presente;Serviços do Dia;Observações Contratada;Observações Supervisora;Observações Fiscal\n';
       records.forEach(({ rdo, date, lines }) => {
         const [y, m, d] = date.split('-').map(Number);
         const dt = new Date(Date.UTC(y, m - 1, d));
@@ -1722,6 +1915,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             ? String(rdo.precipitation_mm).replace('.', ',')
             : '',
           rdo.work_force_count ?? 0,
+          rdo.equipment_count ?? '',
           rdo.work_force_sufficient ? 'SIM' : 'NÃO',
           rdo.representative_present ? 'SIM' : 'NÃO',
           `"${lineStr}"`,
@@ -2406,6 +2600,15 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       )}
 
       {dayExists && (
+        <SourcesPanel
+          rdo={rdoData}
+          isLocked={isLocked}
+          missingPhotoServices={missingPhotoServices}
+          onInclude={includePhotoServices}
+        />
+      )}
+
+      {dayExists && (
         <div className="bg-slate-100 p-2 sm:p-6 rounded-2xl border border-slate-300 flex justify-center">
           <div className="bg-white w-full max-w-[850px] p-3 sm:p-8 rounded-xl shadow-md border border-slate-300 space-y-3 font-sans text-xs">
             
@@ -2657,6 +2860,18 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                         placeholder={idx === 0 && !isLocked ? 'Ex: EXECUÇÃO DE BSTC Ø0,60' : ''}
                         className="flex-1 min-w-0 px-2.5 sm:px-3 py-2 sm:py-1.5 text-[11px] font-semibold text-slate-900 bg-transparent outline-none focus:bg-amber-50/40 uppercase disabled:text-slate-900"
                       />
+                      {String(lineText || '').trim() && (
+                        <span
+                          className={`mr-2 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase print:hidden ${
+                            photoServiceSet.has(normService(lineText))
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-slate-50 text-slate-400 border border-slate-200'
+                          }`}
+                          title={photoServiceSet.has(normService(lineText)) ? 'Veio do título de uma foto do dia (Módulo 1)' : 'Digitada na folha'}
+                        >
+                          {photoServiceSet.has(normService(lineText)) ? 'foto' : 'digitada'}
+                        </span>
+                      )}
                     </div>
                   </React.Fragment>
                 );
@@ -2679,6 +2894,20 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                 </div>
                 <p className="text-[10px] text-slate-500 leading-tight -mt-1 print:hidden">
                   Automático e sempre atualizado: profissionais da obra com início até esta data e sem data de fim (ou fim a partir desta data), conforme o Módulo 4.
+                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[11px] text-slate-700">EQUIPAMENTOS EM ATIVIDADE:</span>
+                  <input
+                    type="number"
+                    readOnly
+                    disabled={isLocked}
+                    value={rdoData.equipment_count ?? 0}
+                    title="Calculado automaticamente pelo Cadastro de Equipamentos (Módulo 5)"
+                    className="w-24 px-2 py-1 sm:py-0.5 border border-slate-900 font-bold text-center text-xs bg-slate-100 cursor-not-allowed disabled:text-slate-900"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-500 leading-tight -mt-1 print:hidden">
+                  Automático: equipamentos da obra mobilizados até esta data e não desmobilizados antes dela, conforme o Módulo 5.
                 </p>
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2">

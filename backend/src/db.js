@@ -683,6 +683,14 @@ function ensureEmployeeColumns() {
       db.exec(`ALTER TABLE employees ADD COLUMN ${colName} ${colDef};`);
     }
   }
+  // Período do equipamento na obra (mobilização e desmobilização), para o RDO contar os equipamentos do dia.
+  const eqCols = db.prepare("PRAGMA table_info('equipments')").all().map((c) => c.name);
+  for (const [colName, colDef] of [
+    ['mobilized_at', "TEXT DEFAULT ''"],
+    ['demobilized_at', "TEXT DEFAULT ''"]
+  ]) {
+    if (!eqCols.includes(colName)) db.exec(`ALTER TABLE equipments ADD COLUMN ${colName} ${colDef};`);
+  }
 }
 
 function ensureReportSettingsColumns() {

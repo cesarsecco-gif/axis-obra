@@ -1604,7 +1604,9 @@ app.post('/api/equipments', authenticate, (req, res) => {
     last_maintenance,
     next_maintenance,
     project_id,
-    notes
+    notes,
+    mobilized_at,
+    demobilized_at
   } = req.body;
 
   if (!code || !name || !category) {
@@ -1618,8 +1620,8 @@ app.post('/api/equipments', authenticate, (req, res) => {
   try {
     const info = db
       .prepare(`
-        INSERT INTO equipments (code, name, category, brand, model, serial_number, ownership, supplier, daily_cost, status, last_maintenance, next_maintenance, project_id, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO equipments (code, name, category, brand, model, serial_number, ownership, supplier, daily_cost, status, last_maintenance, next_maintenance, project_id, notes, mobilized_at, demobilized_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         code.trim().toUpperCase(),
@@ -1635,7 +1637,9 @@ app.post('/api/equipments', authenticate, (req, res) => {
         last_maintenance || null,
         next_maintenance || null,
         project_id ? Number(project_id) : null,
-        notes || ''
+        notes || '',
+        mobilized_at || '',
+        demobilized_at || ''
       );
 
     const created = db.prepare('SELECT * FROM equipments WHERE id = ?').get(Number(info.lastInsertRowid));
@@ -1668,7 +1672,9 @@ app.put('/api/equipments/:id', authenticate, (req, res) => {
     last_maintenance,
     next_maintenance,
     project_id,
-    notes
+    notes,
+    mobilized_at,
+    demobilized_at
   } = req.body;
 
   try {
@@ -1676,7 +1682,8 @@ app.put('/api/equipments/:id', authenticate, (req, res) => {
       UPDATE equipments
       SET code = ?, name = ?, category = ?, brand = ?, model = ?, serial_number = ?,
           ownership = ?, supplier = ?, daily_cost = ?, status = ?,
-          last_maintenance = ?, next_maintenance = ?, project_id = ?, notes = ?
+          last_maintenance = ?, next_maintenance = ?, project_id = ?, notes = ?,
+          mobilized_at = ?, demobilized_at = ?
       WHERE id = ?
     `).run(
       code,
@@ -1693,6 +1700,8 @@ app.put('/api/equipments/:id', authenticate, (req, res) => {
       next_maintenance || null,
       project_id ? Number(project_id) : null,
       notes || '',
+      mobilized_at !== undefined ? mobilized_at || '' : existing.mobilized_at || '',
+      demobilized_at !== undefined ? demobilized_at || '' : existing.demobilized_at || '',
       eqId
     );
 
@@ -3059,6 +3068,71 @@ const countActiveEmployees = (projectId, date) =>
     .get(projectId, date, date).c;
 
 // O efetivo do RDO é dinâmico: toda leitura usa o quadro atual do Módulo 4 (rascunhos e finalizadas).
+// Profissionais do dia agrupados por função, e quem entrou ou saiu naquele dia.
+function workForceDetail(projectId, date) {
+  const rows = db
+    .prepare(`
+      SELECT role, start_date, end_date FROM employees
+      WHERE project_id = ?
+        AND (
+          (COALESCE(start_date, '') <> '' AND start_date <= ?)
+          OR (COALESCE(start_date, '') = '' AND status = 'ATIVO')
+        )
+        AND (COALESCE(end_date, '') = '' OR end_date >= ?)
+    `)
+    .all(projectId, date, date);
+  const byRole = {};
+  for (const r of rows) {
+    const key = String(r.role || 'Sem função').trim() || 'Sem função';
+    byRole[key] = (byRole[key] || 0) + 1;
+  }
+  return {
+    by_role: Object.entries(byRole)
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
+    started_today: rows.filter((r) => r.start_date === date).length,
+    last_day_today: rows.filter((r) => r.end_date === date).length
+  };
+}
+
+// Equipamentos do dia (Módulo 5): da obra, mobilizados até a data e não desmobilizados antes dela.
+// Sem data de mobilização, conta se o status atual for Em Operação. Em manutenção ou indisponível
+// hoje não conta nas folhas de hoje em diante (o status não guarda histórico).
+function activeEquipments(projectId, date) {
+  const today = new Date().toISOString().slice(0, 10);
+  return db
+    .prepare(`
+      SELECT id, code, name, category, status FROM equipments
+      WHERE project_id = ?
+        AND (
+          (COALESCE(mobilized_at, '') <> '' AND mobilized_at <= ?)
+          OR (COALESCE(mobilized_at, '') = '' AND status = 'OPERACIONAL')
+        )
+        AND (COALESCE(demobilized_at, '') = '' OR demobilized_at >= ?)
+    `)
+    .all(projectId, date, date)
+    .filter((e) => !(date >= today && (e.status === 'EM_MANUTENCAO' || e.status === 'INDISPONIVEL')));
+}
+
+function equipmentDetail(projectId, date) {
+  const list = activeEquipments(projectId, date);
+  const byCat = {};
+  for (const e of list) {
+    const key = String(e.category || 'Outros').trim() || 'Outros';
+    byCat[key] = (byCat[key] || 0) + 1;
+  }
+  const inMaintenance = db
+    .prepare("SELECT COUNT(*) as c FROM equipments WHERE project_id = ? AND status = 'EM_MANUTENCAO'")
+    .get(projectId).c;
+  return {
+    count: list.length,
+    by_category: Object.entries(byCat)
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
+    in_maintenance_now: inMaintenance
+  };
+}
+
 // Dia paralisado: ninguém em atividade.
 const withLiveWorkForce = (rdo) =>
   rdo
@@ -3232,7 +3306,20 @@ const withLiveWeather = (rdo) => {
 
 const withSignatories = (rdo) => (rdo ? { ...rdo, signatories: signatoriesAt(rdo.project_id, rdo.rdo_date) } : rdo);
 
-const withLiveRdo = (rdo) => withSignatories(withLiveWeather(withLiveWorkForce(rdo)));
+// Equipamentos em atividade e detalhamento do efetivo (por função) e dos equipamentos (por tipo).
+const withLiveResources = (rdo) => {
+  if (!rdo) return rdo;
+  const stopped = rdo.day_status === 'PARALISADO';
+  const eq = equipmentDetail(rdo.project_id, rdo.rdo_date);
+  return {
+    ...rdo,
+    equipment_count: stopped ? 0 : eq.count,
+    equipment_detail: eq,
+    work_force_detail: workForceDetail(rdo.project_id, rdo.rdo_date)
+  };
+};
+
+const withLiveRdo = (rdo) => withLiveResources(withSignatories(withLiveWeather(withLiveWorkForce(rdo))));
 
 // Ao lançar ou alterar a pluviometria, regrava o clima das folhas em rascunho daquele dia que não foram ajustadas à mão.
 function syncRdoWeather(projectId, date) {
@@ -3424,12 +3511,14 @@ function monthChecklist(projectId, month) {
   let totalMm = 0;
   let wfSum = 0;
   let wfDays = 0;
+  let eqSum = 0;
   for (const r of live) {
     if (weatherCounts[r.weather_condition] !== undefined) weatherCounts[r.weather_condition]++;
     const st = DAY_STATUSES.includes(r.day_status) ? r.day_status : 'TRABALHADO';
     dayStatusCounts[st]++;
     if (st !== 'PARALISADO') {
       wfSum += Number(r.work_force_count) || 0;
+      eqSum += Number(r.equipment_count) || 0;
       wfDays++;
     }
   }
@@ -3455,6 +3544,7 @@ function monthChecklist(projectId, month) {
       weather: weatherCounts,
       day_status: dayStatusCounts,
       avg_work_force: wfDays ? Math.round(wfSum / wfDays) : 0,
+      avg_equipment: wfDays ? Math.round(eqSum / wfDays) : 0,
       signatories: signatoriesAtEnd
     }
   };
@@ -3692,6 +3782,9 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
     work_code: project?.code || settings.contract_number || '',
     work_force_count: dayDefaults.day_status === 'PARALISADO' ? 0 : countActiveEmployees(pid, date),
     ...dayDefaults,
+    equipment_count: dayDefaults.day_status === 'PARALISADO' ? 0 : equipmentDetail(pid, date).count,
+    equipment_detail: equipmentDetail(pid, date),
+    work_force_detail: workForceDetail(pid, date),
     month_closure: closureMeta(getActiveClosure(pid, monthOf(date))),
     work_force_sufficient: 1,
     representative_engineer: signatoriesAt(pid, date).REPRESENTATIVE || settings.contractor_representative || '',
