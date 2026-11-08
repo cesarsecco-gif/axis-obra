@@ -857,3 +857,125 @@ test('fluxo de atendimento: atribuir, encaminhar, devolver, não atendida e acei
   await api('/api/notifications/read', { method: 'POST', token: resp2, body: {} });
   assert.equal((await api('/api/notifications', { token: resp2 })).data.unread, 0);
 });
+
+test('fotos do Registro Fotográfico usadas em ocorrência nova e existente', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const newPhoto = async (title) => {
+    const r = await api('/api/photos', {
+      method: 'POST',
+      token: admin,
+      body: {
+        project_id: 1,
+        title,
+        stage: 'ESTRUTURA',
+        location_area: 'km 42+300',
+        taken_at: '2026-11-05',
+        image_base64: `data:image/png;base64,${png}`
+      }
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const p1 = await newPhoto('Trinca na faixa direita');
+  const p2 = await newPhoto('Trinca, vista geral');
+
+  const role = await api('/api/roles', {
+    method: 'POST',
+    token: admin,
+    body: { name: 'Gestor Fotos', permissions: { PHOTOS: { view: true }, OCCURRENCES: { view: true, create: true, edit: true } } }
+  });
+  for (const [name, email] of [['Dono Foto', 'dono.foto@exemplo.com'], ['Gestor Foto', 'gestor.foto@exemplo.com']]) {
+    await api('/api/users', {
+      method: 'POST',
+      token: admin,
+      body: { name, email, password: 'senha123', role: role.data.key, assignments: [{ project_id: 1 }] }
+    });
+  }
+  const dono = await login('dono.foto@exemplo.com', 'senha123');
+  const gestor = await login('gestor.foto@exemplo.com', 'senha123');
+
+  // Nova ocorrência a partir da foto: mesmo arquivo, origem guardada
+  const created = await api('/api/occurrences', {
+    method: 'POST',
+    token: dono,
+    body: {
+      project_id: 1,
+      title: 'Trinca longitudinal',
+      type: 'QUALIDADE',
+      severity: 'ALTA',
+      description: 'Constatado no Registro Fotográfico',
+      library_photos: [{ photo_id: p1.id, phase: 'REGISTRO' }]
+    }
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const occ = created.data;
+  assert.equal(occ.photos.length, 1);
+  assert.equal(occ.photos[0].source_photo_id, p1.id);
+  assert.equal(occ.photos[0].image_url, p1.image_url);
+  assert.equal(occ.photos[0].caption, 'Trinca na faixa direita');
+  assert.equal(occ.photos[0].source_title, 'Trinca na faixa direita');
+
+  // Foto de outra obra não entra
+  const other = await api('/api/occurrences', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: 2, title: 'X', type: 'QUALIDADE', severity: 'ALTA', description: 'X', library_photos: [{ photo_id: p1.id }] }
+  });
+  assert.equal(other.status, 400);
+
+  // Quem não abriu a ocorrência, mas pode editar ocorrências, anexa fotos
+  const dup = await api(`/api/occurrences/${occ.id}/photos/from-library`, {
+    method: 'POST',
+    token: gestor,
+    body: { photo_ids: [p1.id] }
+  });
+  assert.equal(dup.status, 409);
+  const att = await api(`/api/occurrences/${occ.id}/photos/from-library`, {
+    method: 'POST',
+    token: gestor,
+    body: { photo_ids: [p1.id, p2.id], phase: 'TRATATIVA', note: 'A trinca avançou' }
+  });
+  assert.equal(att.status, 201, JSON.stringify(att.data));
+  assert.equal(att.data.added, 1);
+  assert.equal(att.data.skipped, 1);
+  assert.equal(att.data.photos.length, 2);
+  assert.equal(att.data.photos[1].phase, 'TRATATIVA');
+  const hist = (await api(`/api/occurrences/${occ.id}/history`, { token: dono })).data;
+  assert.match(hist[hist.length - 1].note, /Gestor Foto anexou 1 foto do Registro Fotográfico \(05\/11\/2026, km 42\+300\): A trinca avançou/);
+  const notes = (await api('/api/notifications', { token: dono })).data;
+  assert.ok(notes.items.some((n) => n.kind === 'PHOTOS_ADDED' && n.occurrence_id === occ.id));
+
+  // Mas não pode editar nem apagar a ocorrência de outra pessoa
+  assert.equal((await api(`/api/occurrences/${occ.id}`, { method: 'DELETE', token: gestor })).status, 403);
+
+  // Perfil só de consulta não anexa
+  await api('/api/users', {
+    method: 'POST',
+    token: admin,
+    body: { name: 'Fiscal Fotos', email: 'fiscal.fotos@exemplo.com', password: 'senha123', role: 'FISCAL', assignments: [{ project_id: 1 }] }
+  });
+  const fiscal = await login('fiscal.fotos@exemplo.com', 'senha123');
+  assert.equal(
+    (await api(`/api/occurrences/${occ.id}/photos/from-library`, { method: 'POST', token: fiscal, body: { photo_ids: [p2.id] } })).status,
+    403
+  );
+
+  // Selo na galeria
+  const gallery = (await api('/api/photos?projectId=1', { token: admin })).data;
+  assert.deepEqual(gallery.find((p) => p.id === p1.id).occurrences.map((o) => o.id), [occ.id]);
+
+  // Excluir a foto do módulo 1 não apaga o arquivo usado na ocorrência
+  const filePath = path.join(tmpDir, 'uploads', path.basename(p1.image_url));
+  assert.equal((await api(`/api/photos/${p1.id}`, { method: 'DELETE', token: admin })).status, 200);
+  assert.ok(fs.existsSync(filePath), 'arquivo ainda usado pela ocorrência');
+  const after1 = (await api('/api/occurrences?projectId=1', { token: dono })).data.find((o) => o.id === occ.id);
+  assert.equal(after1.photos[0].source_photo_id, null);
+
+  // Excluir a ocorrência não apaga a foto que continua no módulo 1, e apaga a que ninguém mais usa
+  const file2 = path.join(tmpDir, 'uploads', path.basename(p2.image_url));
+  assert.equal((await api(`/api/occurrences/${occ.id}`, { method: 'DELETE', token: admin })).status, 200);
+  assert.ok(!fs.existsSync(filePath), 'arquivo sem uso deveria ser removido');
+  assert.ok(fs.existsSync(file2), 'foto do Registro Fotográfico continua');
+});

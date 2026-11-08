@@ -486,6 +486,9 @@ function ensureOccurrenceFlowTables() {
   `);
   const photoCols = db.prepare("PRAGMA table_info('occurrence_photos')").all().map((c) => c.name);
   if (!photoCols.includes('step_id')) db.exec('ALTER TABLE occurrence_photos ADD COLUMN step_id INTEGER;');
+  // Foto reaproveitada do Registro Fotográfico: aponta para o registro de origem (mesmo arquivo).
+  if (!photoCols.includes('source_photo_id')) db.exec('ALTER TABLE occurrence_photos ADD COLUMN source_photo_id INTEGER;');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_occ_photos_source ON occurrence_photos(source_photo_id);');
 }
 
 // Status usado quando o responsável devolve a ocorrência ao dono (bancos já existentes também recebem).

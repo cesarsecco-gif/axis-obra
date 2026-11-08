@@ -135,12 +135,13 @@ function TargetFields({ users, excludeIds, value, onChange, guidanceLabel, guida
 
 const emptyTarget = { to_user_id: '', priority: 'NORMAL', due_date: '', guidance: '' };
 
-export default function OccurrenceFlowModal({ occurrence, currentUser, statusInfo, onClose, onChanged }) {
+export default function OccurrenceFlowModal({ occurrence, currentUser, statusInfo, onClose, onChanged, initialMode = null }) {
   const [occ, setOcc] = useState(occurrence);
   const [steps, setSteps] = useState([]);
+  const [history, setHistory] = useState([]);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [mode, setMode] = useState(null); // null | ASSIGN | RESPOND | ACCEPT | REJECT
+  const [mode, setMode] = useState(initialMode); // null | ASSIGN | RESPOND | ACCEPT | REJECT
   const [respondAction, setRespondAction] = useState('RETURN');
   const [target, setTarget] = useState(emptyTarget);
   const [response, setResponse] = useState('');
@@ -164,11 +165,13 @@ export default function OccurrenceFlowModal({ occurrence, currentUser, statusInf
 
   const load = async () => {
     try {
-      const [s, u] = await Promise.all([
+      const [s, u, h] = await Promise.all([
         apiRequest(`/api/occurrences/${occ.id}/steps`),
-        apiRequest(`/api/occurrences/${occ.id}/assignable-users`)
+        apiRequest(`/api/occurrences/${occ.id}/assignable-users`),
+        apiRequest(`/api/occurrences/${occ.id}/history`).catch(() => [])
       ]);
       setSteps(Array.isArray(s) ? s : []);
+      setHistory(Array.isArray(h) ? h : []);
       setUsers(Array.isArray(u) ? u : []);
     } catch (err) {
       setError(err.message);
@@ -407,6 +410,53 @@ export default function OccurrenceFlowModal({ occurrence, currentUser, statusInf
                   );
                 })}
               </ol>
+            )}
+
+            {/* Fotos reaproveitadas do Registro Fotográfico */}
+            {(occ.photos || []).some((p) => p.source_photo_id) && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Fotos do Registro Fotográfico</div>
+                <div className="flex flex-wrap gap-2">
+                  {occ.photos
+                    .filter((p) => p.source_photo_id)
+                    .map((p) => (
+                      <a key={p.id} href={p.image_url} target="_blank" rel="noreferrer" className="block w-28 rounded-lg border border-slate-200 overflow-hidden bg-white">
+                        <img src={p.image_url} alt={p.caption || 'Foto do Registro Fotográfico'} className="w-full h-16 object-cover" />
+                        <span className="block px-1.5 py-1 text-[10px] text-slate-600 leading-tight">
+                          {formatDateBR(p.source_taken_at)}
+                          {p.source_author_name ? ` · ${p.source_author_name}` : ''}
+                        </span>
+                      </a>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            {history.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Histórico</div>
+                <ol className="space-y-1.5 border-l-2 border-slate-200 ml-1.5 pl-3">
+                  {[...history].reverse().map((h) => {
+                    const statusChanged = h.from_status && h.to_status && h.from_status !== h.to_status;
+                    return (
+                      <li key={h.id} className="text-xs text-slate-700">
+                        <span className="text-slate-400">{formatDateTime(h.changed_at && !h.changed_at.endsWith('Z') ? `${h.changed_at.replace(' ', 'T')}Z` : h.changed_at)}</span>{' '}
+                        {h.note
+                          ? h.user_name && !h.note.startsWith(h.user_name)
+                            ? `${h.user_name}: ${h.note}`
+                            : h.note
+                          : `${h.user_name || 'Sistema'}${statusChanged ? ' mudou o status' : ''}`}
+                        {statusChanged && (
+                          <span className="text-slate-500">
+                            {' '}
+                            ({statusInfo?.(h.from_status)?.label || h.from_status} → {statusInfo?.(h.to_status)?.label || h.to_status})
+                          </span>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+              </div>
             )}
           </div>
 
