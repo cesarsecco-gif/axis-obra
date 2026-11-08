@@ -191,6 +191,9 @@ const ROUTE_RULES = [
   { re: /^\/api\/roles/, module: 'SETTINGS', action: 'manage_roles' },
   { method: 'POST', re: /^\/api\/occurrence-params\/reset$/, module: 'SETTINGS', action: 'edit' },
   { re: /^\/api\/(report-settings|occurrence-params)/, module: 'SETTINGS' },
+  // Responsáveis por obra: leitura para quem acessa a obra; troca/correção exige alterar Configurações
+  { method: 'GET', re: /^\/api\/signatories/, open: true },
+  { re: /^\/api\/signatories/, module: 'SETTINGS', action: 'edit' },
 
   // A lista de pessoas também é usada para montar a equipe das obras
   { method: 'GET', re: /^\/api\/users$/, anyOf: [['ACCOUNTS', 'view'], ['PROJECTS', 'link_team']] },

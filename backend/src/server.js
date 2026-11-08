@@ -937,6 +937,7 @@ app.delete('/api/projects/:id', authenticate, (req, res) => {
     run('DELETE FROM rdo_history WHERE rdo_id IN (SELECT id FROM rdo_records WHERE project_id = ?)');
     run('DELETE FROM rdo_records WHERE project_id = ?');
     run('DELETE FROM pluviometry WHERE project_id = ?');
+    run('DELETE FROM project_signatories WHERE project_id = ?');
     run('DELETE FROM project_users WHERE project_id = ?');
     run('UPDATE employees SET project_id = NULL WHERE project_id = ?');
     run('UPDATE equipments SET project_id = NULL WHERE project_id = ?');
@@ -3060,6 +3061,139 @@ const countActiveEmployees = (projectId, date) =>
 const withLiveWorkForce = (rdo) =>
   rdo ? { ...rdo, work_force_count: countActiveEmployees(rdo.project_id, rdo.rdo_date) } : rdo;
 
+// ----------------------------------------------------------------------------
+// RESPONSÁVEIS POR OBRA COM VIGÊNCIA (assinaturas do RDO)
+// Cada folha usa quem estava valendo na data dela: trocar o fiscal a partir de 01/10
+// não altera as folhas de setembro.
+// ----------------------------------------------------------------------------
+const SIGNATORY_ROLES = [
+  { key: 'CONTRACT_MANAGER', label: 'Gerente de contrato da executora', settingsColumn: 'contractor_manager' },
+  { key: 'REPRESENTATIVE', label: 'Engenheiro preposto', settingsColumn: 'contractor_representative' },
+  { key: 'SUPERVISOR_ENGINEER', label: 'Engenheiro da supervisora', settingsColumn: 'supervisor_engineer' },
+  { key: 'FISCAL_ENGINEER', label: 'Engenheiro fiscal do DER', settingsColumn: 'fiscal_engineer' }
+];
+const SIGNATORY_KEYS = SIGNATORY_ROLES.map((r) => r.key);
+const isIsoDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+const dayBefore = (iso) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
+};
+
+// Obra sem responsáveis cadastrados: cria a primeira vigência de cada função com os nomes de Configurações.
+function ensureProjectSignatories(projectId) {
+  const pid = Number(projectId);
+  if (!pid) return;
+  const has = db.prepare('SELECT 1 FROM project_signatories WHERE project_id = ? LIMIT 1').get(pid);
+  if (has) return;
+  if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(pid)) return;
+  const settings = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
+  const ins = db.prepare("INSERT INTO project_signatories (project_id, role_key, name, valid_from, valid_to, created_by) VALUES (?, ?, ?, '', '', 'Configurações')");
+  for (const r of SIGNATORY_ROLES) {
+    const name = String(settings[r.settingsColumn] || '').trim();
+    if (name) ins.run(pid, r.key, name);
+  }
+}
+
+const listProjectSignatories = (projectId) => {
+  ensureProjectSignatories(projectId);
+  return db
+    .prepare("SELECT * FROM project_signatories WHERE project_id = ? ORDER BY role_key, COALESCE(NULLIF(valid_from, ''), '0000-00-00') DESC")
+    .all(Number(projectId));
+};
+
+// Nome de cada função vigente na data: { CONTRACT_MANAGER: 'Fulano', ... }
+function signatoriesAt(projectId, date) {
+  const rows = listProjectSignatories(projectId);
+  const out = {};
+  for (const r of SIGNATORY_ROLES) {
+    const hit = rows.find(
+      (row) =>
+        row.role_key === r.key &&
+        (!row.valid_from || row.valid_from <= date) &&
+        (!row.valid_to || row.valid_to >= date)
+    );
+    out[r.key] = hit ? hit.name : '';
+  }
+  return out;
+}
+
+app.get('/api/signatories', authenticate, (req, res) => {
+  const pid = Number(req.query.projectId);
+  if (!pid) return res.status(400).json({ error: 'Informe a obra.' });
+  if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  res.json({ roles: SIGNATORY_ROLES.map(({ key, label }) => ({ key, label })), items: listProjectSignatories(pid) });
+});
+
+// Troca de responsável: o novo nome vale a partir da data; o anterior fica até o dia anterior.
+app.post('/api/signatories', authenticate, (req, res) => {
+  const pid = Number(req.body.project_id);
+  const roleKey = String(req.body.role_key || '');
+  const name = String(req.body.name || '').trim();
+  const validFrom = String(req.body.valid_from || '');
+  if (!pid || !SIGNATORY_KEYS.includes(roleKey)) return res.status(400).json({ error: 'Informe a obra e a função.' });
+  if (!name) return res.status(400).json({ error: 'Informe o nome do novo responsável.' });
+  if (!isIsoDate(validFrom)) return res.status(400).json({ error: 'Informe a data a partir da qual o novo responsável vale.' });
+  if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+
+  const rows = listProjectSignatories(pid).filter((r) => r.role_key === roleKey);
+  const later = rows.find((r) => r.valid_from && r.valid_from >= validFrom);
+  if (later) {
+    return res.status(409).json({
+      error: `Já existe uma troca desta função a partir de ${later.valid_from.split('-').reverse().join('/')}. Exclua essa troca antes de lançar uma data anterior.`
+    });
+  }
+
+  db.exec('BEGIN');
+  try {
+    db.prepare(
+      "UPDATE project_signatories SET valid_to = ?, updated_at = CURRENT_TIMESTAMP WHERE project_id = ? AND role_key = ? AND (valid_to = '' OR valid_to >= ?)"
+    ).run(dayBefore(validFrom), pid, roleKey, validFrom);
+    db.prepare(
+      "INSERT INTO project_signatories (project_id, role_key, name, valid_from, valid_to, created_by) VALUES (?, ?, ?, ?, '', ?)"
+    ).run(pid, roleKey, name, validFrom, req.user.name || '');
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: `Falha ao trocar o responsável: ${err.message}` });
+  }
+  res.status(201).json({ items: listProjectSignatories(pid) });
+});
+
+// Correção do nome (erro de digitação), sem trocar a pessoa nem o período.
+app.put('/api/signatories/:id', authenticate, (req, res) => {
+  const row = db.prepare('SELECT * FROM project_signatories WHERE id = ?').get(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Responsável não encontrado.' });
+  if (!canUserAccessProject(req.user, row.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const name = String(req.body.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Informe o nome.' });
+  db.prepare('UPDATE project_signatories SET name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(name, row.id);
+  res.json({ items: listProjectSignatories(row.project_id) });
+});
+
+// Desfaz a última troca de uma função: o responsável anterior volta a valer sem data de fim.
+app.delete('/api/signatories/:id', authenticate, (req, res) => {
+  const row = db.prepare('SELECT * FROM project_signatories WHERE id = ?').get(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Responsável não encontrado.' });
+  if (!canUserAccessProject(req.user, row.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  if (row.valid_to) return res.status(409).json({ error: 'Só é possível desfazer a troca mais recente de cada função.' });
+  const previous = db
+    .prepare("SELECT * FROM project_signatories WHERE project_id = ? AND role_key = ? AND id <> ? ORDER BY COALESCE(NULLIF(valid_from, ''), '0000-00-00') DESC LIMIT 1")
+    .get(row.project_id, row.role_key, row.id);
+  if (!previous) return res.status(409).json({ error: 'Esta função precisa de pelo menos um responsável. Corrija o nome em vez de excluir.' });
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM project_signatories WHERE id = ?').run(row.id);
+    db.prepare("UPDATE project_signatories SET valid_to = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(previous.id);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: `Falha ao desfazer a troca: ${err.message}` });
+  }
+  res.json({ items: listProjectSignatories(row.project_id) });
+});
+
 // Clima sugerido a partir da pluviometria do dia (Módulo 7).
 // 30 mm ou mais, paralisação total ou tarde impraticável = IMPRATICÁVEL; qualquer chuva = CHUVOSO; nublado = INSTÁVEL.
 function suggestWeatherFromPluviometry(pluv, fallback = 'BOM') {
@@ -3092,7 +3226,9 @@ const withLiveWeather = (rdo) => {
   };
 };
 
-const withLiveRdo = (rdo) => withLiveWeather(withLiveWorkForce(rdo));
+const withSignatories = (rdo) => (rdo ? { ...rdo, signatories: signatoriesAt(rdo.project_id, rdo.rdo_date) } : rdo);
+
+const withLiveRdo = (rdo) => withSignatories(withLiveWeather(withLiveWorkForce(rdo)));
 
 // Ao lançar ou alterar a pluviometria, regrava o clima das folhas em rascunho daquele dia que não foram ajustadas à mão.
 function syncRdoWeather(projectId, date) {
@@ -3237,7 +3373,8 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
     work_code: project?.code || settings.contract_number || '',
     work_force_count: countActiveEmployees(pid, date),
     work_force_sufficient: 1,
-    representative_engineer: settings.contractor_representative || '',
+    representative_engineer: signatoriesAt(pid, date).REPRESENTATIVE || settings.contractor_representative || '',
+    signatories: signatoriesAt(pid, date),
     representative_present: 1,
     contractor_notes: '',
     supervisor_notes: settings.regional_superintendency || 'DER/PR SUPERINTENDÊNCIA REGIONAL NOROESTE',
@@ -3518,7 +3655,7 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
         project?.code || settings.contract_number || '',
         workForce,
         sufficient,
-        settings.contractor_representative || '',
+        signatoriesAt(pid, date).REPRESENTATIVE || settings.contractor_representative || '',
         present,
         defaults.contractorNotes || '',
         settings.regional_superintendency || 'DER/PR SUPERINTENDÊNCIA REGIONAL NOROESTE',

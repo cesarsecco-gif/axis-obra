@@ -315,6 +315,7 @@ function initDatabase() {
   ensurePluviometryColumns();
   ensureReportSettingsColumns();
   ensureRdoColumns();
+  ensureSignatoriesTable();
   ensureEmployeeColumns();
   ensureOccurrenceColumns();
   ensureOccurrenceFlowTables();
@@ -624,6 +625,26 @@ function ensureRdoColumns() {
       db.exec(`ALTER TABLE rdo_records ADD COLUMN ${colName} ${colDef};`);
     }
   }
+}
+
+// Responsáveis que assinam os relatórios de cada obra, com período de vigência.
+// valid_from vazio = desde o início da obra; valid_to vazio = atual.
+function ensureSignatoriesTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS project_signatories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL,
+      role_key TEXT NOT NULL,
+      name TEXT NOT NULL,
+      valid_from TEXT DEFAULT '',
+      valid_to TEXT DEFAULT '',
+      created_by TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_signatories_project ON project_signatories(project_id, role_key, valid_from);
+  `);
 }
 
 // Período de atividade do profissional na obra (data de início e fim).

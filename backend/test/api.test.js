@@ -317,6 +317,42 @@ test('RDO mostra a precipitação do dia e acompanha a pluviometria até o clima
   assert.equal(after.data[0].suggested_weather, 'IMPRATICAVEL');
 });
 
+test('responsáveis com vigência: troca a partir de uma data não altera as folhas anteriores', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const list = await api('/api/signatories?projectId=1', { token: admin });
+  assert.equal(list.status, 200);
+  const fiscalAntes = list.data.items.find((r) => r.role_key === 'FISCAL_ENGINEER');
+  assert.ok(fiscalAntes, 'nomes de Configurações viram a primeira vigência');
+
+  const troca = await api('/api/signatories', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: 1, role_key: 'FISCAL_ENGINEER', name: 'Novo Fiscal', valid_from: '2026-10-01' }
+  });
+  assert.equal(troca.status, 201);
+  const anterior = troca.data.items.find((r) => r.id === fiscalAntes.id);
+  assert.equal(anterior.valid_to, '2026-09-30');
+
+  const set = await api('/api/rdo/by-date?projectId=1&date=2026-09-20', { token: admin });
+  const out = await api('/api/rdo/by-date?projectId=1&date=2026-10-02', { token: admin });
+  assert.equal(set.data.signatories.FISCAL_ENGINEER, fiscalAntes.name);
+  assert.equal(out.data.signatories.FISCAL_ENGINEER, 'Novo Fiscal');
+
+  const anteriorADataDaTroca = await api('/api/signatories', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: 1, role_key: 'FISCAL_ENGINEER', name: 'Outro', valid_from: '2026-09-15' }
+  });
+  assert.equal(anteriorADataDaTroca.status, 409);
+
+  const novo = troca.data.items.find((r) => r.name === 'Novo Fiscal');
+  const desfaz = await api(`/api/signatories/${novo.id}`, { method: 'DELETE', token: admin });
+  assert.equal(desfaz.status, 200);
+  assert.equal(desfaz.data.items.find((r) => r.id === fiscalAntes.id).valid_to, '');
+  const unico = await api(`/api/signatories/${fiscalAntes.id}`, { method: 'DELETE', token: admin });
+  assert.equal(unico.status, 409);
+});
+
 test('upload de SVG ou arquivo que não é imagem é recusado', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>').toString('base64');

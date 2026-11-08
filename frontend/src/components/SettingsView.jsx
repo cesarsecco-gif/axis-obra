@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, getStoredToken, can } from '../api';
 import RolesSettings from './RolesSettings';
+import SignatoriesSettings from './SignatoriesSettings';
 
 const PARAM_GROUPS = [
   { key: 'TYPE', label: '1. Categoria / Tipo de Ocorrência' },
@@ -361,7 +362,7 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
               <strong className="block text-sky-950 font-bold mb-0.5">
                 Alimentação Automática do RDO e Relatórios Técnicos
               </strong>
-              Estas informações preenchem os cabeçalhos, empresas, contratos e blocos de assinatura do <strong>Diário de Obras (RDO)</strong> e dos relatórios fotográficos. Caso a construtora executora, a supervisora ou os engenheiros fiscais sejam substituídos em aditivos ou medições futuras, basta atualizar os campos abaixo para que as novas folhas reflitam os novos participantes imediatamente.
+              Estas informações preenchem os cabeçalhos, empresas, contratos e blocos de assinatura do <strong>Diário de Obras (RDO)</strong> e dos relatórios fotográficos. Os responsáveis que assinam são cadastrados por obra, com a data a partir da qual valem: uma troca vale só para as folhas dessa data em diante e não altera as folhas anteriores.
             </div>
           </div>
 
@@ -439,64 +440,12 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
               </div>
             </div>
 
-            {/* Bloco 2: Responsáveis Técnicos e Assinaturas */}
+            {/* Bloco 2: Rodapé (os responsáveis agora são por obra, com vigência, logo abaixo) */}
             <div className="space-y-4 p-4 rounded-xl border border-slate-200 bg-slate-50/50">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-2 border-b border-slate-200 pb-2">
-                <Shield className="w-4 h-4 text-sky-600" />
-                Responsáveis Técnicos e Fiscais de Obra
+                <FileText className="w-4 h-4 text-sky-600" />
+                Rodapé dos documentos
               </h3>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Gerente de Contrato da Executora (Assinatura 1) *
-                </label>
-                <input
-                  type="text"
-                  value={settingsForm.contractor_manager || ''}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, contractor_manager: e.target.value })}
-                  placeholder="Ex: DANIELLE NARDINO"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white font-medium"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Engenheiro Preposto da Executora (Campo Preposto do RDO)
-                </label>
-                <input
-                  type="text"
-                  value={settingsForm.contractor_representative || ''}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, contractor_representative: e.target.value })}
-                  placeholder="Ex: DANIELLE NARDINO"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Engenheiro da Supervisora (Assinatura 2) *
-                </label>
-                <input
-                  type="text"
-                  value={settingsForm.supervisor_engineer || ''}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, supervisor_engineer: e.target.value })}
-                  placeholder="Ex: João Carlos Deríssio"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white font-medium"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Engenheiro Fiscal do DER / Contratante (Assinatura 3) *
-                </label>
-                <input
-                  type="text"
-                  value={settingsForm.fiscal_engineer || ''}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, fiscal_engineer: e.target.value })}
-                  placeholder="Ex: Alisson"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white font-medium"
-                />
-              </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -512,6 +461,8 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
               </div>
             </div>
           </div>
+
+          <SignatoriesSettings projects={projects} selectedProjectId={selectedProjectId} canEdit={canEditSettings} />
 
           <div className="flex justify-end pt-4 border-t border-slate-200">
             <button
