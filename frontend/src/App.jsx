@@ -499,6 +499,8 @@ export default function App() {
               projects={projects}
               selectedProjectId={selectedProjectId}
               onRefreshDashboard={() => loadWorkspaceData()}
+              currentUser={currentUser}
+              onOpenOccurrence={openOccurrenceFromAlert}
             />
           )}
 

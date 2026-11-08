@@ -26,11 +26,17 @@ import {
   ArrowUp,
   FileText,
   FileSpreadsheet,
-  HardDrive
+  HardDrive,
+  AlertTriangle,
+  CheckSquare,
+  CheckCircle2
 } from 'lucide-react';
-import { apiRequest, formatDateBR } from '../api';
+import { apiRequest, formatDateBR, can } from '../api';
 import { compressPhoto, formatBytes, isTouchDevice, PHOTO_MAX_DIMENSION } from '../imageUtils';
 import PhotoReportModal from './PhotoReportModal';
+import PhotoToOccurrenceModal from './PhotoToOccurrenceModal';
+
+const MAX_OCC_PHOTOS = 20;
 
 // Classes completas (literais) para o Tailwind gerar o CSS das cores configuráveis.
 const STAGE_COLOR_CLASSES = {
@@ -90,7 +96,16 @@ function cleanFileNameToTitle(filename) {
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }
 
-export default function PhotosView({ projects, selectedProjectId, onRefreshDashboard }) {
+export default function PhotosView({ projects, selectedProjectId, onRefreshDashboard, currentUser, onOpenOccurrence }) {
+  // Usar fotos em ocorrências: quem pode abrir ou editar ocorrências (o servidor também confere)
+  const canCreateOcc = can(currentUser, 'OCCURRENCES', 'create');
+  const canEditOcc = can(currentUser, 'OCCURRENCES', 'edit');
+  const canUseInOcc = canCreateOcc || canEditOcc;
+  const canSeeOcc = can(currentUser, 'OCCURRENCES', 'view');
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [occPhotos, setOccPhotos] = useState(null); // fotos levadas para a janela "Usar em ocorrência"
+  const [occToast, setOccToast] = useState(null); // { text, occurrence }
   const [photos, setPhotos] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -666,6 +681,43 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     return Array.from(map.values());
   }, [filteredPhotos, groupBy]);
 
+  const toggleSelected = (photoId) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(photoId)) return prev.filter((id) => id !== photoId);
+      if (prev.length >= MAX_OCC_PHOTOS) return prev;
+      return [...prev, photoId];
+    });
+  };
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedIds([]);
+  };
+  const selectedPhotos = useMemo(
+    () => selectedIds.map((id) => photos.find((p) => p.id === id)).filter(Boolean),
+    [selectedIds, photos]
+  );
+  const selectedProjectsCount = new Set(selectedPhotos.map((p) => p.project_id)).size;
+
+  const handleOccurrenceDone = ({ occurrence, created, added, skipped }) => {
+    setOccPhotos(null);
+    exitSelectMode();
+    const qty = added === 1 ? '1 foto' : `${added} fotos`;
+    setOccToast({
+      occurrence,
+      text: created
+        ? `Ocorrência #${occurrence.id} aberta com ${qty} do Registro Fotográfico`
+        : `${qty} ${added === 1 ? 'anexada' : 'anexadas'} à ocorrência #${occurrence.id}${skipped ? ` (${skipped} já estava${skipped > 1 ? 'm' : ''} nela)` : ''}`
+    });
+    loadPhotos();
+    onRefreshDashboard?.();
+  };
+
+  useEffect(() => {
+    if (!occToast) return undefined;
+    const t = setTimeout(() => setOccToast(null), 9000);
+    return () => clearTimeout(t);
+  }, [occToast]);
+
   const toggleGroupCollapse = (key) => {
     setCollapsedGroups((prev) => ({
       ...prev,
@@ -677,15 +729,23 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     const badge = getStageBadge(photo.stage);
     const weatherInfo = WEATHER_LABELS[photo.weather_condition] || WEATHER_LABELS.SOL;
     const WeatherIcon = weatherInfo.icon;
+    const isSelected = selectMode && selectedIds.includes(photo.id);
+    const linkedOccs = canSeeOcc && Array.isArray(photo.occurrences) ? photo.occurrences : [];
 
     return (
       <div
         key={photo.id}
-        className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md transition flex flex-col"
+        className={`bg-white rounded-xl border overflow-hidden shadow-sm hover:shadow-md transition flex flex-col ${
+          isSelected ? 'border-amber-500 ring-2 ring-amber-500' : 'border-slate-200'
+        }`}
       >
         <div
           className="relative h-52 bg-slate-900 cursor-pointer group overflow-hidden"
           onClick={() => {
+            if (selectMode) {
+              toggleSelected(photo.id);
+              return;
+            }
             setLightboxDims(null);
             setLightboxPhoto(photo);
           }}
@@ -696,12 +756,37 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
             className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-slate-950/30 opacity-80 group-hover:opacity-100 transition" />
-          <span
-            className={`absolute top-3 left-3 px-2.5 py-1 rounded-md text-xs font-bold border ${badge.color}`}
-          >
-            {badge.label}
-          </span>
-          <div className="absolute top-3 right-3 flex items-center gap-1.5">
+          {selectMode ? (
+            <span
+              className={`absolute top-3 left-3 w-7 h-7 rounded-lg border-2 flex items-center justify-center ${
+                isSelected ? 'bg-amber-500 border-amber-500 text-slate-950' : 'bg-slate-900/40 border-white text-transparent'
+              }`}
+              aria-hidden="true"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+            </span>
+          ) : (
+            <span
+              className={`absolute top-3 left-3 px-2.5 py-1 rounded-md text-xs font-bold border ${badge.color}`}
+            >
+              {badge.label}
+            </span>
+          )}
+          <div className={`absolute top-3 right-3 flex items-center gap-1.5 ${selectMode ? 'hidden' : ''}`}>
+            {canUseInOcc && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOccPhotos([photo]);
+                }}
+                className="p-2 rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 shadow-sm transition"
+                title="Usar em ocorrência"
+                aria-label="Usar em ocorrência"
+              >
+                <AlertTriangle className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={(e) => {
@@ -748,6 +833,22 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
           <div>
             <h3 className="font-bold text-slate-900 text-base line-clamp-1">{photo.title}</h3>
             <p className="text-xs font-medium text-amber-700 mt-0.5">{photo.project_name}</p>
+            {linkedOccs.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {linkedOccs.map((o) => (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => onOpenOccurrence?.(o.id, photo.project_id)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100 transition"
+                    title={`Abrir ocorrência: ${o.title}`}
+                  >
+                    <AlertTriangle className="w-3 h-3" />
+                    Ocorrência #{o.id}
+                  </button>
+                ))}
+              </div>
+            )}
             {photo.description && (
               <p className="text-xs text-slate-600 mt-2 line-clamp-2 leading-relaxed">
                 {photo.description}
@@ -810,6 +911,21 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {canUseInOcc && (
+            <button
+              type="button"
+              onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg font-semibold text-sm shadow-sm transition border ${
+                selectMode
+                  ? 'bg-amber-50 border-amber-400 text-amber-900'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+              title="Marcar várias fotos para usar em uma ocorrência"
+            >
+              <CheckSquare className="w-4 h-4" />
+              {selectMode ? 'Sair da seleção' : 'Selecionar fotos'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowReportModal(true)}
@@ -981,6 +1097,57 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
           </div>
         </div>
       </div>
+
+      {occToast && (
+        <div className="sticky top-2 z-30 flex flex-wrap items-center gap-3 bg-emerald-900 text-emerald-50 rounded-xl px-4 py-3 shadow-lg text-sm font-semibold" role="status">
+          <CheckCircle2 className="w-5 h-5 text-emerald-300 shrink-0" />
+          <span className="mr-auto">{occToast.text}</span>
+          {canSeeOcc && (
+            <button
+              type="button"
+              onClick={() => onOpenOccurrence?.(occToast.occurrence.id, occToast.occurrence.project_id)}
+              className="font-bold text-emerald-300 hover:text-white underline-offset-2 hover:underline"
+            >
+              Abrir ocorrência
+            </button>
+          )}
+          <button type="button" onClick={() => setOccToast(null)} className="text-emerald-300 hover:text-white" aria-label="Fechar aviso">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {selectMode && (
+        <div className="sticky top-2 z-30 flex flex-wrap items-center gap-3 bg-slate-900 text-white rounded-xl px-4 py-3 shadow-lg">
+          <span className="mr-auto text-sm">
+            <b>
+              {selectedIds.length === 0
+                ? 'Toque nas fotos para marcar'
+                : selectedIds.length === 1
+                  ? '1 foto marcada'
+                  : `${selectedIds.length} fotos marcadas`}
+            </b>
+            {selectedIds.length >= MAX_OCC_PHOTOS && (
+              <span className="block text-xs text-amber-300">Máximo de {MAX_OCC_PHOTOS} fotos por vez.</span>
+            )}
+            {selectedProjectsCount > 1 && (
+              <span className="block text-xs text-amber-300">As fotos são de obras diferentes. Só vão as da primeira obra marcada.</span>
+            )}
+          </span>
+          <button type="button" onClick={exitSelectMode} className="px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-white text-xs font-bold">
+            Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={selectedIds.length === 0}
+            onClick={() => setOccPhotos(selectedPhotos)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold hover:bg-amber-400 disabled:opacity-40"
+          >
+            <AlertTriangle className="w-4 h-4" />
+            Usar em ocorrência
+          </button>
+        </div>
+      )}
 
       {/* Grouped Photo Sections */}
       {loading ? (
@@ -1600,7 +1767,20 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                   setLightboxDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
                 }
               />
-              <div className="absolute top-4 right-4 flex items-center gap-2">
+              <div className="absolute top-4 right-4 flex flex-wrap justify-end items-center gap-2">
+                {canUseInOcc && (
+                  <button
+                    onClick={() => {
+                      const target = lightboxPhoto;
+                      setLightboxPhoto(null);
+                      setOccPhotos([target]);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500 text-slate-950 hover:bg-amber-400 text-xs font-bold transition"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    Usar em ocorrência
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     const target = lightboxPhoto;
@@ -1647,6 +1827,17 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
             </div>
           </div>
         </div>
+      )}
+
+      {occPhotos && occPhotos.length > 0 && (
+        <PhotoToOccurrenceModal
+          photos={occPhotos}
+          currentUser={currentUser}
+          canCreate={canCreateOcc}
+          canAttach={canEditOcc}
+          onClose={() => setOccPhotos(null)}
+          onDone={handleOccurrenceDone}
+        />
       )}
 
       {/* Report Configuration & Export Modal (PDF / Excel) */}

@@ -1844,9 +1844,12 @@ function uploadFileSize(imageUrl) {
 const withFileSize = (row) => (row ? { ...row, file_size: uploadFileSize(row.image_url) } : row);
 
 // Remove o arquivo de uma foto substituída/excluída, se nenhum outro registro ainda o usa.
+// Uma foto do Registro Fotográfico usada em ocorrência compartilha o mesmo arquivo: confere as duas tabelas.
 function removeUnusedPhotoFile(imageUrl) {
   if (!imageUrl || !String(imageUrl).startsWith('/uploads/')) return;
-  const stillUsed = db.prepare('SELECT 1 FROM photos WHERE image_url = ? LIMIT 1').get(imageUrl);
+  const stillUsed =
+    db.prepare('SELECT 1 FROM photos WHERE image_url = ? LIMIT 1').get(imageUrl) ||
+    db.prepare('SELECT 1 FROM occurrence_photos WHERE image_url = ? LIMIT 1').get(imageUrl);
   if (stillUsed) return;
   try {
     const fp = path.join(uploadsDir, path.basename(imageUrl));
@@ -1886,9 +1889,27 @@ app.get('/api/photos', authenticate, (req, res) => {
   }
 
   query += ' ORDER BY ph.taken_at DESC, ph.id DESC';
-  const rows = db.prepare(query).all(...params);
-  res.json(rows.map(withFileSize));
+  const rows = db.prepare(query).all(...params).map(withFileSize);
+  res.json(perms.can(req.role, 'OCCURRENCES', 'view') ? attachLinkedOccurrences(rows) : rows);
 });
+
+// Ocorrências em que cada foto do Registro Fotográfico foi usada (selo "Ocorrência #N" na galeria).
+function attachLinkedOccurrences(rows) {
+  if (!rows.length) return rows;
+  const links = db
+    .prepare(
+      `SELECT DISTINCT op.source_photo_id AS photo_id, o.id, o.title, o.status
+       FROM occurrence_photos op JOIN occurrences o ON o.id = op.occurrence_id
+       WHERE op.source_photo_id IS NOT NULL ORDER BY o.id ASC`
+    )
+    .all();
+  const map = new Map();
+  links.forEach((l) => {
+    if (!map.has(l.photo_id)) map.set(l.photo_id, []);
+    map.get(l.photo_id).push({ id: l.id, title: l.title, status: l.status });
+  });
+  return rows.map((r) => ({ ...r, occurrences: map.get(r.id) || [] }));
+}
 
 app.post('/api/photos', authenticate, upload.single('image'), (req, res) => {
   const {
@@ -2046,6 +2067,8 @@ app.delete('/api/photos/:id', authenticate, (req, res) => {
   }
 
   db.prepare('DELETE FROM photos WHERE id = ?').run(photoId);
+  // A foto continua nas ocorrências em que foi usada; só perde o vínculo com o registro de origem.
+  db.prepare('UPDATE occurrence_photos SET source_photo_id = NULL WHERE source_photo_id = ?').run(photoId);
   removeUnusedPhotoFile(existing.image_url);
   res.json({ success: true });
 });
@@ -2211,7 +2234,14 @@ const attachOccurrencePhotos = (rows) => {
   const ids = rows.map((r) => r.id);
   const ph = ids.map(() => '?').join(',');
   const photos = db
-    .prepare(`SELECT * FROM occurrence_photos WHERE occurrence_id IN (${ph}) ORDER BY id ASC`)
+    .prepare(
+      `SELECT op.*, sp.title AS source_title, sp.taken_at AS source_taken_at, sp.location_area AS source_location,
+              su.name AS source_author_name
+       FROM occurrence_photos op
+       LEFT JOIN photos sp ON sp.id = op.source_photo_id
+       LEFT JOIN users su ON su.id = sp.user_id
+       WHERE op.occurrence_id IN (${ph}) ORDER BY op.id ASC`
+    )
     .all(...ids);
   const map = new Map();
   photos.forEach((p) => {
@@ -2319,7 +2349,8 @@ app.post('/api/occurrences', authenticate, (req, res) => {
     responsible,
     due_date,
     resolved_at,
-    photos
+    photos,
+    library_photos
   } = req.body;
 
   if (!project_id || !title || !type || !severity || !description) {
@@ -2329,6 +2360,15 @@ app.post('/api/occurrences', authenticate, (req, res) => {
   const pid = Number(project_id);
   if (!canUserAccessProject(req.user, pid)) {
     return res.status(403).json({ error: 'Sem permissão para registrar ocorrências nesta obra.' });
+  }
+
+  // Fotos do Registro Fotográfico: conferidas antes de criar, para não sobrar ocorrência pela metade.
+  const library = Array.isArray(library_photos) ? library_photos.slice(0, 20) : [];
+  let libraryRows = [];
+  if (library.length) {
+    const check = loadLibraryPhotos(library.map((l) => l?.photo_id), pid);
+    if (check.error) return res.status(400).json({ error: check.error });
+    libraryRows = check.rows;
   }
 
   const finalStatus = status || 'ABERTA';
@@ -2360,7 +2400,20 @@ app.post('/api/occurrences', authenticate, (req, res) => {
     );
 
   const occId = Number(info.lastInsertRowid);
-  logOccurrenceHistory(occId, req.user, '', finalStatus, 'Ocorrência registrada');
+  logOccurrenceHistory(
+    occId,
+    req.user,
+    '',
+    finalStatus,
+    libraryRows.length ? 'Ocorrência registrada a partir do Registro Fotográfico' : 'Ocorrência registrada'
+  );
+  if (libraryRows.length) {
+    const opts = new Map(library.map((l) => [Number(l?.photo_id), l]));
+    insertLibraryPhotos(occId, req.user, libraryRows, (row) => ({
+      caption: opts.get(row.id)?.caption,
+      phase: opts.get(row.id)?.phase
+    }));
+  }
 
   if (Array.isArray(photos)) {
     const ins = db.prepare(
@@ -2484,14 +2537,8 @@ app.delete('/api/occurrences/:id', authenticate, (req, res) => {
   db.prepare('DELETE FROM occurrence_photos WHERE occurrence_id = ?').run(occId);
   db.prepare('DELETE FROM occurrence_history WHERE occurrence_id = ?').run(occId);
   db.prepare('DELETE FROM occurrences WHERE id = ?').run(occId);
-  photos.forEach((p) => {
-    try {
-      const fp = path.join(uploadsDir, path.basename(p.image_url || ''));
-      if (p.image_url && p.image_url.startsWith('/uploads/') && fs.existsSync(fp)) fs.unlinkSync(fp);
-    } catch (_e) {
-      /* ignora falha ao remover arquivo */
-    }
-  });
+  // Fotos vindas do Registro Fotográfico usam o mesmo arquivo: só apaga o que ninguém mais usa.
+  photos.forEach((p) => removeUnusedPhotoFile(p.image_url));
   res.json({ success: true });
 });
 
@@ -2526,6 +2573,104 @@ app.post('/api/occurrences/:id/photos', authenticate, (req, res) => {
   res.status(201).json(getOccurrenceFull(occId));
 });
 
+// ---------------------------------------------------------------------------
+// FOTOS DO REGISTRO FOTOGRÁFICO USADAS EM OCORRÊNCIAS
+// A ocorrência reaproveita o mesmo arquivo da foto e guarda a origem (source_photo_id).
+// ---------------------------------------------------------------------------
+const OCC_PHOTO_PHASES = ['REGISTRO', 'TRATATIVA', 'CONCLUSAO'];
+const MAX_LIBRARY_PHOTOS = 20;
+
+// Carrega as fotos pedidas e confere se todas existem e são da obra da ocorrência.
+function loadLibraryPhotos(photoIds, projectId) {
+  const ids = [...new Set((photoIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return { error: 'Escolha ao menos uma foto do Registro Fotográfico.' };
+  if (ids.length > MAX_LIBRARY_PHOTOS) return { error: `Escolha no máximo ${MAX_LIBRARY_PHOTOS} fotos por vez.` };
+  const ph = ids.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT * FROM photos WHERE id IN (${ph})`).all(...ids);
+  if (rows.length !== ids.length) return { error: 'Uma das fotos não foi encontrada. Atualize a galeria e tente de novo.' };
+  if (rows.some((r) => Number(r.project_id) !== Number(projectId))) {
+    return { error: 'As fotos precisam ser da mesma obra da ocorrência.' };
+  }
+  const order = new Map(ids.map((id, i) => [id, i]));
+  rows.sort((a, b) => order.get(a.id) - order.get(b.id));
+  return { rows };
+}
+
+// Grava as fotos na ocorrência, pulando as que já estão nela. Retorna quantas entraram e quantas já estavam.
+function insertLibraryPhotos(occId, user, rows, optsFor) {
+  const already = new Set(
+    db
+      .prepare('SELECT source_photo_id FROM occurrence_photos WHERE occurrence_id = ? AND source_photo_id IS NOT NULL')
+      .all(occId)
+      .map((r) => Number(r.source_photo_id))
+  );
+  const ins = db.prepare(
+    'INSERT INTO occurrence_photos (occurrence_id, user_id, image_url, caption, phase, source_photo_id) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  const added = [];
+  let skipped = 0;
+  rows.forEach((row) => {
+    if (already.has(Number(row.id))) {
+      skipped += 1;
+      return;
+    }
+    const opts = optsFor(row) || {};
+    const phase = OCC_PHOTO_PHASES.includes(opts.phase) ? opts.phase : 'REGISTRO';
+    const caption = String(opts.caption ?? row.title ?? '').trim().slice(0, 300);
+    ins.run(occId, user.id, row.image_url, caption, phase, row.id);
+    already.add(Number(row.id));
+    added.push(row);
+  });
+  return { added, skipped };
+}
+
+const shortDateBR = (iso) => {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+};
+
+// Anexa fotos do Registro Fotográfico a uma ocorrência existente. Qualquer pessoa que pode editar
+// ocorrências na obra pode anexar (não precisa ser o dono). Fica no histórico e avisa dono e responsável.
+app.post('/api/occurrences/:id/photos/from-library', authenticate, (req, res) => {
+  const occId = Number(req.params.id);
+  const occ = db.prepare('SELECT * FROM occurrences WHERE id = ?').get(occId);
+  if (!occ) return res.status(404).json({ error: 'Ocorrência não encontrada.' });
+  if (!canUserAccessProject(req.user, occ.project_id)) {
+    return res.status(403).json({ error: 'Sem permissão.' });
+  }
+  const { photo_ids, phase, caption, note } = req.body || {};
+  const check = loadLibraryPhotos(photo_ids, occ.project_id);
+  if (check.error) return res.status(400).json({ error: check.error });
+
+  // Legenda única só faz sentido para uma foto; com várias, cada uma leva o próprio título.
+  const singleCaption = check.rows.length === 1 && typeof caption === 'string' && caption.trim() ? caption : undefined;
+  const { added, skipped } = insertLibraryPhotos(occId, req.user, check.rows, () => ({ phase, caption: singleCaption }));
+  if (!added.length) {
+    return res.status(409).json({ error: 'Essas fotos já estão nesta ocorrência.' });
+  }
+
+  const dates = [...new Set(added.map((r) => shortDateBR(r.taken_at)).filter(Boolean))].join(', ');
+  const places = [...new Set(added.map((r) => r.location_area).filter(Boolean))].join(', ');
+  const qty = added.length === 1 ? '1 foto' : `${added.length} fotos`;
+  const origin = [dates, places].filter(Boolean).join(', ');
+  const cleanNote = String(note || '').trim().slice(0, 1000);
+  const historyNote = `${req.user.name} anexou ${qty} do Registro Fotográfico${origin ? ` (${origin})` : ''}${
+    cleanNote ? `: ${cleanNote}` : ''
+  }`;
+  logOccurrenceHistory(occId, req.user, occ.status, occ.status, historyNote);
+  db.prepare('UPDATE occurrences SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), occId);
+
+  notifyUsers(
+    req,
+    [occ.user_id, occ.assigned_to],
+    occ,
+    'PHOTOS_ADDED',
+    `${req.user.name} anexou ${qty} do Registro Fotográfico à ocorrência "${occ.title}".${cleanNote ? ` ${cleanNote}` : ''}`
+  );
+
+  res.status(201).json({ ...getOccurrenceFull(occId), added: added.length, skipped });
+});
+
 app.put('/api/occurrence-photos/:photoId', authenticate, (req, res) => {
   const photoId = Number(req.params.photoId);
   const photo = db.prepare('SELECT * FROM occurrence_photos WHERE id = ?').get(photoId);
@@ -2554,12 +2699,7 @@ app.delete('/api/occurrence-photos/:photoId', authenticate, (req, res) => {
   }
   if (!canManageOccurrence(req, occ)) return res.status(403).json({ error: OCC_OWNER_ONLY });
   db.prepare('DELETE FROM occurrence_photos WHERE id = ?').run(photoId);
-  try {
-    const fp = path.join(uploadsDir, path.basename(photo.image_url || ''));
-    if (photo.image_url && photo.image_url.startsWith('/uploads/') && fs.existsSync(fp)) fs.unlinkSync(fp);
-  } catch (_e) {
-    /* ignora */
-  }
+  removeUnusedPhotoFile(photo.image_url);
   res.json({ success: true });
 });
 

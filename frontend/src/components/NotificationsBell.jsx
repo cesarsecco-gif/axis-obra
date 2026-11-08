@@ -17,7 +17,8 @@ const KIND_STYLE = {
   ACCEPTED: ['bg-emerald-100 text-emerald-700', '✓'],
   CLOSED: ['bg-slate-200 text-slate-700', '■'],
   REMINDER: ['bg-orange-100 text-orange-700', '!'],
-  OVERDUE: ['bg-rose-100 text-rose-700', '!']
+  OVERDUE: ['bg-rose-100 text-rose-700', '!'],
+  PHOTOS_ADDED: ['bg-amber-100 text-amber-800', '+']
 };
 
 const POLL_MS = 60 * 1000;

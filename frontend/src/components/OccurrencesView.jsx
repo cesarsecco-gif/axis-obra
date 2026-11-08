@@ -2382,6 +2382,14 @@ export default function OccurrencesView({
                                       >
                                         {phaseInfo.code}
                                       </span>
+                                      {ph.source_photo_id && (
+                                        <span
+                                          className="ml-1 inline-block px-1 rounded text-[8.5px] font-bold border bg-indigo-50 text-indigo-800 border-indigo-200"
+                                          title={`Do Registro Fotográfico de ${formatDateBR(ph.source_taken_at)}${ph.source_author_name ? `, por ${ph.source_author_name}` : ''}`}
+                                        >
+                                          REG. FOTO
+                                        </span>
+                                      )}
                                       {ph.caption && (
                                         <p className="text-[10px] text-slate-600 truncate mt-0.5" title={ph.caption}>
                                           {ph.caption}
@@ -3187,7 +3195,11 @@ export default function OccurrencesView({
                       {currentPhoto?.caption || 'Sem legenda descritiva'}
                     </div>
                     <div className="text-slate-400">
-                      Data da Ocorrência: {formatDateBR(lightboxState.occurrence.occurrence_date)}
+                      {currentPhoto?.source_photo_id
+                        ? `Do Registro Fotográfico de ${formatDateBR(currentPhoto.source_taken_at)}${
+                            currentPhoto.source_author_name ? ` · por ${currentPhoto.source_author_name}` : ''
+                          }`
+                        : `Data da Ocorrência: ${formatDateBR(lightboxState.occurrence.occurrence_date)}`}
                     </div>
                   </div>
                 </>
