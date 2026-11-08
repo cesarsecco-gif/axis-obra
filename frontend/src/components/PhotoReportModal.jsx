@@ -38,7 +38,7 @@ const MONTH_NAMES = [
 export default function PhotoReportModal({
   isOpen,
   onClose,
-  photos,
+  photos: photosIn,
   projects,
   selectedProjectId,
   yearFilter,
@@ -47,6 +47,14 @@ export default function PhotoReportModal({
   frozenSettings = null,
   frozenLabel = ''
 }) {
+  // Relatório sempre em ordem crescente de data (e de registro no mesmo dia), seja qual for a ordem da tela.
+  const photos = useMemo(
+    () =>
+      [...(photosIn || [])].sort(
+        (a, b) => String(a.taken_at || '').localeCompare(String(b.taken_at || '')) || (Number(a.id) || 0) - (Number(b.id) || 0)
+      ),
+    [photosIn]
+  );
   const [savingSettings, setSavingSettings] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
   const [activeTab, setActiveTab] = useState('PREVIEW'); // 'PREVIEW' | 'CONFIG'
