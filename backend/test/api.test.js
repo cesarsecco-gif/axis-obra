@@ -428,6 +428,32 @@ test('fechamento do mês congela as folhas, bloqueia alterações e gera revisã
   assert.equal(maio.data.month_closure.retroactive, true);
 });
 
+test('RDO conta os equipamentos mobilizados na obra no dia e zera no dia paralisado', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const eq = await api('/api/equipments', {
+    method: 'POST',
+    token: admin,
+    body: { code: 'TST-RDO-01', name: 'Escavadeira teste', category: 'Escavadeira', project_id: 1, status: 'OPERACIONAL', mobilized_at: '2026-04-10', demobilized_at: '2026-04-20' }
+  });
+  assert.equal(eq.status, 201);
+  assert.equal(eq.data.mobilized_at, '2026-04-10');
+
+  const antes = await api('/api/rdo/by-date?projectId=1&date=2026-04-09', { token: admin });
+  const durante = await api('/api/rdo/by-date?projectId=1&date=2026-04-15', { token: admin });
+  const depois = await api('/api/rdo/by-date?projectId=1&date=2026-04-22', { token: admin });
+  assert.equal(durante.data.equipment_count, antes.data.equipment_count + 1);
+  assert.equal(depois.data.equipment_count, antes.data.equipment_count);
+  assert.ok(durante.data.equipment_detail.by_category.some((c) => c.label === 'Escavadeira'));
+  assert.ok(Array.isArray(durante.data.work_force_detail.by_role));
+
+  const parado = await api('/api/rdo', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: 1, rdo_date: '2026-04-15', day_status: 'PARALISADO', stoppage_reason: 'CHUVA' }
+  });
+  assert.equal(parado.data.equipment_count, 0);
+});
+
 test('upload de SVG ou arquivo que não é imagem é recusado', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>').toString('base64');

@@ -360,6 +360,11 @@ export default function MonthClosingModal({
                         <div className="font-mono text-xl font-semibold">{s.avg_work_force ?? 0}</div>
                         <div className="text-[10px] text-slate-500">dias com atividade</div>
                       </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">Equipamentos médio</div>
+                        <div className="font-mono text-xl font-semibold">{s.avg_equipment ?? 0}</div>
+                        <div className="text-[10px] text-slate-500">dias com atividade</div>
+                      </div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-500">Clima</div>
