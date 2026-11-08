@@ -248,7 +248,7 @@ export default function PhotoReportModal({
     // Calculate cell image height in mm so that banner + subheader + grid + footer fit on 1 exact A4 sheet
     const usableHeightMm = pageHeightMm - 20 - 24 - 11 - 10; // margins + banner + subheader + footer
     const cellTotalHeightMm = Math.floor((usableHeightMm - (rows - 1) * 4) / rows);
-    const cellCaptionHeightMm = 14;
+    const cellCaptionHeightMm = 17;
     const cellImgHeightMm = Math.max(35, cellTotalHeightMm - cellCaptionHeightMm);
 
     const fontSizeMap = {
@@ -325,9 +325,12 @@ export default function PhotoReportModal({
                 </div>
                 <div class="photo-caption" style="height: ${cellCaptionHeightMm}mm;">
                   <div class="caption-line">
-                    <strong>Data:</strong> ${dateFormatted} | <strong>Obra:</strong> ${obraLabel} | <strong>Local:</strong> ${localLabel}
+                    <strong>Data:</strong> ${dateFormatted} &nbsp;|&nbsp; <strong>Obra:</strong> ${obraLabel}
                   </div>
-                  <div class="caption-line">
+                  <div class="caption-line wrap2">
+                    <strong>Local:</strong> ${localLabel}
+                  </div>
+                  <div class="caption-line wrap2">
                     <strong>Serviço:</strong> ${servicoLabel}
                   </div>
                 </div>
@@ -482,7 +485,7 @@ export default function PhotoReportModal({
             }
             .photo-img-wrap {
               width: 100%;
-              background: #f8fafc;
+              background: #fff;
               overflow: hidden;
               display: flex;
               align-items: center;
@@ -491,7 +494,7 @@ export default function PhotoReportModal({
             .photo-img-wrap img {
               width: 100%;
               height: 100%;
-              object-fit: cover;
+              object-fit: contain;
               display: block;
             }
             .photo-caption {
@@ -499,15 +502,23 @@ export default function PhotoReportModal({
               display: flex;
               flex-direction: column;
               justify-content: center;
-              gap: 1mm;
-              font-size: 9.5px;
+              gap: 0.6mm;
+              font-size: 9px;
               line-height: 1.2;
+              overflow: hidden;
               color: #1e293b;
             }
             .caption-line {
               white-space: nowrap;
               overflow: hidden;
               text-overflow: ellipsis;
+            }
+            .caption-line.wrap2 {
+              white-space: normal;
+              display: -webkit-box;
+              -webkit-line-clamp: 2;
+              -webkit-box-orient: vertical;
+              word-break: break-word;
             }
             .page-footer {
               display: flex;
@@ -1215,20 +1226,22 @@ export default function PhotoReportModal({
                           key={item.id}
                           className="border border-slate-400 p-2 bg-white flex flex-col justify-between"
                         >
-                          <div className="h-48 bg-slate-100 overflow-hidden flex items-center justify-center">
+                          <div className="h-48 bg-white overflow-hidden flex items-center justify-center">
                             <img
                               src={item.image_url}
                               alt={item.title}
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-contain"
                             />
                           </div>
                           <div className="pt-2 text-[11px] text-slate-800 space-y-0.5 leading-snug">
                             <div className="truncate">
                               <strong>Data:</strong> {formatDateBR(item.taken_at)} |{' '}
-                              <strong>Obra:</strong> {item.project_name || item.project_code} |{' '}
+                              <strong>Obra:</strong> {item.project_name || item.project_code}
+                            </div>
+                            <div className="line-clamp-2 break-words">
                               <strong>Local:</strong> {item.location_area || 'Canteiro'}
                             </div>
-                            <div className="truncate">
+                            <div className="line-clamp-2 break-words">
                               <strong>Serviço:</strong> {item.title}
                               {item.description ? ` — ${item.description}` : ''}
                             </div>
