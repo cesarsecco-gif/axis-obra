@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import ImageZoomViewer from './ImageZoomViewer';
 import {
   Camera,
   Plus,
@@ -28,6 +29,7 @@ import {
   FileSpreadsheet,
   HardDrive,
   AlertTriangle,
+  ZoomIn,
   CheckSquare,
   CheckCircle2
 } from 'lucide-react';
@@ -123,6 +125,8 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
   const [showReportModal, setShowReportModal] = useState(false);
   const [editingPhoto, setEditingPhoto] = useState(null);
   const [lightboxPhoto, setLightboxPhoto] = useState(null);
+  // Visualizador em tela cheia com zoom: { images: [{ src, title, caption }], index }
+  const [zoomView, setZoomView] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitProgress, setSubmitProgress] = useState('');
   const [error, setError] = useState('');
@@ -1415,9 +1419,19 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                     )}
 
                     {previewUrl && (
-                      <div className="mt-3 relative rounded-xl overflow-hidden border border-slate-200 h-44 bg-slate-900">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setZoomView({ images: [{ src: previewUrl, title: editingPhoto.title }], index: 0 })
+                        }
+                        title="Clique para ampliar a foto"
+                        className="group mt-3 relative w-full rounded-xl overflow-hidden border border-slate-200 h-44 bg-slate-900 cursor-zoom-in"
+                      >
                         <img src={previewUrl} alt="Preview" className="w-full h-full object-contain" />
-                      </div>
+                        <span className="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-900/80 text-white text-[11px] font-bold group-hover:bg-amber-500 group-hover:text-slate-950 transition">
+                          <ZoomIn className="w-3.5 h-3.5" /> Ampliar
+                        </span>
+                      </button>
                     )}
                   </div>
                 </>
@@ -1608,12 +1622,37 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                             className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs flex flex-col md:flex-row gap-4 items-start"
                           >
                             {/* Thumbnail */}
-                            <div className="w-full md:w-44 h-36 rounded-lg overflow-hidden bg-slate-900 shrink-0 relative border border-slate-200">
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              title="Clique para ampliar a foto"
+                              aria-label={`Ampliar foto #${idx + 1}`}
+                              onClick={() =>
+                                setZoomView({
+                                  images: batchItems.map((b, i) => ({
+                                    src: b.previewUrl,
+                                    title: `Foto #${i + 1} — ${b.title || 'Sem título'}`,
+                                    caption: b.width ? `${b.width}×${b.height} px` : '',
+                                  })),
+                                  index: idx,
+                                })
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.currentTarget.click();
+                                }
+                              }}
+                              className="group w-full md:w-44 h-36 rounded-lg overflow-hidden bg-slate-900 shrink-0 relative border border-slate-200 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-amber-500"
+                            >
                               <img
                                 src={item.previewUrl}
                                 alt={item.title}
-                                className="w-full h-full object-cover"
+                                className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                               />
+                              <span className="absolute top-2 right-2 p-1.5 rounded-md bg-slate-900/80 text-white opacity-80 group-hover:opacity-100 group-hover:bg-amber-500 group-hover:text-slate-950 transition">
+                                <ZoomIn className="w-3.5 h-3.5" />
+                              </span>
                               <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/80 text-amber-400 font-mono text-[11px] font-bold">
                                 Foto #{idx + 1}
                               </span>
@@ -1762,7 +1801,11 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
               <img
                 src={lightboxPhoto.image_url}
                 alt={lightboxPhoto.title}
-                className="max-h-[65vh] w-auto object-contain"
+                title="Clique para ver em tela cheia com zoom"
+                onClick={() =>
+                  setZoomView({ images: [{ src: lightboxPhoto.image_url, title: lightboxPhoto.title }], index: 0 })
+                }
+                className="max-h-[65vh] w-auto object-contain cursor-zoom-in"
                 onLoad={(e) =>
                   setLightboxDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
                 }
@@ -1791,6 +1834,16 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                 >
                   <Edit3 className="w-3.5 h-3.5" />
                   Editar Registro
+                </button>
+                <button
+                  onClick={() =>
+                    setZoomView({ images: [{ src: lightboxPhoto.image_url, title: lightboxPhoto.title }], index: 0 })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/85 text-white hover:bg-amber-500 hover:text-slate-950 text-xs font-bold transition"
+                  title="Tela cheia com zoom"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                  Ampliar
                 </button>
                 <button
                   onClick={() => setLightboxPhoto(null)}
@@ -1827,6 +1880,10 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
             </div>
           </div>
         </div>
+      )}
+
+      {zoomView && (
+        <ImageZoomViewer images={zoomView.images} index={zoomView.index} onClose={() => setZoomView(null)} />
       )}
 
       {occPhotos && occPhotos.length > 0 && (

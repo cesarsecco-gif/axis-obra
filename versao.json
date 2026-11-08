@@ -12,6 +12,18 @@
       ]
     },
     {
+      "pr": 20,
+      "data": "2026-11-08",
+      "modulos": [
+        "fotos"
+      ],
+      "novidades": [
+        "Clique na miniatura da fila de envio (Personalizar opções de cada foto) para ver a foto ampliada em tela cheia",
+        "Visualizador com zoom: clique na foto para aproximar, roda do mouse ou dois dedos no celular, arraste para mover e setas para passar entre as fotos da fila",
+        "Também abre ampliada a prévia na edição de um registro e a foto aberta na galeria (botão Ampliar)"
+      ]
+    },
+    {
       "pr": 19,
       "data": "2026-11-08",
       "modulos": [
