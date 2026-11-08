@@ -42,7 +42,10 @@ export default function PhotoReportModal({
   projects,
   selectedProjectId,
   yearFilter,
-  monthFilter
+  monthFilter,
+  // Mês fechado: configurações gravadas na emissão (não lê nem salva as atuais)
+  frozenSettings = null,
+  frozenLabel = ''
 }) {
   const [savingSettings, setSavingSettings] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
@@ -106,7 +109,7 @@ export default function PhotoReportModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    apiRequest('/api/report-settings')
+    (frozenSettings ? Promise.resolve(frozenSettings) : apiRequest('/api/report-settings'))
       .then((data) => {
         if (data && data.id) {
           setSettings((prev) => ({
@@ -143,7 +146,7 @@ export default function PhotoReportModal({
           subheader_text: prev.subheader_text || defaultSubheaderLine
         }));
       });
-  }, [isOpen, defaultSubheaderLine]);
+  }, [isOpen, defaultSubheaderLine, frozenSettings]);
 
   if (!isOpen) return null;
 
@@ -654,7 +657,13 @@ export default function PhotoReportModal({
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Switch between Config and Preview */}
+            {frozenLabel && (
+              <span className="px-2.5 py-1 rounded-md bg-indigo-500/20 border border-indigo-400/40 text-indigo-100 text-[11px] font-bold">
+                {frozenLabel}
+              </span>
+            )}
             <div className="inline-flex rounded-lg bg-slate-800 p-1 border border-slate-700">
+              {!frozenSettings && (
               <button
                 type="button"
                 onClick={() => setActiveTab('CONFIG')}
@@ -667,6 +676,7 @@ export default function PhotoReportModal({
                 <Settings className="w-3.5 h-3.5" />
                 Configurar Layout e Banner
               </button>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab('PREVIEW')}

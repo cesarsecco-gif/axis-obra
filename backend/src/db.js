@@ -618,7 +618,11 @@ function ensureRdoColumns() {
     ['finalized_at', "TEXT DEFAULT ''"],
     ['reopened_reason', "TEXT DEFAULT ''"],
     // 1 = clima escolhido à mão, diferente do sugerido pela pluviometria (não acompanha mais o Módulo 7)
-    ['weather_manual', 'INTEGER DEFAULT 0']
+    ['weather_manual', 'INTEGER DEFAULT 0'],
+    // Situação do dia: TRABALHADO, PARCIAL ou PARALISADO, com motivo (CHUVA, FERIADO, ...) e detalhe
+    ['day_status', "TEXT DEFAULT 'TRABALHADO'"],
+    ['stoppage_reason', "TEXT DEFAULT ''"],
+    ['stoppage_detail', "TEXT DEFAULT ''"]
   ];
   for (const [colName, colDef] of additions) {
     if (!cols.includes(colName)) {
@@ -644,6 +648,25 @@ function ensureSignatoriesTable() {
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_signatories_project ON project_signatories(project_id, role_key, valid_from);
+
+    -- Fechamento mensal do RDO: cópia congelada de tudo o que vai no papel (RDO e relatório fotográfico).
+    -- status CLOSED = emissão vigente; SUPERSEDED = emissão anterior, substituída após reabertura.
+    CREATE TABLE IF NOT EXISTS rdo_month_closures (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL,
+      month TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'CLOSED',
+      retroactive INTEGER DEFAULT 0,
+      snapshot TEXT NOT NULL,
+      closed_by TEXT DEFAULT '',
+      closed_at TEXT NOT NULL,
+      reopened_by TEXT DEFAULT '',
+      reopened_at TEXT DEFAULT '',
+      reopen_reason TEXT DEFAULT '',
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_rdo_closures ON rdo_month_closures(project_id, month, status);
   `);
 }
 
