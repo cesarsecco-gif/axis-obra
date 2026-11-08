@@ -284,6 +284,39 @@ test('número da folha do RDO é definido pelo servidor', async () => {
   assert.notEqual(a.data.folio_number, b.data.folio_number);
 });
 
+test('RDO mostra a precipitação do dia e acompanha a pluviometria até o clima ser ajustado à mão', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const date = '2026-07-15';
+  const draft = await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: date, weather_condition: 'BOM' } });
+  assert.equal(draft.status, 200);
+  assert.equal(draft.data.precipitation_mm, null);
+  assert.equal(draft.data.weather_manual, 0);
+
+  const pluv = await api('/api/pluviometry', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: 1, record_date: date, morning_weather: 'SOL', afternoon_weather: 'CHUVA_FRACA', rainfall_mm: 12.4 }
+  });
+  assert.equal(pluv.status, 201);
+
+  const day = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token: admin });
+  assert.equal(day.data.precipitation_mm, 12.4);
+  assert.equal(day.data.suggested_weather, 'CHUVOSO');
+  assert.equal(day.data.weather_condition, 'CHUVOSO');
+
+  const manual = await api('/api/rdo', {
+    method: 'POST',
+    token: admin,
+    body: { project_id: 1, rdo_date: date, weather_condition: 'INSTAVEL', weather_manual: 1 }
+  });
+  assert.equal(manual.data.weather_manual, 1);
+  await api(`/api/pluviometry/${pluv.data.id}`, { method: 'PUT', token: admin, body: { rainfall_mm: 40 } });
+  const after = await api(`/api/rdo?projectId=1&date=${date}`, { token: admin });
+  assert.equal(after.data[0].weather_condition, 'INSTAVEL');
+  assert.equal(after.data[0].precipitation_mm, 40);
+  assert.equal(after.data[0].suggested_weather, 'IMPRATICAVEL');
+});
+
 test('upload de SVG ou arquivo que não é imagem é recusado', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>').toString('base64');

@@ -3060,6 +3060,50 @@ const countActiveEmployees = (projectId, date) =>
 const withLiveWorkForce = (rdo) =>
   rdo ? { ...rdo, work_force_count: countActiveEmployees(rdo.project_id, rdo.rdo_date) } : rdo;
 
+// Clima sugerido a partir da pluviometria do dia (Módulo 7).
+// 30 mm ou mais, paralisação total ou tarde impraticável = IMPRATICÁVEL; qualquer chuva = CHUVOSO; nublado = INSTÁVEL.
+function suggestWeatherFromPluviometry(pluv, fallback = 'BOM') {
+  if (!pluv) return fallback;
+  if (pluv.work_impact === 'PARALISACAO_TOTAL' || Number(pluv.rainfall_mm) >= 30 || pluv.afternoon_weather === 'IMPRATICAVEL') {
+    return 'IMPRATICAVEL';
+  }
+  if (Number(pluv.rainfall_mm) > 0 || String(pluv.morning_weather).includes('CHUVA') || String(pluv.afternoon_weather).includes('CHUVA')) {
+    return 'CHUVOSO';
+  }
+  if (pluv.morning_weather === 'NUBLADO' || pluv.afternoon_weather === 'NUBLADO') return 'INSTAVEL';
+  return 'BOM';
+}
+
+const getDayPluviometry = (projectId, date) =>
+  db.prepare('SELECT * FROM pluviometry WHERE project_id = ? AND record_date = ? ORDER BY id DESC LIMIT 1').get(projectId, date);
+
+// Precipitação do dia (Módulo 7) e clima sugerido. Folha em rascunho com clima não ajustado à mão
+// acompanha a pluviometria; folha finalizada mantém o clima gravado.
+const withLiveWeather = (rdo) => {
+  if (!rdo) return rdo;
+  const pluv = getDayPluviometry(rdo.project_id, rdo.rdo_date);
+  const suggested = suggestWeatherFromPluviometry(pluv, 'BOM');
+  const followsPluviometry = pluv && rdo.status !== 'final' && !Number(rdo.weather_manual);
+  return {
+    ...rdo,
+    weather_condition: followsPluviometry ? suggested : rdo.weather_condition,
+    suggested_weather: pluv ? suggested : null,
+    precipitation_mm: pluv ? Number(pluv.rainfall_mm) || 0 : null
+  };
+};
+
+const withLiveRdo = (rdo) => withLiveWeather(withLiveWorkForce(rdo));
+
+// Ao lançar ou alterar a pluviometria, regrava o clima das folhas em rascunho daquele dia que não foram ajustadas à mão.
+function syncRdoWeather(projectId, date) {
+  if (!projectId || !date) return;
+  const pluv = getDayPluviometry(projectId, date);
+  if (!pluv) return;
+  db.prepare(
+    "UPDATE rdo_records SET weather_condition = ? WHERE project_id = ? AND rdo_date = ? AND status <> 'final' AND COALESCE(weather_manual, 0) = 0"
+  ).run(suggestWeatherFromPluviometry(pluv, 'BOM'), projectId, date);
+}
+
 // Regrava o efetivo de todas as folhas das obras afetadas sempre que o quadro de funcionários muda,
 // para que exportações, backups e qualquer leitura direta do banco também fiquem atualizados.
 function syncRdoWorkForce(projectIds) {
@@ -3121,7 +3165,7 @@ app.get('/api/rdo', authenticate, (req, res) => {
   const sortDirection = String(order).toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
   query += ` ORDER BY r.rdo_date ${sortDirection}, r.folio_number ${sortDirection}`;
   const rows = db.prepare(query).all(...params);
-  res.json(rows.map(withLiveWorkForce));
+  res.json(rows.map(withLiveRdo));
 });
 
 app.get('/api/rdo/by-date', authenticate, (req, res) => {
@@ -3148,9 +3192,7 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
     .prepare('SELECT id, title, description, weather_condition FROM photos WHERE project_id = ? AND taken_at = ? ORDER BY id ASC')
     .all(pid, date);
 
-  const pluv = db
-    .prepare('SELECT * FROM pluviometry WHERE project_id = ? AND record_date = ?')
-    .get(pid, date);
+  const pluv = getDayPluviometry(pid, date);
 
   const settings = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
   const project = db.prepare('SELECT id, code, name FROM projects WHERE id = ?').get(pid);
@@ -3163,35 +3205,12 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
   });
   const autoServices = [...serviceSet];
 
-  // Calculate intelligent weather condition from pluviometry
-  let autoWeather = 'BOM';
-  if (pluv) {
-    if (
-      pluv.work_impact === 'PARALISACAO_TOTAL' ||
-      Number(pluv.rainfall_mm) >= 30 ||
-      pluv.afternoon_weather === 'IMPRATICAVEL'
-    ) {
-      autoWeather = 'IMPRATICAVEL';
-    } else if (
-      Number(pluv.rainfall_mm) > 0 ||
-      String(pluv.morning_weather).includes('CHUVA') ||
-      String(pluv.afternoon_weather).includes('CHUVA')
-    ) {
-      autoWeather = 'CHUVOSO';
-    } else if (
-      pluv.morning_weather === 'NUBLADO' ||
-      pluv.afternoon_weather === 'NUBLADO'
-    ) {
-      autoWeather = 'INSTAVEL';
-    } else {
-      autoWeather = 'BOM';
-    }
-  }
+  const autoWeather = suggestWeatherFromPluviometry(pluv, 'BOM');
 
   if (existing) {
     return res.json({
       exists: true,
-      ...withLiveWorkForce(existing),
+      ...withLiveRdo(existing),
       photos_count: photos.length,
       available_photos: photos,
       suggested_services: autoServices,
@@ -3212,6 +3231,9 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
     folio_number: nextFolio,
     rdo_date: date,
     weather_condition: autoWeather,
+    weather_manual: 0,
+    suggested_weather: pluv ? autoWeather : null,
+    precipitation_mm: pluv ? Number(pluv.rainfall_mm) || 0 : null,
     work_code: project?.code || settings.contract_number || '',
     work_force_count: countActiveEmployees(pid, date),
     work_force_sufficient: 1,
@@ -3240,7 +3262,7 @@ const logRdoHistory = (rdoId, user, action, note) => {
   );
 };
 const getRdoFull = (pid, rdoDate) =>
-  withLiveWorkForce(
+  withLiveRdo(
     db
       .prepare(`
         SELECT r.*, p.name as project_name, p.code as project_code
@@ -3257,6 +3279,7 @@ app.post('/api/rdo', authenticate, (req, res) => {
     folio_number,
     rdo_date,
     weather_condition,
+    weather_manual,
     work_code,
     work_force_count,
     work_force_sufficient,
@@ -3324,17 +3347,27 @@ app.post('/api/rdo', authenticate, (req, res) => {
   const finalizedAtValue = requestedStatus === 'final' ? new Date().toISOString() : '';
   const reopenedReasonValue = existing ? existing.reopened_reason || '' : '';
 
+  // Clima ajustado à mão: o usuário escolheu um clima diferente do sugerido pela pluviometria.
+  // Sem pluviometria no dia, qualquer escolha diferente de BOM conta como ajuste manual.
+  const daySuggested = suggestWeatherFromPluviometry(getDayPluviometry(pid, rdo_date), 'BOM');
+  const weatherValue = weather_condition || daySuggested;
+  const weatherManualValue =
+    weather_manual !== undefined && weather_manual !== null
+      ? (Number(weather_manual) ? 1 : 0)
+      : weatherValue !== daySuggested ? 1 : 0;
+
   db.prepare(`
     INSERT INTO rdo_records (
-      project_id, user_id, folio_number, rdo_date, weather_condition, work_code,
+      project_id, user_id, folio_number, rdo_date, weather_condition, weather_manual, work_code,
       work_force_count, work_force_sufficient, representative_engineer, representative_present,
       contractor_notes, supervisor_notes, fiscal_notes, services_developed, status,
       final_signature, finalized_at, reopened_reason, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(project_id, rdo_date) DO UPDATE SET
       folio_number = excluded.folio_number,
       weather_condition = excluded.weather_condition,
+      weather_manual = excluded.weather_manual,
       work_code = excluded.work_code,
       work_force_count = excluded.work_force_count,
       work_force_sufficient = excluded.work_force_sufficient,
@@ -3354,7 +3387,8 @@ app.post('/api/rdo', authenticate, (req, res) => {
     req.user.id,
     folio,
     rdo_date,
-    weather_condition || 'BOM',
+    weatherValue,
+    weatherManualValue,
     work_code || '',
     countActiveEmployees(pid, rdo_date),
     work_force_sufficient !== undefined ? (work_force_sufficient ? 1 : 0) : 1,
@@ -3467,17 +3501,8 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
       });
       const servicesList = [...serviceSet];
 
-      const pluv = db.prepare('SELECT * FROM pluviometry WHERE project_id = ? AND record_date = ?').get(pid, date);
-      let autoWeather = defaults.weather || 'BOM';
-      if (pluv) {
-        if (pluv.work_impact === 'PARALISACAO_TOTAL' || Number(pluv.rainfall_mm) >= 30 || pluv.afternoon_weather === 'IMPRATICAVEL') {
-          autoWeather = 'IMPRATICAVEL';
-        } else if (Number(pluv.rainfall_mm) > 0 || String(pluv.morning_weather).includes('CHUVA') || String(pluv.afternoon_weather).includes('CHUVA')) {
-          autoWeather = 'CHUVOSO';
-        } else if (pluv.morning_weather === 'NUBLADO' || pluv.afternoon_weather === 'NUBLADO') {
-          autoWeather = 'INSTAVEL';
-        }
-      }
+      const pluv = getDayPluviometry(pid, date);
+      const autoWeather = suggestWeatherFromPluviometry(pluv, defaults.weather || 'BOM');
 
       const workForce = countActiveEmployees(pid, date);
 
@@ -3684,6 +3709,7 @@ app.post('/api/pluviometry', authenticate, (req, res) => {
     `)
     .get(Number(info.lastInsertRowid));
 
+  syncRdoWeather(pid, record_date);
   res.status(201).json(created);
 });
 
@@ -3760,6 +3786,7 @@ app.put('/api/pluviometry/:id', authenticate, (req, res) => {
     `)
     .get(pluvId);
 
+  syncRdoWeather(updated.project_id, updated.record_date);
   res.json(updated);
 });
 
@@ -3822,6 +3849,7 @@ app.post('/api/pluviometry/batch', authenticate, (req, res) => {
       r.notes || `Importado via CSV (${r.station_name || station_name || 'INMET'})`
     );
     importedCount++;
+    syncRdoWeather(pid, r.record_date);
   }
 
   res.status(201).json({ success: true, importedCount });

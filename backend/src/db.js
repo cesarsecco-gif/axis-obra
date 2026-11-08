@@ -615,7 +615,9 @@ function ensureRdoColumns() {
   const additions = [
     ['final_signature', "TEXT DEFAULT ''"],
     ['finalized_at', "TEXT DEFAULT ''"],
-    ['reopened_reason', "TEXT DEFAULT ''"]
+    ['reopened_reason', "TEXT DEFAULT ''"],
+    // 1 = clima escolhido à mão, diferente do sugerido pela pluviometria (não acompanha mais o Módulo 7)
+    ['weather_manual', 'INTEGER DEFAULT 0']
   ];
   for (const [colName, colDef] of additions) {
     if (!cols.includes(colName)) {

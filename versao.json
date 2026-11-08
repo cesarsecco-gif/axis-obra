@@ -2,6 +2,20 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 16,
+      "data": "2026-11-08",
+      "modulos": [
+        "rdo"
+      ],
+      "novidades": [
+        "RDO: linha Precipitação (mm do dia) abaixo do clima, na tela e na folha impressa, vinda da Pluviometria",
+        "Tela do RDO mostra a chuva por turno (manhã, tarde, noite) e as horas paradas",
+        "Clima acompanha a Pluviometria lançada depois; quando escolhido à mão aparece o selo Ajustado à mão, com botão para voltar à sugestão",
+        "Folha impressa: número de profissionais em atividade na mesma linha do título",
+        "Exportação Excel do RDO com a coluna Precipitação (mm)"
+      ]
+    },
+    {
       "pr": 15,
       "data": "2026-11-08",
       "modulos": [
