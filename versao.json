@@ -2,6 +2,20 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 23,
+      "data": "2026-11-09",
+      "modulos": [
+        "cadastros"
+      ],
+      "novidades": [
+        "Funcionários e Equipamentos: novo botão Importar para cadastrar vários de uma vez a partir de planilha Excel (.xlsx) ou CSV",
+        "Botão Baixar modelo: planilha pronta com instruções, linha de exemplo e caixas de seleção para regime, status, categoria e obra",
+        "Antes de gravar, a tela de conferência mostra o que é novo, o que tem erro e o que já existe; para os duplicados você escolhe Ignorar, Atualizar ou Mesclar",
+        "Botão Exportar: baixa a lista atual no mesmo formato do modelo, para corrigir no Excel e importar de volta",
+        "CPF agora é validado (dígitos verificadores) e salvo sempre no formato 000.000.000-00, evitando o mesmo CPF cadastrado duas vezes com e sem pontos"
+      ]
+    },
+    {
       "pr": 22,
       "data": "2026-11-08",
       "modulos": [
