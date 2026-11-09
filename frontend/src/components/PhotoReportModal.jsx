@@ -35,6 +35,11 @@ const MONTH_NAMES = [
   'DEZEMBRO'
 ];
 
+// Linha antiga montada automaticamente ("OBRA: ... | LOCAL: ... | PERÍODO: ...").
+function isLegacySubheader(text) {
+  return /^OBRA:.*\|\s*PER[IÍ]ODO:/i.test(String(text || ''));
+}
+
 export default function PhotoReportModal({
   isOpen,
   onClose,
@@ -82,21 +87,6 @@ export default function PhotoReportModal({
 
   // Compute smart default for the line right below the banner divider
   const defaultSubheaderLine = useMemo(() => {
-    const activeProj =
-      selectedProjectId && selectedProjectId !== 'ALL'
-        ? projects.find((p) => String(p.id) === String(selectedProjectId))
-        : projects.length === 1
-        ? projects[0]
-        : null;
-
-    const obraPart = activeProj
-      ? `OBRA: ${activeProj.name.toUpperCase()}`
-      : 'OBRA: CONSOLIDADO DE EMPREENDIMENTOS AXIS OBRA';
-
-    const localPart = activeProj
-      ? `LOCAL: ${activeProj.address.toUpperCase()} – ${activeProj.city.toUpperCase()}/${activeProj.state.toUpperCase()}`
-      : 'LOCAL: CANTEIROS VINCULADOS';
-
     let periodoPart = 'PERÍODO: GERAL';
     if (monthFilter !== 'ALL' && yearFilter !== 'ALL') {
       const mIdx = Math.max(0, Math.min(11, Number(monthFilter) - 1));
@@ -112,8 +102,9 @@ export default function PhotoReportModal({
       }
     }
 
-    return `${obraPart} | ${localPart} | ${periodoPart}`;
-  }, [selectedProjectId, projects, yearFilter, monthFilter, photos]);
+    // Linha abaixo da divisória: só o período (centralizado por padrão).
+    return periodoPart;
+  }, [yearFilter, monthFilter, photos]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -134,8 +125,9 @@ export default function PhotoReportModal({
             banner_italic: Boolean(data.banner_italic),
             banner_underline: Boolean(data.banner_underline),
             banner_color: data.banner_color || '#0f172a',
-            subheader_text: data.subheader_text || defaultSubheaderLine,
-            subheader_align: data.subheader_align || 'CENTER',
+            // Linha antiga gerada automaticamente (OBRA | LOCAL | PERÍODO) volta para o padrão novo.
+            subheader_text: isLegacySubheader(data.subheader_text) ? defaultSubheaderLine : data.subheader_text || defaultSubheaderLine,
+            subheader_align: isLegacySubheader(data.subheader_text) ? 'CENTER' : data.subheader_align || 'CENTER',
             subheader_bold: data.subheader_bold !== undefined ? Boolean(data.subheader_bold) : true,
             footer_text: data.footer_text ?? 'Contrato n. CO141/2026 - DT',
             show_empty_placeholders:
@@ -314,7 +306,6 @@ export default function PhotoReportModal({
             }
 
             const dateFormatted = formatDateBR(item.taken_at);
-            const obraLabel = item.project_name || item.project_code || 'Obra';
             const localLabel = item.location_area || 'Canteiro';
             const servicoLabel = item.title + (item.description ? ` — ${item.description}` : '');
 
@@ -325,7 +316,7 @@ export default function PhotoReportModal({
                 </div>
                 <div class="photo-caption" style="height: ${cellCaptionHeightMm}mm;">
                   <div class="caption-line">
-                    <strong>Data:</strong> ${dateFormatted} &nbsp;|&nbsp; <strong>Obra:</strong> ${obraLabel}
+                    <strong>Data:</strong> ${dateFormatted}
                   </div>
                   <div class="caption-line wrap2">
                     <strong>Local:</strong> ${localLabel}
@@ -1235,8 +1226,7 @@ export default function PhotoReportModal({
                           </div>
                           <div className="pt-2 text-[11px] text-slate-800 space-y-0.5 leading-snug">
                             <div className="truncate">
-                              <strong>Data:</strong> {formatDateBR(item.taken_at)} |{' '}
-                              <strong>Obra:</strong> {item.project_name || item.project_code}
+                              <strong>Data:</strong> {formatDateBR(item.taken_at)}
                             </div>
                             <div className="line-clamp-2 break-words">
                               <strong>Local:</strong> {item.location_area || 'Canteiro'}
