@@ -90,6 +90,17 @@ const MONTH_NAMES = [
   'Dezembro'
 ];
 
+// Onde cada campo da foto aparece depois de salvo (legenda abaixo do campo).
+const FIELD_DESTINATIONS = {
+  title: 'Vai para: relatório fotográfico (Serviço), carimbo da foto e lista de serviços do RDO do dia.',
+  location: 'Vai para: relatório fotográfico (Local) e carimbo da foto. Em branco, o relatório imprime "Canteiro".',
+  description: 'Vai para: relatório fotográfico, logo após o título. Não aparece no RDO.'
+};
+
+function FieldHint({ children }) {
+  return <p className="mt-1 text-[11px] leading-snug text-slate-500">{children}</p>;
+}
+
 function cleanFileNameToTitle(filename) {
   if (!filename) return '';
   const withoutExt = filename.replace(/\.[^/.]+$/, '');
@@ -1302,6 +1313,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                       onChange={(e) => setForm({ ...form, title: e.target.value })}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
                     />
+                    <FieldHint>{FIELD_DESTINATIONS.title}</FieldHint>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1313,6 +1325,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                         onChange={(e) => setForm({ ...form, location_area: e.target.value })}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
                       />
+                      <FieldHint>{FIELD_DESTINATIONS.location}</FieldHint>
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">Data do Registro *</label>
@@ -1347,6 +1360,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                       onChange={(e) => setForm({ ...form, description: e.target.value })}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
                     />
+                    <FieldHint>{FIELD_DESTINATIONS.description}</FieldHint>
                   </div>
 
                   <div className="space-y-2">
@@ -1683,6 +1697,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                                     onChange={(e) => updateBatchItem(item.id, 'title', e.target.value)}
                                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
                                   />
+                                  <FieldHint>{FIELD_DESTINATIONS.title}</FieldHint>
                                 </div>
 
                                 <div>
@@ -1715,6 +1730,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                                     onChange={(e) => updateBatchItem(item.id, 'location_area', e.target.value)}
                                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
                                   />
+                                  <FieldHint>{FIELD_DESTINATIONS.location}</FieldHint>
                                 </div>
 
                                 <div>
@@ -1728,6 +1744,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                                     onChange={(e) => updateBatchItem(item.id, 'description', e.target.value)}
                                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
                                   />
+                                  <FieldHint>{FIELD_DESTINATIONS.description}</FieldHint>
                                 </div>
                               </div>
                             </div>
