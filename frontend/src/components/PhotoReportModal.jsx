@@ -95,9 +95,9 @@ function escHtml(text) {
 /**
  * Monta a sequência de páginas do relatório.
  * - Ano e mês escolhidos: só páginas de fotos (como antes).
- * - Todos os meses (ano escolhido ou todos): capa com período e sumário + páginas por mês,
- *   cada mês começando em folha nova.
- * - Todos os anos e todos os meses: além disso, uma folha de rosto antes de cada ano.
+ * - Todos os meses (ano escolhido ou todos): uma folha de rosto antes de cada ano, que serve
+ *   de índice (meses, fotos e página), + páginas por mês, cada mês começando em folha nova.
+ *   Sem capa geral (retirada a pedido em 2026-11-09).
  */
 function buildReportPages({ photos, perPage, yearFilter, monthFilter, showPlaceholders }) {
   const fill = (chunk, keyPrefix) => {
@@ -143,8 +143,8 @@ function buildReportPages({ photos, perPage, yearFilter, monthFilter, showPlaceh
     }
   }
 
-  const withCover = monthFilter === 'ALL';
-  const withYearPages = yearFilter === 'ALL' && monthFilter === 'ALL';
+  const withCover = false;
+  const withYearPages = monthFilter === 'ALL';
 
   if (withCover) pages.push({ kind: 'COVER' });
   for (const y of years) {
