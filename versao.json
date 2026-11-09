@@ -2,6 +2,20 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 27,
+      "data": "2026-11-09",
+      "modulos": [
+        "fotos"
+      ],
+      "novidades": [
+        "Relatório fotográfico com todos os meses: capa com o período real (da foto mais antiga à mais recente), números e sumário com as páginas",
+        "Todos os anos e todos os meses: folha de rosto de cada ano antes dos meses dele",
+        "Fotos agrupadas por mês/ano: cada mês começa em folha nova com PERÍODO: MÊS/ANO no cabeçalho",
+        "Rodapé mostra onde a página está (ano › mês · folha x de y) e a numeração página/total",
+        "Serviço que era só o nome do arquivo da câmera (ex.: 20260620 210318) não aparece mais na legenda"
+      ]
+    },
+    {
       "pr": 26,
       "data": "2026-11-09",
       "modulos": [
