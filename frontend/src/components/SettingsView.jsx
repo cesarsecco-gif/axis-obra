@@ -724,11 +724,11 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
                   type="text"
                   value={settingsForm.subheader_text || ''}
                   onChange={(e) => setSettingsForm({ ...settingsForm, subheader_text: e.target.value })}
-                  placeholder="Ex: OBRA: PR-317 LOTE 01 | LOCAL: MARINGÁ-PR | PERÍODO: OUTUBRO/2026"
+                  placeholder="Em branco: PERÍODO: OUTUBRO/2026 (automático)"
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-medium"
                 />
                 <span className="text-[11px] text-slate-500 mt-1 block">
-                  Quando deixado em branco, o sistema preenche dinamicamente com o nome da obra, cidade/UF e período filtrado.
+                  Quando deixado em branco, o relatório fotográfico mostra só o período filtrado, centralizado (ex.: PERÍODO: NOVEMBRO/2026).
                 </span>
               </div>
 
@@ -736,7 +736,7 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
                 <span className="text-xs font-bold text-slate-800 block">Prévia da Linha:</span>
                 <div className="bg-white p-3 rounded-lg border border-slate-300 text-center font-bold text-xs text-slate-800 shadow-xs">
                   {settingsForm.subheader_text ||
-                    'OBRA: PR-317 DUPLICAÇÃO | LOCAL: MARINGÁ/PR | PERÍODO: SETEMBRO/2026'}
+                    'PERÍODO: SETEMBRO/2026'}
                 </div>
               </div>
             </div>
