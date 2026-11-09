@@ -13,6 +13,7 @@ import {
   Briefcase
 } from 'lucide-react';
 import { apiRequest, formatCurrency, formatDateBR } from '../api';
+import SpreadsheetActions from './SpreadsheetImport';
 
 const COMMON_ROLES = [
   'Mestre de Obras',
@@ -194,13 +195,24 @@ export default function EmployeesView({ projects, selectedProjectId, onRefreshDa
           </p>
         </div>
 
-        <button
-          onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm shadow-sm transition"
-        >
-          <Plus className="w-4 h-4" />
-          Cadastrar Funcionário
-        </button>
+        <div className="flex flex-wrap items-center md:justify-end gap-2 md:max-w-[620px]">
+          <SpreadsheetActions
+            resource="employees"
+            projects={projects}
+            selectedProjectId={selectedProjectId}
+            onImported={() => {
+              loadEmployees();
+              if (onRefreshDashboard) onRefreshDashboard();
+            }}
+          />
+          <button
+            onClick={openCreateModal}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm shadow-sm transition"
+          >
+            <Plus className="w-4 h-4" />
+            Cadastrar Funcionário
+          </button>
+        </div>
       </div>
 
       {/* Quick KPIs */}
@@ -286,7 +298,7 @@ export default function EmployeesView({ projects, selectedProjectId, onRefreshDa
             <HardHat className="w-12 h-12 text-slate-300 mx-auto mb-3" />
             <h3 className="text-base font-semibold text-slate-800">Nenhum funcionário encontrado</h3>
             <p className="text-sm text-slate-500 mt-1">
-              Cadastre colaboradores ou altere os filtros de pesquisa.
+              Cadastre colaboradores ou altere os filtros de pesquisa. Para cadastrar vários de uma vez, use <strong>Baixar modelo</strong>, preencha a planilha e clique em <strong>Importar</strong>.
             </p>
           </div>
         ) : (

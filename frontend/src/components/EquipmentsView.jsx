@@ -12,6 +12,7 @@ import {
   Truck
 } from 'lucide-react';
 import { apiRequest, formatCurrency, formatDateBR } from '../api';
+import SpreadsheetActions from './SpreadsheetImport';
 
 const CATEGORIES = [
   { value: 'PESADO', label: 'Linha Amarela / Pesado (Escavadeira, Compactador)' },
@@ -194,13 +195,24 @@ export default function EquipmentsView({ projects, selectedProjectId, onRefreshD
           </p>
         </div>
 
-        <button
-          onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm shadow-sm transition"
-        >
-          <Plus className="w-4 h-4" />
-          Cadastrar Equipamento
-        </button>
+        <div className="flex flex-wrap items-center md:justify-end gap-2 md:max-w-[620px]">
+          <SpreadsheetActions
+            resource="equipments"
+            projects={projects}
+            selectedProjectId={selectedProjectId}
+            onImported={() => {
+              loadEquipments();
+              if (onRefreshDashboard) onRefreshDashboard();
+            }}
+          />
+          <button
+            onClick={openCreateModal}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm shadow-sm transition"
+          >
+            <Plus className="w-4 h-4" />
+            Cadastrar Equipamento
+          </button>
+        </div>
       </div>
 
       {/* KPI Cards */}
@@ -288,7 +300,7 @@ export default function EquipmentsView({ projects, selectedProjectId, onRefreshD
             <Wrench className="w-12 h-12 text-slate-300 mx-auto mb-3" />
             <h3 className="text-base font-semibold text-slate-800">Nenhum equipamento encontrado</h3>
             <p className="text-sm text-slate-500 mt-1">
-              Cadastre novos equipamentos ou ajuste os filtros selecionados.
+              Cadastre novos equipamentos ou ajuste os filtros selecionados. Para cadastrar vários de uma vez, use <strong>Baixar modelo</strong>, preencha a planilha e clique em <strong>Importar</strong>.
             </p>
           </div>
         ) : (
