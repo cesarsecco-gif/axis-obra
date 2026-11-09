@@ -17,6 +17,7 @@ const {
 } = require('./db');
 const mailer = require('./mailer');
 const perms = require('./permissions');
+const { registerImportRoutes, isValidCpf, formatCpf } = require('./importer');
 
 initDatabase();
 
@@ -1374,6 +1375,16 @@ app.delete('/api/roles/:key', authenticate, (req, res) => {
 // ============================================================================
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// CPF válido (dígitos verificadores) e sem duplicado, comparando só os números.
+function checkEmployeeCpf(cpf, ignoreId) {
+  if (!isValidCpf(cpf)) return 'CPF inválido. Confira os números digitados.';
+  const digits = String(cpf).replace(/\D+/g, '');
+  const dup = db
+    .prepare("SELECT id FROM employees WHERE REPLACE(REPLACE(REPLACE(cpf, '.', ''), '-', ''), ' ', '') = ? AND id <> ?")
+    .get(digits, ignoreId || 0);
+  return dup ? 'CPF já cadastrado no sistema.' : null;
+}
 const validateEmployeePeriod = (start, end) => {
   if (start && !DATE_RE.test(start)) return 'Data de início inválida.';
   if (end && !DATE_RE.test(end)) return 'Data de fim inválida.';
@@ -1436,6 +1447,8 @@ app.post('/api/employees', authenticate, (req, res) => {
   if (!name || !cpf || !role) {
     return res.status(400).json({ error: 'Nome, CPF e Função são obrigatórios.' });
   }
+  const cpfError = checkEmployeeCpf(cpf, null);
+  if (cpfError) return res.status(400).json({ error: cpfError });
   const periodError = validateEmployeePeriod(start_date, end_date);
   if (periodError) return res.status(400).json({ error: periodError });
 
@@ -1451,7 +1464,7 @@ app.post('/api/employees', authenticate, (req, res) => {
       `)
       .run(
         name.trim(),
-        cpf.trim(),
+        formatCpf(cpf),
         registration_number || `FUNC-${Math.floor(100 + Math.random() * 900)}`,
         role.trim(),
         contract_type || 'CLT',
@@ -1500,6 +1513,14 @@ app.put('/api/employees/:id', authenticate, (req, res) => {
     end_date
   } = req.body;
 
+  // CPF só é validado quando muda (cadastros antigos podem ter CPF fora do padrão)
+  const cpfChanged = cpf !== undefined && String(cpf).replace(/\D+/g, '') !== String(existing.cpf || '').replace(/\D+/g, '');
+  if (cpfChanged) {
+    const cpfError = checkEmployeeCpf(cpf, empId);
+    if (cpfError) return res.status(400).json({ error: cpfError });
+  }
+  const nextCpf = cpfChanged ? formatCpf(cpf) : existing.cpf;
+
   const nextStart = start_date !== undefined ? start_date || '' : existing.start_date || '';
   const nextEnd = end_date !== undefined ? end_date || '' : existing.end_date || '';
   const periodError = validateEmployeePeriod(nextStart, nextEnd);
@@ -1514,7 +1535,7 @@ app.put('/api/employees/:id', authenticate, (req, res) => {
       WHERE id = ?
     `).run(
       name,
-      cpf,
+      nextCpf,
       registration_number,
       role,
       contract_type || 'CLT',
@@ -1551,6 +1572,9 @@ app.delete('/api/employees/:id', authenticate, (req, res) => {
   syncRdoWorkForce([existing.project_id]);
   res.json({ success: true });
 });
+
+// Importação / exportação por planilha dos Módulos 4 e 5
+registerImportRoutes(app, { db, authenticate, can, canUserAccessProject, syncRdoWorkForce, validateEmployeePeriod });
 
 // ============================================================================
 // 4. CADASTRO DE EQUIPAMENTOS (MÓDULO 4)
