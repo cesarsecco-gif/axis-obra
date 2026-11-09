@@ -36,7 +36,10 @@ import {
   Filter,
   CheckSquare,
   Workflow,
-  Inbox
+  Inbox,
+  List as ListIcon,
+  LayoutGrid,
+  ArrowUpDown
 } from 'lucide-react';
 import { apiRequest, formatDateBR, can } from '../api';
 import { isTouchDevice } from '../imageUtils';
@@ -200,10 +203,53 @@ export default function OccurrencesView({
   const [showDetailedAnalytics, setShowDetailedAnalytics] = useState(false);
 
   // Filters (List view)
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [typeFilter, setTypeFilter] = useState('ALL');
-  const [severityFilter, setSeverityFilter] = useState('ALL');
-  const [sectorFilter, setSectorFilter] = useState('ALL');
+  // Preferências da lista guardadas por usuário neste navegador (modo, ordenação e filtros)
+  const listPrefsKey = `axis-obra:ocorrencias:lista:${currentUser?.id || 'anon'}`;
+  const [savedListPrefs] = useState(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem(listPrefsKey) || 'null') || {};
+    } catch {
+      return {};
+    }
+  });
+  const [statusFilter, setStatusFilter] = useState(savedListPrefs.status || 'ALL');
+  const [typeFilter, setTypeFilter] = useState(savedListPrefs.type || 'ALL');
+  const [severityFilter, setSeverityFilter] = useState(savedListPrefs.severity || 'ALL');
+  const [sectorFilter, setSectorFilter] = useState(savedListPrefs.sector || 'ALL');
+  const [listMode, setListMode] = useState(() => {
+    if (savedListPrefs.mode === 'LIST' || savedListPrefs.mode === 'CARDS') return savedListPrefs.mode;
+    // Padrão: lista no PC e tablet, cards no celular
+    try {
+      return window.matchMedia('(max-width: 639px)').matches ? 'CARDS' : 'LIST';
+    } catch {
+      return 'LIST';
+    }
+  });
+  const [sortKey, setSortKey] = useState(
+    ['DUE', 'SEVERITY', 'DATE'].includes(savedListPrefs.sortKey) ? savedListPrefs.sortKey : 'DUE'
+  );
+  const [sortDir, setSortDir] = useState(savedListPrefs.sortDir === 'desc' ? 'desc' : 'asc');
+  const [expandedIds, setExpandedIds] = useState(() => new Set());
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        listPrefsKey,
+        JSON.stringify({
+          mode: listMode,
+          sortKey,
+          sortDir,
+          status: statusFilter,
+          type: typeFilter,
+          severity: severityFilter,
+          sector: sectorFilter
+        })
+      );
+    } catch {
+      /* navegador sem armazenamento: segue sem lembrar */
+    }
+  }, [listPrefsKey, listMode, sortKey, sortDir, statusFilter, typeFilter, severityFilter, sectorFilter]);
   const [dateFromFilter, setDateFromFilter] = useState('');
   const [dateToFilter, setDateToFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -411,7 +457,14 @@ export default function OccurrencesView({
       if (statusFilter === 'OPEN_ONLY' && isOccurrenceResolved(oc)) return false;
       if (statusFilter === 'RESOLVED_ONLY' && !isOccurrenceResolved(oc)) return false;
       if (
+        statusFilter === 'OVERDUE' &&
+        (isOccurrenceResolved(oc) || !oc.due_date || String(oc.due_date).slice(0, 10) >= todayISO)
+      ) {
+        return false;
+      }
+      if (
         statusFilter !== 'ALL' &&
+        statusFilter !== 'OVERDUE' &&
         statusFilter !== 'OPEN_ONLY' &&
         statusFilter !== 'RESOLVED_ONLY' &&
         statusFilter !== 'WAITING_ME' &&
@@ -1030,6 +1083,350 @@ export default function OccurrencesView({
   }, [projects, selectedProjectId]);
 
   // Render Configurable Module 8 Banner for the Status Report
+  // ============================================================================
+  // LISTA: ordenação, atrasadas primeiro, modo Lista/Cards e linhas expandidas
+  // ============================================================================
+  const isOccOverdue = (oc) =>
+    !isOccurrenceResolved(oc) && !!oc.due_date && String(oc.due_date).slice(0, 10) < todayISO;
+
+  const severityRank = (code) => {
+    const list = groupedParams.SEVERITY;
+    const idx = list.findIndex((s) => s.code === code || s.label === code);
+    if (idx < 0) return -1;
+    return Number(list[idx].sort_order) || idx;
+  };
+
+  // Contagens dos filtros rápidos (sobre a obra inteira, antes dos outros filtros)
+  const quickCounts = useMemo(() => {
+    let open = 0;
+    let resolved = 0;
+    let overdue = 0;
+    for (const oc of occurrences) {
+      if (isOccurrenceResolved(oc)) resolved += 1;
+      else open += 1;
+      if (isOccOverdue(oc)) overdue += 1;
+    }
+    return { all: occurrences.length, open, resolved, overdue, mine: waitingOnMeCount };
+  }, [occurrences, resolvedStatusCodes, todayISO, waitingOnMeCount]);
+
+  const sortedFiltered = useMemo(() => {
+    const dir = sortDir === 'desc' ? -1 : 1;
+    const valueOf = (oc) => {
+      if (sortKey === 'SEVERITY') return severityRank(oc.severity);
+      if (sortKey === 'DATE') return String(oc.occurrence_date || '').slice(0, 10) || null;
+      return oc.due_date ? String(oc.due_date).slice(0, 10) : null;
+    };
+    return [...filtered].sort((a, b) => {
+      // Atrasadas sempre no topo
+      const oa = isOccOverdue(a) ? 0 : 1;
+      const ob = isOccOverdue(b) ? 0 : 1;
+      if (oa !== ob) return oa - ob;
+      // Por prazo, as já resolvidas vão para o fim
+      if (sortKey === 'DUE') {
+        const ra = isOccurrenceResolved(a) ? 1 : 0;
+        const rb = isOccurrenceResolved(b) ? 1 : 0;
+        if (ra !== rb) return ra - rb;
+      }
+      const va = valueOf(a);
+      const vb = valueOf(b);
+      if (va === vb) return Number(b.id) - Number(a.id);
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      return (va < vb ? -1 : 1) * dir;
+    });
+  }, [filtered, sortKey, sortDir, todayISO, groupedParams.SEVERITY, resolvedStatusCodes]);
+
+  const toggleSort = (key) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir(key === 'DUE' ? 'asc' : 'desc');
+    }
+  };
+  const sortIndicator = (key) => (sortKey === key ? (sortDir === 'asc' ? '↑' : '↓') : '');
+
+  const toggleExpanded = (id) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // Dados de exibição de uma ocorrência, usados pela lista e pelos cards
+  const occView = (item) => {
+    const resolved = isOccurrenceResolved(item);
+    const waitingMe = isWaitingOnMe(item);
+    const holder = item.assigned_to
+      ? item.assignee_name || '—'
+      : item.status === 'AGUARDANDO_VALIDACAO'
+        ? `${item.author_name || '—'} (validar)`
+        : `${item.author_name || '—'} (sem responsável)`;
+    // Primeiro nome, pulando títulos como "Eng." ou "Dr."
+    const holderWords = String((item.assigned_to ? item.assignee_name : item.author_name) || '—').split(/\s+/);
+    const holderShort = holderWords.find((w) => w && !w.endsWith('.')) || holderWords[0];
+    return {
+      sev: resolveParamInfo('SEVERITY', item.severity),
+      st: resolveParamInfo('STATUS', item.status),
+      tp: resolveParamInfo('TYPE', item.type),
+      resolved,
+      lead: getOccurrenceLeadTime(item),
+      isOverdue: isOccOverdue(item),
+      photos: Array.isArray(item.photos) ? item.photos : [],
+      waitingMe,
+      holder,
+      holderShort
+    };
+  };
+
+  const renderStatusChip = (item, v) => (
+    <span
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border whitespace-nowrap ${v.st.badge}`}
+    >
+      {v.resolved ? (
+        <CheckCircle2 className="w-3 h-3" />
+      ) : item.status === 'ABERTA' ? (
+        <AlertOctagon className="w-3 h-3" />
+      ) : (
+        <Clock className="w-3 h-3" />
+      )}
+      {v.st.label}
+    </span>
+  );
+
+  // Miniatura da 1ª foto: um clique abre a galeria direto
+  const renderOccThumb = (item, photos, sizeCls) => {
+    if (!photos.length) {
+      return (
+        <div
+          className={`${sizeCls} shrink-0 rounded-lg border border-dashed border-slate-300 flex items-center justify-center text-slate-300`}
+          title="Sem fotos"
+        >
+          <Camera className="w-4 h-4" />
+        </div>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setLightboxState({ occurrence: item, photos, index: 0 });
+        }}
+        className={`${sizeCls} shrink-0 relative rounded-lg overflow-hidden border border-slate-200 bg-slate-100 group`}
+        title={`Ver ${photos.length} foto(s)`}
+      >
+        <img
+          src={photos[0].image_url}
+          alt={photos[0].caption || 'Foto da ocorrência'}
+          loading="lazy"
+          className="w-full h-full object-cover group-hover:scale-105 transition duration-200"
+        />
+        {photos.length > 1 && (
+          <span className="absolute right-0.5 bottom-0.5 px-1 rounded bg-slate-900/75 text-white text-[10px] font-bold leading-4">
+            {photos.length}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  // Ações da ocorrência. No modo compacto os botões que não se aplicam deixam
+  // um espaço vazio do mesmo tamanho, para as colunas ficarem alinhadas.
+  const renderOccActions = (item, v, { compact }) => {
+    const stop = (fn) => (e) => {
+      e.stopPropagation();
+      fn();
+    };
+    const gap = <span className="w-8 h-8 shrink-0" aria-hidden="true" />;
+    const iconBtn = 'w-8 h-8 shrink-0 inline-flex items-center justify-center rounded-lg border transition';
+    const canPhotos = canEditOcc && ownsOcc(item);
+    const canResolve = !v.resolved && canChangeStatus && ownsOcc(item);
+    const canEdit = canEditOcc && ownsOcc(item);
+    const canDelete = canDeleteOcc && ownsOcc(item);
+    return (
+      <div className={`flex items-center gap-1 ${compact ? '' : 'w-full'}`}>
+        <button
+          type="button"
+          onClick={stop(() => setFlowTarget(item))}
+          className={`h-8 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg text-xs font-semibold border transition ${
+            v.waitingMe
+              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-500'
+              : 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900'
+          }`}
+          title="Trilha de atendimento"
+        >
+          <Workflow className="w-3.5 h-3.5" />
+          <span className={compact ? 'hidden 2xl:inline' : ''}>Atendimento</span>
+          {item.steps_count ? <span className={compact ? 'hidden 2xl:inline' : ''}>({item.steps_count})</span> : null}
+        </button>
+        {!compact && <span className="flex-1" />}
+        {canPhotos ? (
+          <button
+            type="button"
+            onClick={stop(() => openQuickPhotoModal(item))}
+            className={`${iconBtn} bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200`}
+            title={`Anexar fotos (${v.photos.length})`}
+          >
+            <Camera className="w-4 h-4" />
+          </button>
+        ) : compact ? gap : null}
+        {canResolve ? (
+          <button
+            type="button"
+            onClick={stop(() => handleQuickStatus(item, 'RESOLVIDA'))}
+            className={`${iconBtn} bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200`}
+            title="Marcar resolvida"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+          </button>
+        ) : compact ? gap : null}
+        {canEdit ? (
+          <button
+            type="button"
+            onClick={stop(() => openEditModal(item))}
+            className={`${iconBtn} bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-900 border-slate-200`}
+            title="Editar ocorrência / providências / fotos"
+          >
+            <Edit3 className="w-4 h-4" />
+          </button>
+        ) : compact ? gap : null}
+        {canDelete ? (
+          <button
+            type="button"
+            onClick={stop(() => handleDelete(item.id))}
+            className={`${iconBtn} bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border-slate-200`}
+            title="Excluir ocorrência"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        ) : compact ? gap : null}
+      </div>
+    );
+  };
+
+  // Detalhe aberto ao clicar: descrição completa, providências, fotos e datas
+  const renderOccDetail = (item, v, { inCard = false } = {}) => (
+    <div className={`${inCard ? 'px-3.5 pb-3.5' : 'px-4 pb-4 pt-1 sm:pl-[72px] bg-slate-50'} space-y-3 text-sm`}>
+      <p className="text-slate-800 leading-relaxed whitespace-pre-line">{item.description}</p>
+
+      {item.action_taken && (
+        <div className="p-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-700">
+          <span className="font-bold text-slate-900 block mb-0.5">Providências Adotadas / Plano de Ação:</span>
+          {item.action_taken}
+        </div>
+      )}
+
+      {v.photos.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {v.photos.map((ph, pIdx) => {
+            const phaseInfo = resolvePhaseInfo(ph.phase);
+            return (
+              <button
+                type="button"
+                key={ph.id}
+                onClick={() => setLightboxState({ occurrence: item, photos: v.photos, index: pIdx })}
+                className="group w-28 rounded-lg overflow-hidden border border-slate-200 bg-white text-left shadow-2xs hover:shadow-md transition"
+              >
+                <div className="h-20 w-full overflow-hidden bg-slate-900/5 relative">
+                  <img
+                    src={ph.image_url}
+                    alt={ph.caption || 'Foto da ocorrência'}
+                    loading="lazy"
+                    className="w-full h-full object-cover group-hover:scale-105 transition duration-200"
+                  />
+                  <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/30 transition flex items-center justify-center">
+                    <Eye className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition" />
+                  </div>
+                </div>
+                <div className="p-1.5">
+                  <span className={`inline-block px-1.5 rounded text-[9px] font-bold border ${phaseInfo.badge}`}>
+                    {phaseInfo.code}
+                  </span>
+                  {ph.source_photo_id && (
+                    <span
+                      className="ml-1 inline-block px-1 rounded text-[8.5px] font-bold border bg-indigo-50 text-indigo-800 border-indigo-200"
+                      title={`Do Registro Fotográfico de ${formatDateBR(ph.source_taken_at)}${ph.source_author_name ? `, por ${ph.source_author_name}` : ''}`}
+                    >
+                      REG. FOTO
+                    </span>
+                  )}
+                  {ph.caption && (
+                    <p className="text-[10px] text-slate-600 truncate mt-0.5" title={ph.caption}>
+                      {ph.caption}
+                    </p>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-slate-500">
+        <span className="inline-flex items-center gap-1">
+          <Building2 className="w-3.5 h-3.5 text-amber-600" />
+          Obra: <strong className="text-slate-700">{item.project_code} — {item.project_name}</strong>
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <Calendar className="w-3.5 h-3.5 text-slate-400" />
+          Data: <strong className="text-slate-700">{formatDateBR(item.occurrence_date)}</strong>
+        </span>
+        {item.due_date && (
+          <span className={`inline-flex items-center gap-1 ${v.isOverdue ? 'text-rose-700' : ''}`}>
+            <Clock className="w-3.5 h-3.5" />
+            Prazo Limite: <strong>{formatDateBR(item.due_date)}</strong>
+          </span>
+        )}
+        {v.resolved && item.resolved_at && (
+          <span className="inline-flex items-center gap-1 text-emerald-700">
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            Atendida em: <strong>{formatDateBR(item.resolved_at)}</strong>
+          </span>
+        )}
+        {item.location_area && (
+          <span className="inline-flex items-center gap-1">
+            <MapPin className="w-3.5 h-3.5 text-amber-500" />
+            Setor / Frente: <strong className="text-slate-800">{item.location_area}</strong>
+          </span>
+        )}
+        <span className="inline-flex items-center gap-1">
+          <User className="w-3.5 h-3.5 text-slate-400" />
+          Aberta por: <strong className="text-slate-700">{item.author_name || '—'}</strong>
+        </span>
+        {!v.resolved && (
+          <span className="inline-flex items-center gap-1">
+            <Workflow className="w-3.5 h-3.5 text-slate-400" />
+            Com quem está: <strong className="text-slate-800">{v.holder}</strong>
+            {v.waitingMe && <span className="font-bold text-amber-700">· você</span>}
+          </span>
+        )}
+        {item.assigned_to && item.step_due_date && (
+          <span className={`inline-flex items-center gap-1 ${item.step_due_date < todayISO ? 'text-rose-700 font-bold' : ''}`}>
+            <Clock className="w-3.5 h-3.5" />
+            Prazo da etapa: <strong>{formatDateBR(item.step_due_date)}</strong>
+          </span>
+        )}
+      </div>
+
+      {item.status === 'ABERTA' && !item.assigned_to && canChangeStatus && ownsOcc(item) && (
+        <button
+          type="button"
+          onClick={() => handleQuickStatus(item, 'EM_ANDAMENTO')}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-semibold transition"
+        >
+          <Clock className="w-3.5 h-3.5" />
+          Passar para Em Tratamento
+        </button>
+      )}
+
+      {/* Celular: os botões ficam aqui, no detalhe */}
+      {!inCard && <div className="sm:hidden">{renderOccActions(item, v, { compact: false })}</div>}
+    </div>
+  );
+
   const renderReportBanner = () => {
     const cfg = reportSettings || {};
     const mode = cfg.banner_mode || 'TEXT';
@@ -2151,14 +2548,72 @@ export default function OccurrencesView({
       {activeView === 'LIST' && (
         <>
           {/* Filters */}
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="bg-white p-3 sm:p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
+            {/* Filtros rápidos */}
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { key: 'ALL', label: 'Todas', count: quickCounts.all },
+                { key: 'WAITING_ME', label: 'Comigo', count: quickCounts.mine, tone: 'amber' },
+                { key: 'OVERDUE', label: 'Atrasadas', count: quickCounts.overdue, tone: 'rose' },
+                { key: 'OPEN_ONLY', label: 'Abertas', count: quickCounts.open },
+                { key: 'RESOLVED_ONLY', label: 'Resolvidas', count: quickCounts.resolved, tone: 'emerald' }
+              ].map((chip) => {
+                const active = statusFilter === chip.key;
+                const toneCls =
+                  chip.tone === 'rose' && chip.count > 0
+                    ? 'text-rose-700'
+                    : chip.tone === 'amber' && chip.count > 0
+                      ? 'text-amber-700'
+                      : chip.tone === 'emerald'
+                        ? 'text-emerald-700'
+                        : 'text-slate-500';
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    onClick={() => setStatusFilter(chip.key)}
+                    aria-pressed={active}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    {chip.label}
+                    <span className={`tabular-nums font-bold ${active ? 'text-amber-300' : toneCls}`}>{chip.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex gap-2 sm:hidden">
+              <input
+                type="text"
+                placeholder="Pesquisar..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="flex-1 min-w-0 px-3.5 py-2 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-amber-500"
+              />
+              <button
+                type="button"
+                onClick={() => setShowMoreFilters((v) => !v)}
+                aria-expanded={showMoreFilters}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-700 bg-white"
+              >
+                <Filter className="w-4 h-4" />
+                Filtros
+                {[typeFilter, severityFilter, sectorFilter].filter((f) => f !== 'ALL').length > 0 &&
+                  ` (${[typeFilter, severityFilter, sectorFilter].filter((f) => f !== 'ALL').length})`}
+              </button>
+            </div>
+
+            <div className={`${showMoreFilters ? 'grid' : 'hidden'} sm:grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3`}>
               <input
                 type="text"
                 placeholder="Pesquisar título, descrição, responsável..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="px-3.5 py-2 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-amber-500"
+                className="hidden sm:block px-3.5 py-2 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-amber-500"
               />
               <select
                 value={statusFilter}
@@ -2167,6 +2622,7 @@ export default function OccurrencesView({
               >
                 <option value="ALL">Todos os Status</option>
                 <option value="WAITING_ME">Aguardando você ({waitingOnMeCount})</option>
+                <option value="OVERDUE">⏰ Atrasadas (prazo vencido)</option>
                 <option value="OPEN_ONLY">⚡ Apenas Em Aberto / Pendentes</option>
                 <option value="RESOLVED_ONLY">✅ Apenas Atendidas / Resolvidas</option>
                 {groupedParams.STATUS.map((st) => (
@@ -2253,6 +2709,60 @@ export default function OccurrencesView({
             </button>
           )}
 
+          {/* Barra da lista: contagem, ordenação e modo Lista / Cards */}
+          {!loading && filtered.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-slate-500">
+                <strong className="text-slate-800">{filtered.length}</strong> ocorrência(s)
+                {sortedFiltered.some((oc) => isOccOverdue(oc)) && ' · atrasadas primeiro'}
+              </span>
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1.5 text-xs text-slate-500">
+                  <ArrowUpDown className="w-3.5 h-3.5" />
+                  <select
+                    value={`${sortKey}:${sortDir}`}
+                    onChange={(e) => {
+                      const [k, d] = e.target.value.split(':');
+                      setSortKey(k);
+                      setSortDir(d);
+                    }}
+                    className="px-2 py-1.5 rounded-lg border border-slate-300 text-xs bg-white outline-none focus:ring-2 focus:ring-amber-500"
+                    aria-label="Ordenar ocorrências"
+                  >
+                    <option value="DUE:asc">Prazo mais próximo</option>
+                    <option value="DUE:desc">Prazo mais distante</option>
+                    <option value="SEVERITY:desc">Mais graves primeiro</option>
+                    <option value="SEVERITY:asc">Menos graves primeiro</option>
+                    <option value="DATE:desc">Mais recentes</option>
+                    <option value="DATE:asc">Mais antigas</option>
+                  </select>
+                </label>
+                <div className="inline-flex rounded-lg border border-slate-300 bg-white overflow-hidden" role="group" aria-label="Modo de exibição">
+                  <button
+                    type="button"
+                    onClick={() => setListMode('LIST')}
+                    aria-pressed={listMode === 'LIST'}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition ${
+                      listMode === 'LIST' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <ListIcon className="w-3.5 h-3.5" /> Lista
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setListMode('CARDS')}
+                    aria-pressed={listMode === 'CARDS'}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition ${
+                      listMode === 'CARDS' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" /> Cards
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Occurrences List */}
           {loading ? (
             <div className="text-center py-12 bg-white rounded-xl border border-slate-200 text-slate-500">
@@ -2266,267 +2776,198 @@ export default function OccurrencesView({
                 Não há registros com os filtros atuais ou a obra está sem pendências abertas.
               </p>
             </div>
-          ) : (
-            <div className="space-y-4">
-              {filtered.map((item) => {
-                const sev = resolveParamInfo('SEVERITY', item.severity);
-                const st = resolveParamInfo('STATUS', item.status);
-                const tp = resolveParamInfo('TYPE', item.type);
-                const resolved = isOccurrenceResolved(item);
-                const lead = getOccurrenceLeadTime(item);
-                const isOverdue =
-                  !resolved && item.due_date && String(item.due_date).slice(0, 10) < todayISO;
-                const photos = Array.isArray(item.photos) ? item.photos : [];
+          ) : listMode === 'LIST' ? (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              {/* Cabeçalho (só no PC): clicar ordena */}
+              <div className="hidden xl:grid xl:grid-cols-[4px_56px_minmax(0,1fr)_140px_150px_104px_176px] 2xl:grid-cols-[4px_56px_minmax(0,1fr)_150px_170px_112px_264px] items-center gap-3 pr-3 h-9 bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                <span />
+                <span>Foto</span>
+                <span className="flex items-center gap-3">
+                  <button type="button" onClick={() => toggleSort('SEVERITY')} className="uppercase hover:text-slate-900" title="Ordenar por severidade">
+                    Ocorrência · severidade {sortIndicator('SEVERITY')}
+                  </button>
+                  <button type="button" onClick={() => toggleSort('DATE')} className="uppercase hover:text-slate-900" title="Ordenar pela data da ocorrência">
+                    Data {sortIndicator('DATE')}
+                  </button>
+                </span>
+                <span>Status</span>
+                <span>Com quem está</span>
+                <button type="button" onClick={() => toggleSort('DUE')} className="text-left uppercase hover:text-slate-900" title="Ordenar por prazo">
+                  Prazo {sortIndicator('DUE')}
+                </button>
+                <span className="text-right">Ações</span>
+              </div>
 
+              {sortedFiltered.map((item) => {
+                const v = occView(item);
+                const open = expandedIds.has(item.id);
                 return (
-                  <div
-                    key={item.id}
-                    className={`bg-white rounded-xl border p-5 shadow-sm hover:shadow-md transition ${
-                      isOverdue ? 'border-rose-300' : 'border-slate-200'
-                    }`}
-                  >
-                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                      <div className="space-y-2.5 flex-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className={`px-2.5 py-0.5 rounded-md text-xs font-bold border ${sev.badge}`}>
-                            Severidade: {sev.label}
-                          </span>
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-semibold border ${st.badge}`}
-                          >
-                            {resolved ? (
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                            ) : item.status === 'ABERTA' ? (
-                              <AlertOctagon className="w-3.5 h-3.5" />
-                            ) : (
-                              <Clock className="w-3.5 h-3.5" />
-                            )}
-                            {st.label}
-                          </span>
-                          <span className={`px-2.5 py-0.5 rounded-md text-xs font-semibold border ${tp.badge}`}>
-                            {tp.label}
-                          </span>
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 bg-amber-50 px-2.5 py-0.5 rounded-md border border-amber-200">
-                            <Building2 className="w-3.5 h-3.5" />
-                            {item.project_code} — {item.project_name}
-                          </span>
+                  <div key={item.id} className="border-b border-slate-100 last:border-b-0">
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={open}
+                      onClick={() => toggleExpanded(item.id)}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+                          e.preventDefault();
+                          toggleExpanded(item.id);
+                        }
+                      }}
+                      className={`grid grid-cols-[4px_48px_minmax(0,1fr)_20px] sm:grid-cols-[4px_52px_minmax(0,1fr)_176px] xl:grid-cols-[4px_56px_minmax(0,1fr)_140px_150px_104px_176px] 2xl:grid-cols-[4px_56px_minmax(0,1fr)_150px_170px_112px_264px] items-center gap-3 pr-3 min-h-[64px] cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-inset transition ${
+                        open ? 'bg-slate-50' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className={`self-stretch w-1 ${v.sev.bar}`} title={`Severidade: ${v.sev.label}`} />
+                      {renderOccThumb(item, v.photos, 'w-12 h-12 sm:w-[52px] sm:h-11 xl:w-14')}
 
-                          {/* Lead Time / SLA Badge */}
-                          {resolved ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-md border border-emerald-200">
-                              <Timer className="w-3.5 h-3.5" />
-                              Atendida em {lead.days} dia(s)
-                            </span>
-                          ) : isOverdue ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 bg-rose-50 px-2.5 py-0.5 rounded-md border border-rose-300">
-                              <Clock className="w-3.5 h-3.5" />
-                              Prazo vencido ({formatDateBR(item.due_date)}) • {lead.days}d em aberto
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 bg-slate-100 px-2.5 py-0.5 rounded-md border border-slate-200">
-                              <Timer className="w-3.5 h-3.5" />
-                              Em aberto há {lead.days} dia(s)
+                      <div className="min-w-0 py-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <h3 className="text-sm font-bold text-slate-900 truncate">{item.title}</h3>
+                          <span className={`shrink-0 px-1.5 rounded text-[10px] font-bold uppercase border ${v.sev.badge}`}>
+                            {v.sev.label}
+                          </span>
+                        </div>
+                        <p className="text-[13px] text-slate-600 truncate">{item.description}</p>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {v.tp.label}
+                          {item.location_area ? ` · ${item.location_area}` : ''}
+                          {selectedProjectId === 'ALL' && item.project_code ? ` · ${item.project_code}` : ''}
+                        </p>
+                        {/* Tablet e celular: status, prazo e responsável numa 2ª linha */}
+                        <div className="xl:hidden flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1">
+                          {renderStatusChip(item, v)}
+                          <span className={`text-[11px] ${v.isOverdue ? 'text-rose-700 font-bold' : 'text-slate-500'}`}>
+                            {v.resolved
+                              ? `Atendida em ${v.lead.days} dia(s)`
+                              : item.due_date
+                                ? `Prazo ${formatDateBR(item.due_date)}${v.isOverdue ? ' · vencido' : ''}`
+                                : `${v.lead.days}d em aberto`}
+                          </span>
+                          {!v.resolved && (
+                            <span className={`text-[11px] ${v.waitingMe ? 'text-amber-700 font-bold' : 'text-slate-500'}`}>
+                              {v.waitingMe ? 'Com você' : `Com ${v.holderShort}`}
                             </span>
                           )}
                         </div>
+                      </div>
 
-                        <h3 className="text-base font-bold text-slate-900">{item.title}</h3>
-                        <p className="text-sm text-slate-700 leading-relaxed">{item.description}</p>
+                      <div className="hidden xl:block">{renderStatusChip(item, v)}</div>
 
-                        {item.action_taken && (
-                          <div className="mt-2 p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
-                            <span className="font-bold text-slate-900 block mb-0.5">
-                              Providências Adotadas / Plano de Ação:
+                      <div className="hidden xl:block min-w-0 text-xs">
+                        {v.resolved ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          <>
+                            <span className={`block truncate font-semibold ${v.waitingMe ? 'text-amber-700' : 'text-slate-800'}`} title={v.holder}>
+                              {v.waitingMe ? 'Você' : v.holder}
                             </span>
-                            {item.action_taken}
-                          </div>
-                        )}
-
-                        {/* Galeria de Fotos Anexadas à Ocorrência */}
-                        {photos.length > 0 && (
-                          <div className="pt-2">
-                            <div className="flex items-center justify-between mb-2">
-                              <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                                <Camera className="w-3.5 h-3.5 text-indigo-600" />
-                                Fotos Anexadas ({photos.length})
+                            {item.assigned_to && item.step_due_date && (
+                              <span className={`block text-[11px] ${item.step_due_date < todayISO ? 'text-rose-700 font-bold' : 'text-slate-400'}`}>
+                                etapa até {formatDateBR(item.step_due_date)}
                               </span>
-                            </div>
-                            <div className="flex flex-wrap gap-2.5">
-                              {photos.map((ph, pIdx) => {
-                                const phaseInfo = resolvePhaseInfo(ph.phase);
-                                return (
-                                  <div
-                                    key={ph.id}
-                                    onClick={() =>
-                                      setLightboxState({
-                                        occurrence: item,
-                                        photos,
-                                        index: pIdx
-                                      })
-                                    }
-                                    className="group relative w-28 sm:w-32 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 cursor-pointer shadow-2xs hover:shadow-md transition"
-                                  >
-                                    <div className="h-20 w-full overflow-hidden bg-slate-900/5 relative">
-                                      <img
-                                        src={ph.image_url}
-                                        alt={ph.caption || 'Foto da ocorrência'}
-                                        className="w-full h-full object-cover group-hover:scale-105 transition duration-200"
-                                      />
-                                      <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/30 transition flex items-center justify-center">
-                                        <Eye className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition" />
-                                      </div>
-                                    </div>
-                                    <div className="p-1.5">
-                                      <span
-                                        className={`inline-block px-1.5 py-0.2 rounded text-[9px] font-bold border ${phaseInfo.badge}`}
-                                      >
-                                        {phaseInfo.code}
-                                      </span>
-                                      {ph.source_photo_id && (
-                                        <span
-                                          className="ml-1 inline-block px-1 rounded text-[8.5px] font-bold border bg-indigo-50 text-indigo-800 border-indigo-200"
-                                          title={`Do Registro Fotográfico de ${formatDateBR(ph.source_taken_at)}${ph.source_author_name ? `, por ${ph.source_author_name}` : ''}`}
-                                        >
-                                          REG. FOTO
-                                        </span>
-                                      )}
-                                      {ph.caption && (
-                                        <p className="text-[10px] text-slate-600 truncate mt-0.5" title={ph.caption}>
-                                          {ph.caption}
-                                        </p>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
+                            )}
+                          </>
                         )}
-
-                        <div className="flex flex-wrap items-center gap-4 pt-2 text-xs text-slate-500">
-                          <span className="inline-flex items-center gap-1">
-                            <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                            Data: <strong className="text-slate-700">{formatDateBR(item.occurrence_date)}</strong>
-                          </span>
-                          {item.due_date && (
-                            <span className="inline-flex items-center gap-1">
-                              <Clock className="w-3.5 h-3.5 text-slate-400" />
-                              Prazo Limite: <strong className="text-slate-700">{formatDateBR(item.due_date)}</strong>
-                            </span>
-                          )}
-                          {resolved && item.resolved_at && (
-                            <span className="inline-flex items-center gap-1 text-emerald-700">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Atendida em: <strong>{formatDateBR(item.resolved_at)}</strong>
-                            </span>
-                          )}
-                          {item.location_area && (
-                            <span className="inline-flex items-center gap-1">
-                              <MapPin className="w-3.5 h-3.5 text-amber-500" />
-                              Setor / Frente: <strong className="text-slate-800">{item.location_area}</strong>
-                            </span>
-                          )}
-                          <span className="inline-flex items-center gap-1">
-                            <User className="w-3.5 h-3.5 text-slate-400" />
-                            Aberta por: <strong className="text-slate-700">{item.author_name || '—'}</strong>
-                          </span>
-                          {!resolved && (
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${
-                                isWaitingOnMe(item) ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-slate-50 border-slate-200'
-                              }`}
-                            >
-                              <Workflow className="w-3.5 h-3.5 text-slate-400" />
-                              Com quem está:{' '}
-                              <strong className="text-slate-800">
-                                {item.assigned_to
-                                  ? item.assignee_name
-                                  : item.status === 'AGUARDANDO_VALIDACAO'
-                                    ? `${item.author_name} (validar)`
-                                    : `${item.author_name || '—'} (sem responsável)`}
-                              </strong>
-                              {isWaitingOnMe(item) && <span className="font-bold">· você</span>}
-                            </span>
-                          )}
-                          {item.assigned_to && item.step_due_date && (
-                            <span className={`inline-flex items-center gap-1 ${item.step_due_date < todayISO ? 'text-rose-700 font-bold' : ''}`}>
-                              <Clock className="w-3.5 h-3.5" />
-                              Prazo da etapa: <strong>{formatDateBR(item.step_due_date)}</strong>
-                            </span>
-                          )}
-                        </div>
                       </div>
 
-                      {/* Quick Actions */}
-                      <div className="flex lg:flex-col items-center lg:items-end justify-between gap-2 shrink-0 border-t lg:border-t-0 pt-3 lg:pt-0 border-slate-100">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setFlowTarget(item)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
-                              isWaitingOnMe(item)
-                                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-500'
-                                : 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900'
-                            }`}
-                            title="Trilha de atendimento"
-                          >
-                            <Workflow className="w-3.5 h-3.5" />
-                            Atendimento{item.steps_count ? ` (${item.steps_count})` : ''}
-                          </button>
-                          {canEditOcc && ownsOcc(item) && (
-                          <button
-                            type="button"
-                            onClick={() => openQuickPhotoModal(item)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold transition"
-                            title="Anexar fotos a esta ocorrência"
-                          >
-                            <Camera className="w-3.5 h-3.5" />
-                            + Fotos ({photos.length})
-                          </button>
-                          )}
-
-                          {!resolved && canChangeStatus && ownsOcc(item) && (
-                            <button
-                              onClick={() => handleQuickStatus(item, 'RESOLVIDA')}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Marcar Resolvida
-                            </button>
-                          )}
-                          {item.status === 'ABERTA' && !item.assigned_to && canChangeStatus && ownsOcc(item) && (
-                            <button
-                              onClick={() => handleQuickStatus(item, 'EM_ANDAMENTO')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-semibold transition"
-                            >
-                              Em Tratamento
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                          {canEditOcc && ownsOcc(item) && (
-                          <button
-                            onClick={() => openEditModal(item)}
-                            className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
-                            title="Editar ocorrência / providências / fotos"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          )}
-                          {canDeleteOcc && ownsOcc(item) && (
-                          <button
-                            onClick={() => handleDelete(item.id)}
-                            className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                            title="Excluir ocorrência"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                          )}
-                        </div>
+                      <div className="hidden xl:block text-xs tabular-nums">
+                        {v.resolved ? (
+                          <>
+                            <span className="block font-bold text-emerald-700">Atendida</span>
+                            <span className="block text-[11px] text-slate-400">em {v.lead.days} dia(s)</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className={`block ${v.isOverdue ? 'text-rose-700 font-bold' : 'text-slate-800'}`}>
+                              {item.due_date ? formatDateBR(item.due_date) : 'Sem prazo'}
+                            </span>
+                            <span className={`block text-[11px] ${v.isOverdue ? 'text-rose-600' : 'text-slate-400'}`}>
+                              {v.isOverdue ? 'vencido · ' : ''}
+                              {v.lead.days}d em aberto
+                            </span>
+                          </>
+                        )}
                       </div>
+
+                      <div className="hidden sm:flex justify-end">{renderOccActions(item, v, { compact: true })}</div>
+
+                      <span className="sm:hidden text-slate-400">
+                        {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                      </span>
                     </div>
+
+                    {open && renderOccDetail(item, v)}
                   </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+              {sortedFiltered.map((item) => {
+                const v = occView(item);
+                const open = expandedIds.has(item.id);
+                return (
+                  <article
+                    key={item.id}
+                    className={`bg-white rounded-xl border shadow-sm overflow-hidden flex flex-col ${
+                      v.isOverdue ? 'border-rose-300' : 'border-slate-200'
+                    } ${open ? 'sm:col-span-2 xl:col-span-3' : ''}`}
+                  >
+                    <div className={`h-1 ${v.sev.bar}`} />
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={open}
+                      onClick={() => toggleExpanded(item.id)}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+                          e.preventDefault();
+                          toggleExpanded(item.id);
+                        }
+                      }}
+                      className="p-3.5 space-y-2.5 flex-1 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-inset"
+                    >
+                      <div className="flex gap-3">
+                        {renderOccThumb(item, v.photos, 'w-16 h-16')}
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-bold text-slate-900 truncate">{item.title}</h3>
+                          <p className="text-[13px] text-slate-600 line-clamp-2">{item.description}</p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${v.sev.badge}`}>{v.sev.label}</span>
+                        {renderStatusChip(item, v)}
+                        <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${v.tp.badge}`}>{v.tp.label}</span>
+                      </div>
+                      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+                        {item.location_area && (
+                          <>
+                            <dt className="text-slate-400">Setor</dt>
+                            <dd className="font-semibold text-slate-800 truncate">{item.location_area}</dd>
+                          </>
+                        )}
+                        {!v.resolved && (
+                          <>
+                            <dt className="text-slate-400">Com</dt>
+                            <dd className={`font-semibold truncate ${v.waitingMe ? 'text-amber-700' : 'text-slate-800'}`}>
+                              {v.waitingMe ? 'Você' : v.holder}
+                            </dd>
+                          </>
+                        )}
+                        <dt className="text-slate-400">{v.resolved ? 'Atendida' : 'Prazo'}</dt>
+                        <dd className={`font-semibold truncate tabular-nums ${v.isOverdue ? 'text-rose-700' : v.resolved ? 'text-emerald-700' : 'text-slate-800'}`}>
+                          {v.resolved
+                            ? `em ${v.lead.days} dia(s)`
+                            : `${item.due_date ? formatDateBR(item.due_date) : 'Sem prazo'}${v.isOverdue ? ' · vencido' : ''} · ${v.lead.days}d em aberto`}
+                        </dd>
+                      </dl>
+                    </div>
+                    {open && renderOccDetail(item, v, { inCard: true })}
+                    <div className="flex items-center gap-1.5 px-3.5 py-2.5 border-t border-slate-100 bg-slate-50">
+                      {renderOccActions(item, v, { compact: false })}
+                    </div>
+                  </article>
                 );
               })}
             </div>
