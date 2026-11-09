@@ -40,6 +40,148 @@ function isLegacySubheader(text) {
   return /^OBRA:.*\|\s*PER[IÍ]ODO:/i.test(String(text || ''));
 }
 
+// Linha vazia ou "PERÍODO: ..." = automática (o período vem do filtro / do mês da página).
+function isAutoSubheader(text) {
+  const t = String(text || '').trim();
+  return !t || /^PER[IÍ]ODO:/i.test(t);
+}
+
+const SEM_DATA = 'SEM-DATA';
+
+function monthKeyOf(photo) {
+  const s = String(photo?.taken_at || '').slice(0, 7);
+  return /^\d{4}-\d{2}$/.test(s) ? s : SEM_DATA;
+}
+
+// "2026-11" -> "NOVEMBRO/2026"
+function monthLabel(key) {
+  if (key === SEM_DATA) return 'SEM DATA';
+  const [y, m] = key.split('-');
+  return `${MONTH_NAMES[Math.max(0, Math.min(11, Number(m) - 1))]}/${y}`;
+}
+
+// "2026-11" -> "Novembro/2026"
+function monthLabelTitle(key) {
+  const l = monthLabel(key).toLowerCase();
+  return l.charAt(0).toUpperCase() + l.slice(1);
+}
+
+// Título que é só o nome do arquivo da câmera (ex.: "20260620 210318", "IMG_1234.jpg") não é serviço.
+function looksLikeFileName(text) {
+  const t = String(text || '').trim();
+  return (
+    /^(IMG|DSC|DSCN|PXL|VID|WhatsApp Image)[\s_-]/i.test(t) ||
+    /^\d{8}[\s_-]?\d{6}/.test(t) ||
+    /\.(jpe?g|png|heic|heif|webp)$/i.test(t)
+  );
+}
+
+function servicoText(item) {
+  const rawTitle = String(item?.title || '').trim();
+  const title = rawTitle && !looksLikeFileName(rawTitle) ? rawTitle : '';
+  const desc = String(item?.description || '').trim();
+  if (title && desc) return `${title} — ${desc}`;
+  return title || desc || 'não informado';
+}
+
+function escHtml(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Monta a sequência de páginas do relatório.
+ * - Ano e mês escolhidos: só páginas de fotos (como antes).
+ * - Todos os meses (ano escolhido ou todos): capa com período e sumário + páginas por mês,
+ *   cada mês começando em folha nova.
+ * - Todos os anos e todos os meses: além disso, uma folha de rosto antes de cada ano.
+ */
+function buildReportPages({ photos, perPage, yearFilter, monthFilter, showPlaceholders }) {
+  const fill = (chunk, keyPrefix) => {
+    if (showPlaceholders && chunk.length < perPage) {
+      const missing = perPage - chunk.length;
+      for (let m = 0; m < missing; m++) chunk.push({ isPlaceholder: true, id: `placeholder-${keyPrefix}-${m}` });
+    }
+    return chunk;
+  };
+
+  const grouped = !(yearFilter !== 'ALL' && monthFilter !== 'ALL');
+  const pages = [];
+
+  if (!photos.length || !grouped) {
+    for (let i = 0; i < photos.length; i += perPage) {
+      pages.push({ kind: 'PHOTOS', items: fill(photos.slice(i, i + perPage), i) });
+    }
+    if (!pages.length) pages.push({ kind: 'PHOTOS', items: fill([], 0) });
+    pages.forEach((p, i) => (p.number = i + 1));
+    return { pages, summary: null };
+  }
+
+  // Agrupa ano -> mês (fotos já em ordem crescente)
+  const years = [];
+  for (const photo of photos) {
+    const key = monthKeyOf(photo);
+    const year = key === SEM_DATA ? SEM_DATA : key.slice(0, 4);
+    let y = years[years.length - 1];
+    if (!y || y.year !== year) {
+      y = { year, months: [], count: 0, first: null, last: null };
+      years.push(y);
+    }
+    let m = y.months[y.months.length - 1];
+    if (!m || m.key !== key) {
+      m = { key, label: monthLabel(key), items: [] };
+      y.months.push(m);
+    }
+    m.items.push(photo);
+    y.count += 1;
+    if (photo.taken_at) {
+      if (!y.first) y.first = photo.taken_at;
+      y.last = photo.taken_at;
+    }
+  }
+
+  const withCover = monthFilter === 'ALL';
+  const withYearPages = yearFilter === 'ALL' && monthFilter === 'ALL';
+
+  if (withCover) pages.push({ kind: 'COVER' });
+  for (const y of years) {
+    if (withYearPages) {
+      y.pageRef = { kind: 'YEAR', year: y };
+      pages.push(y.pageRef);
+    }
+    for (const m of y.months) {
+      const sheets = Math.ceil(m.items.length / perPage);
+      for (let s = 0; s < sheets; s++) {
+        const page = {
+          kind: 'PHOTOS',
+          items: fill(m.items.slice(s * perPage, (s + 1) * perPage), `${m.key}-${s}`),
+          group: m,
+          sheet: s + 1,
+          sheets
+        };
+        if (s === 0) m.pageRef = page;
+        pages.push(page);
+      }
+    }
+  }
+  pages.forEach((p, i) => (p.number = i + 1));
+
+  const dated = photos.filter((p) => p.taken_at);
+  const summary = {
+    years,
+    first: dated.length ? dated[0].taken_at : null,
+    last: dated.length ? dated[dated.length - 1].taken_at : null,
+    total: photos.length,
+    monthCount: years.reduce((acc, y) => acc + y.months.length, 0),
+    yearCount: years.filter((y) => y.year !== SEM_DATA).length,
+    withYearPages
+  };
+  return { pages, summary };
+}
+
 export default function PhotoReportModal({
   isOpen,
   onClose,
@@ -94,11 +236,10 @@ export default function PhotoReportModal({
     } else if (yearFilter !== 'ALL') {
       periodoPart = `PERÍODO: ANO ${yearFilter}`;
     } else if (photos.length > 0) {
-      const sampleDate = String(photos[0].taken_at || '').slice(0, 7);
-      const [y, m] = sampleDate.split('-');
-      if (y && m) {
-        const mIdx = Math.max(0, Math.min(11, Number(m) - 1));
-        periodoPart = `PERÍODO: ${MONTH_NAMES[mIdx]}/${y}`;
+      // Todos os anos: período real, da foto mais antiga à mais recente.
+      const dated = photos.filter((p) => p.taken_at);
+      if (dated.length) {
+        periodoPart = `PERÍODO: ${formatDateBR(dated[0].taken_at)} A ${formatDateBR(dated[dated.length - 1].taken_at)}`;
       }
     }
 
@@ -185,26 +326,52 @@ export default function PhotoReportModal({
     }
   };
 
-  // Split photos into pages of `photos_per_page` (2, 4, or 6)
+  // Páginas do relatório: capa / folha de rosto do ano / fotos (quebra por mês quando há vários meses)
   const perPage = Number(settings.photos_per_page) || 6;
-  const pages = [];
-  for (let i = 0; i < photos.length; i += perPage) {
-    const chunk = photos.slice(i, i + perPage);
-    if (settings.show_empty_placeholders && chunk.length < perPage) {
-      const missing = perPage - chunk.length;
-      for (let m = 0; m < missing; m++) {
-        chunk.push({ isPlaceholder: true, id: `placeholder-${i}-${m}` });
-      }
+  const { pages, summary } = buildReportPages({
+    photos,
+    perPage,
+    yearFilter,
+    monthFilter,
+    showPlaceholders: settings.show_empty_placeholders
+  });
+  const totalPages = pages.length;
+
+  // Linha abaixo da divisória em cada página de fotos.
+  const subheaderForPage = (page) => {
+    if (!page.group) return effectiveSubheaderText;
+    const periodo = `PERÍODO: ${page.group.label}`;
+    return isAutoSubheader(settings.subheader_text) ? periodo : `${settings.subheader_text}  |  ${periodo}`;
+  };
+
+  // Texto à esquerda do rodapé (onde a página está no relatório).
+  const footerLeftForPage = (page) => {
+    if (page.kind === 'COVER') return `Emitido em ${formatDateBR(new Date().toLocaleDateString('sv-SE'))}`;
+    if (page.kind === 'YEAR') return `Ano ${page.year.year === SEM_DATA ? 'sem data' : page.year.year}`;
+    if (page.group) {
+      const y = page.group.key === SEM_DATA ? '' : `${page.group.key.slice(0, 4)} › `;
+      return `${y}${monthLabelTitle(page.group.key)} · folha ${page.sheet} de ${page.sheets}`;
     }
-    pages.push(chunk);
-  }
-  if (pages.length === 0) {
-    const emptyChunk = [];
-    for (let m = 0; m < perPage; m++) {
-      emptyChunk.push({ isPlaceholder: true, id: `placeholder-0-${m}` });
-    }
-    pages.push(emptyChunk);
-  }
+    return '';
+  };
+
+  // Obra (só quando todas as fotos são da mesma obra).
+  const obraLabel = (() => {
+    const names = new Set(photos.map((p) => [p.project_code, p.project_name].filter(Boolean).join(' — ')));
+    names.delete('');
+    return names.size === 1 ? [...names][0] : '';
+  })();
+
+  const coverTitle = `RELATÓRIO FOTOGRÁFICO${yearFilter !== 'ALL' ? ` — ${yearFilter}` : ''}`;
+  const coverPeriod = summary
+    ? summary.first
+      ? `PERÍODO: ${formatDateBR(summary.first)} A ${formatDateBR(summary.last)}`
+      : 'PERÍODO: SEM DATA'
+    : '';
+  const coverFilter =
+    yearFilter === 'ALL' ? 'Filtro aplicado: todos os anos · todos os meses' : `Filtro aplicado: ano ${yearFilter} · todos os meses`;
+  const plural = (n, s, p) => `${n} ${n === 1 ? s : p}`;
+  const yearName = (y) => (y.year === SEM_DATA ? 'Sem data' : y.year);
 
   // Determine grid layout classes & dimensions based on orientation + photos_per_page
   const isLandscape = settings.orientation === 'LANDSCAPE';
@@ -293,9 +460,92 @@ export default function PhotoReportModal({
       `;
     };
 
+    const footerHtml = (page) => `
+      <div class="page-footer">
+        <div class="footer-left">${escHtml(footerLeftForPage(page))}</div>
+        <div class="footer-center">${escHtml(settings.footer_text || '')}</div>
+        <div class="footer-right">${page.number}/${totalPages}</div>
+      </div>
+    `;
+
+    const coverHtml = (page) => {
+      const rows = summary.years
+        .map((y) => {
+          const yearRow = summary.withYearPages
+            ? `<tr class="sum-year"><td>${escHtml(yearName(y))}</td><td>${plural(y.count, 'foto', 'fotos')}</td><td>pág. ${y.pageRef.number}</td></tr>`
+            : '';
+          const monthRows = y.months
+            .map(
+              (m) =>
+                `<tr><td class="${summary.withYearPages ? 'sum-indent' : ''}">${escHtml(monthLabelTitle(m.key))}</td><td>${plural(m.items.length, 'foto', 'fotos')}</td><td>pág. ${m.pageRef.number}</td></tr>`
+            )
+            .join('');
+          return yearRow + monthRows;
+        })
+        .join('');
+      const stats = [
+        summary.withYearPages ? [summary.yearCount, summary.yearCount === 1 ? 'ano' : 'anos'] : null,
+        [summary.monthCount, summary.monthCount === 1 ? 'mês' : 'meses'],
+        [summary.total, summary.total === 1 ? 'foto' : 'fotos']
+      ]
+        .filter(Boolean)
+        .map(([n, l]) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`)
+        .join('');
+      return `
+        <div class="report-page">
+          <div>
+            ${bannerHtml()}
+            <div class="divider-line"></div>
+          </div>
+          <div class="cover-body">
+            <div class="cover-title">${escHtml(coverTitle)}</div>
+            ${obraLabel ? `<div class="cover-obra">Obra: ${escHtml(obraLabel)}</div>` : ''}
+            <div class="period-band">${escHtml(coverPeriod)}</div>
+            <div class="cover-filter">${escHtml(coverFilter)}</div>
+            <div class="stats">${stats}</div>
+            <div class="sum-title">SUMÁRIO</div>
+            <table class="summary">${rows}
+              <tr class="sum-total"><td>Total</td><td>${plural(summary.total, 'foto', 'fotos')}</td><td></td></tr>
+            </table>
+          </div>
+          ${footerHtml(page)}
+        </div>
+      `;
+    };
+
+    const yearHtml = (page) => {
+      const y = page.year;
+      const rows = y.months
+        .map(
+          (m) =>
+            `<tr><td>${escHtml(monthLabelTitle(m.key))}</td><td>${plural(m.items.length, 'foto', 'fotos')}</td><td>pág. ${m.pageRef.number}</td></tr>`
+        )
+        .join('');
+      return `
+        <div class="report-page">
+          <div>
+            ${bannerHtml()}
+            <div class="divider-line"></div>
+          </div>
+          <div class="year-body">
+            <div class="year-kicker">RELATÓRIO FOTOGRÁFICO</div>
+            <div class="year-number">${escHtml(yearName(y))}</div>
+            <div class="year-rule"></div>
+            ${y.first ? `<div class="year-period">Período no ano: ${formatDateBR(y.first)} a ${formatDateBR(y.last)}</div>` : ''}
+            <table class="summary year-table">${rows}
+              <tr class="sum-total"><td>Total do ano</td><td>${plural(y.count, 'foto', 'fotos')}</td><td></td></tr>
+            </table>
+          </div>
+          ${footerHtml(page)}
+        </div>
+      `;
+    };
+
     const pagesHtml = pages
-      .map((pageItems, pageIndex) => {
-        const cellsHtml = pageItems
+      .map((page) => {
+        if (page.kind === 'COVER') return coverHtml(page);
+        if (page.kind === 'YEAR') return yearHtml(page);
+        const cellsHtml = page.items
           .map((item) => {
             if (item.isPlaceholder) {
               return `
@@ -306,8 +556,8 @@ export default function PhotoReportModal({
             }
 
             const dateFormatted = formatDateBR(item.taken_at);
-            const localLabel = item.location_area || 'Canteiro';
-            const servicoLabel = item.title + (item.description ? ` — ${item.description}` : '');
+            const localLabel = escHtml(item.location_area || 'Canteiro');
+            const servicoLabel = escHtml(servicoText(item));
 
             return `
               <div class="photo-cell" style="height: ${cellTotalHeightMm}mm;">
@@ -338,7 +588,7 @@ export default function PhotoReportModal({
               text-align: ${alignMap[settings.subheader_align] || 'center'};
               font-weight: ${settings.subheader_bold ? '700' : '500'};
             ">
-              ${String(effectiveSubheaderText).replace(/</g, '&lt;').replace(/>/g, '&gt;')}
+              ${escHtml(subheaderForPage(page))}
             </div>
 
             <div class="photos-grid" style="
@@ -348,11 +598,7 @@ export default function PhotoReportModal({
               ${cellsHtml}
             </div>
 
-            <div class="page-footer">
-              <div class="footer-left"></div>
-              <div class="footer-center">${String(settings.footer_text || '').replace(/</g, '&lt;')}</div>
-              <div class="footer-right">${pageIndex + 1}</div>
-            </div>
+            ${footerHtml(page)}
           </div>
         `;
       })
@@ -520,15 +766,134 @@ export default function PhotoReportModal({
               color: #1e293b;
             }
             .footer-left, .footer-right {
-              width: 60px;
+              width: 30%;
+              font-size: 9px;
+              color: #475569;
             }
             .footer-right {
               text-align: right;
               font-weight: 600;
+              font-size: 10.5px;
+              color: #1e293b;
             }
             .footer-center {
               flex: 1;
               text-align: center;
+            }
+            .cover-body, .year-body {
+              flex: 1;
+              display: flex;
+              flex-direction: column;
+              padding: 8mm 6mm 4mm 6mm;
+            }
+            .cover-title {
+              text-align: center;
+              font-size: 20px;
+              font-weight: 700;
+              letter-spacing: 0.5px;
+              margin-top: 6mm;
+            }
+            .cover-obra {
+              text-align: center;
+              font-size: 12px;
+              color: #475569;
+              margin-top: 2mm;
+            }
+            .period-band {
+              margin: 6mm 0 1.5mm 0;
+              padding: 2.5mm;
+              text-align: center;
+              font-weight: 700;
+              font-size: 13px;
+              background: #fef3c7;
+              border: 1px solid #f59e0b;
+              color: #78350f;
+            }
+            .cover-filter {
+              text-align: center;
+              font-size: 10px;
+              color: #64748b;
+            }
+            .stats {
+              display: flex;
+              gap: 3mm;
+              margin: 6mm 0;
+            }
+            .stat {
+              flex: 1;
+              background: #f1f5f9;
+              border: 1px solid #e2e8f0;
+              padding: 2.5mm;
+              text-align: center;
+              font-size: 10px;
+              color: #475569;
+            }
+            .stat b {
+              display: block;
+              font-size: 18px;
+              color: #0f172a;
+            }
+            .sum-title {
+              font-size: 11px;
+              font-weight: 700;
+              border-bottom: 1.5px solid #0f172a;
+              padding-bottom: 1mm;
+            }
+            .summary {
+              width: 100%;
+              border-collapse: collapse;
+              font-size: 10.5px;
+            }
+            .summary td {
+              padding: 1.2mm 0;
+              border-bottom: 1px dotted #cbd5e1;
+            }
+            .summary td:nth-child(2) {
+              text-align: right;
+              color: #475569;
+              width: 25%;
+            }
+            .summary td:nth-child(3) {
+              text-align: right;
+              width: 18%;
+            }
+            .summary .sum-year td {
+              font-weight: 700;
+              padding-top: 2.5mm;
+            }
+            .summary .sum-indent {
+              padding-left: 5mm;
+            }
+            .summary .sum-total td {
+              font-weight: 700;
+              border-bottom: none;
+              border-top: 1.5px solid #0f172a;
+            }
+            .year-body {
+              align-items: center;
+              justify-content: center;
+            }
+            .year-kicker {
+              font-size: 12px;
+              letter-spacing: 3px;
+              color: #475569;
+            }
+            .year-number {
+              font-size: 72px;
+              font-weight: 700;
+              line-height: 1.1;
+            }
+            .year-rule {
+              width: 18mm;
+              border-top: 3px solid #f59e0b;
+              margin: 3mm 0 4mm 0;
+            }
+            .year-period {
+              font-size: 12px;
+              margin-bottom: 8mm;
+            }
+            .year-table {
+              width: 70%;
             }
             @media print {
               body {
@@ -1125,12 +1490,13 @@ export default function PhotoReportModal({
                ABA DE PRÉ-VISUALIZAÇÃO FIEL AO MODELO PDF (A4)
                ================================================================= */
             <div className="space-y-8">
-              {pages.map((pageItems, pageIdx) => (
+              {pages.map((page) => (
                 <div
-                  key={pageIdx}
+                  key={page.number}
                   className={`mx-auto bg-white shadow-lg border border-slate-300 p-6 sm:p-8 flex flex-col justify-between ${
                     isLandscape ? 'max-w-5xl' : 'max-w-3xl'
                   }`}
+                  style={page.kind === 'PHOTOS' ? undefined : { aspectRatio: isLandscape ? '297 / 210' : '210 / 297' }}
                 >
                   {/* Top Banner */}
                   <div>
@@ -1181,6 +1547,7 @@ export default function PhotoReportModal({
                     <div className="border-b-2 border-slate-900 my-1.5" />
 
                     {/* Configurable Subheader Line Right Below Divider */}
+                    {page.kind === 'PHOTOS' && (
                     <div
                       className="py-1.5 text-xs sm:text-sm text-slate-900 tracking-tight"
                       style={{
@@ -1193,18 +1560,104 @@ export default function PhotoReportModal({
                         fontWeight: settings.subheader_bold ? '700' : '500'
                       }}
                     >
-                      {effectiveSubheaderText}
+                      {subheaderForPage(page)}
                     </div>
+                    )}
                   </div>
 
+                  {/* Capa: título, período, números e sumário */}
+                  {page.kind === 'COVER' && (
+                    <div className="flex-1 flex flex-col px-2 sm:px-6 py-6">
+                      <div className="text-center text-xl font-extrabold tracking-wide text-slate-900 mt-4">{coverTitle}</div>
+                      {obraLabel && <div className="text-center text-sm text-slate-500 mt-1">Obra: {obraLabel}</div>}
+                      <div className="mt-6 py-2 text-center text-sm font-bold bg-amber-100 border border-amber-500 text-amber-900">
+                        {coverPeriod}
+                      </div>
+                      <div className="text-center text-[11px] text-slate-500 mt-1">{coverFilter}</div>
+                      <div className="flex gap-3 my-6">
+                        {[
+                          summary.withYearPages ? [summary.yearCount, summary.yearCount === 1 ? 'ano' : 'anos'] : null,
+                          [summary.monthCount, summary.monthCount === 1 ? 'mês' : 'meses'],
+                          [summary.total, summary.total === 1 ? 'foto' : 'fotos']
+                        ]
+                          .filter(Boolean)
+                          .map(([n, l]) => (
+                            <div key={l} className="flex-1 bg-slate-100 border border-slate-200 py-2 text-center text-xs text-slate-500">
+                              <div className="text-xl font-extrabold text-slate-900">{n}</div>
+                              {l}
+                            </div>
+                          ))}
+                      </div>
+                      <div className="text-xs font-bold border-b-2 border-slate-900 pb-1">SUMÁRIO</div>
+                      <table className="w-full text-xs">
+                        <tbody>
+                          {summary.years.map((y) => (
+                            <React.Fragment key={y.year}>
+                              {summary.withYearPages && (
+                                <tr className="font-bold">
+                                  <td className="pt-2 pb-1 border-b border-dotted border-slate-300">{yearName(y)}</td>
+                                  <td className="pt-2 pb-1 border-b border-dotted border-slate-300 text-right text-slate-500">{plural(y.count, 'foto', 'fotos')}</td>
+                                  <td className="pt-2 pb-1 border-b border-dotted border-slate-300 text-right w-16">pág. {y.pageRef.number}</td>
+                                </tr>
+                              )}
+                              {y.months.map((m) => (
+                                <tr key={m.key}>
+                                  <td className={`py-1 border-b border-dotted border-slate-300 ${summary.withYearPages ? 'pl-5' : ''}`}>{monthLabelTitle(m.key)}</td>
+                                  <td className="py-1 border-b border-dotted border-slate-300 text-right text-slate-500">{plural(m.items.length, 'foto', 'fotos')}</td>
+                                  <td className="py-1 border-b border-dotted border-slate-300 text-right w-16">pág. {m.pageRef.number}</td>
+                                </tr>
+                              ))}
+                            </React.Fragment>
+                          ))}
+                          <tr className="font-bold border-t-2 border-slate-900">
+                            <td className="py-1">Total</td>
+                            <td className="py-1 text-right">{plural(summary.total, 'foto', 'fotos')}</td>
+                            <td />
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Folha de rosto do ano */}
+                  {page.kind === 'YEAR' && (
+                    <div className="flex-1 flex flex-col items-center justify-center py-6">
+                      <div className="text-xs tracking-[0.3em] text-slate-500">RELATÓRIO FOTOGRÁFICO</div>
+                      <div className="text-7xl font-extrabold text-slate-900 leading-tight">{yearName(page.year)}</div>
+                      <div className="w-16 border-t-4 border-amber-500 mt-2 mb-4" />
+                      {page.year.first && (
+                        <div className="text-sm text-slate-700 mb-6">
+                          Período no ano: {formatDateBR(page.year.first)} a {formatDateBR(page.year.last)}
+                        </div>
+                      )}
+                      <table className="w-3/4 text-xs">
+                        <tbody>
+                          {page.year.months.map((m) => (
+                            <tr key={m.key}>
+                              <td className="py-1 border-b border-dotted border-slate-300">{monthLabelTitle(m.key)}</td>
+                              <td className="py-1 border-b border-dotted border-slate-300 text-right text-slate-500">{plural(m.items.length, 'foto', 'fotos')}</td>
+                              <td className="py-1 border-b border-dotted border-slate-300 text-right w-16">pág. {m.pageRef.number}</td>
+                            </tr>
+                          ))}
+                          <tr className="font-bold border-t-2 border-slate-900">
+                            <td className="py-1">Total do ano</td>
+                            <td className="py-1 text-right">{plural(page.year.count, 'foto', 'fotos')}</td>
+                            <td />
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
                   {/* Photos Grid (2, 4 or 6 per page) */}
+                  {page.kind === 'PHOTOS' && (
                   <div
                     className="grid gap-4 my-3"
                     style={{
                       gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`
                     }}
                   >
-                    {pageItems.map((item) =>
+                    {page.items.map((item) =>
                       item.isPlaceholder ? (
                         <div
                           key={item.id}
@@ -1232,20 +1685,22 @@ export default function PhotoReportModal({
                               <strong>Local:</strong> {item.location_area || 'Canteiro'}
                             </div>
                             <div className="line-clamp-2 break-words">
-                              <strong>Serviço:</strong> {item.title}
-                              {item.description ? ` — ${item.description}` : ''}
+                              <strong>Serviço:</strong> {servicoText(item)}
                             </div>
                           </div>
                         </div>
                       )
                     )}
                   </div>
+                  )}
 
-                  {/* Page Footer with Center Contract Info & Bottom-Right Page Number */}
-                  <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs text-slate-700">
-                    <span className="w-12" />
+                  {/* Rodapé: posição no relatório | contrato | página n/total */}
+                  <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2 text-xs text-slate-700">
+                    <span className="w-1/3 text-[10px] text-slate-500 truncate">{footerLeftForPage(page)}</span>
                     <span className="font-medium text-center">{settings.footer_text}</span>
-                    <span className="w-12 text-right font-bold">{pageIdx + 1}</span>
+                    <span className="w-1/3 text-right font-bold">
+                      {page.number}/{totalPages}
+                    </span>
                   </div>
                 </div>
               ))}
