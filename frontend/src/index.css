@@ -42,3 +42,90 @@ input::-ms-reveal,
 input::-ms-clear {
   display: none;
 }
+
+/* ---------------------------------------------------------------------------
+   Mapa do Registro Fotográfico (Leaflet)
+   --------------------------------------------------------------------------- */
+.axis-pin {
+  background: transparent;
+  border: 0;
+}
+.axis-pin-dot {
+  display: block;
+  width: 28px;
+  height: 28px;
+  position: relative;
+  border-radius: 50% 50% 50% 0;
+  background: #f59e0b;
+  border: 3px solid #0f172a;
+  transform: rotate(-45deg);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.45);
+}
+.axis-pin-dot::after {
+  content: '';
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  background: #0f172a;
+}
+.axis-thumb-pin {
+  background: transparent;
+  border: 0;
+}
+.axis-thumb-img {
+  position: relative;
+  display: block;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  border: 3px solid #f59e0b;
+  background-color: #0f172a;
+  background-size: cover;
+  background-position: center;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.5);
+}
+.axis-thumb-img::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -11px;
+  margin-left: -6px;
+  border: 6px solid transparent;
+  border-top-color: #f59e0b;
+}
+.axis-popup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: inherit;
+}
+.axis-popup img {
+  width: 100%;
+  height: 130px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: #0f172a;
+}
+.axis-popup strong {
+  font-size: 13px;
+  color: #0f172a;
+}
+.axis-popup span {
+  font-size: 11px;
+  color: #64748b;
+}
+.axis-popup button {
+  margin-top: 4px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #f59e0b;
+  color: #0f172a;
+  font-weight: 700;
+  font-size: 12px;
+}
+.axis-popup button:hover {
+  background: #fbbf24;
+}
+.leaflet-container {
+  font-family: inherit;
+}

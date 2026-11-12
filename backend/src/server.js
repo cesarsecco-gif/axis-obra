@@ -18,6 +18,7 @@ const {
 const mailer = require('./mailer');
 const perms = require('./permissions');
 const { registerImportRoutes, isValidCpf, formatCpf } = require('./importer');
+const { readGpsFromFile } = require('./exifGps');
 
 initDatabase();
 
@@ -1894,6 +1895,68 @@ function removeUnusedPhotoFile(imageUrl) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Localização (GPS) das fotos
+// ---------------------------------------------------------------------------
+const GPS_SOURCES = ['EXIF', 'DEVICE', 'MANUAL'];
+
+// Lê latitude/longitude enviadas pelo navegador.
+// Retorna undefined (campo não enviado: mantém), null (limpar) ou { latitude, longitude, gps_source }.
+function parseGpsBody(body) {
+  if (!body || !Object.prototype.hasOwnProperty.call(body, 'latitude')) return undefined;
+  const rawLat = body.latitude;
+  const rawLng = body.longitude;
+  if (rawLat === '' || rawLat === null || rawLng === '' || rawLng === null || rawLng === undefined) return null;
+  const latitude = Number(rawLat);
+  const longitude = Number(rawLng);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+    return null;
+  }
+  const src = String(body.gps_source || '').toUpperCase();
+  return {
+    latitude: Number(latitude.toFixed(7)),
+    longitude: Number(longitude.toFixed(7)),
+    gps_source: GPS_SOURCES.includes(src) ? src : 'MANUAL'
+  };
+}
+
+// GPS gravado no próprio arquivo enviado (quando o navegador não comprimiu a foto).
+function gpsFromStoredFile(imageUrl) {
+  if (!imageUrl || !String(imageUrl).startsWith('/uploads/')) return null;
+  if (!/\.jpe?g$/i.test(imageUrl)) return null;
+  const gps = readGpsFromFile(path.join(uploadsDir, path.basename(imageUrl)));
+  return gps ? { ...gps, gps_source: 'EXIF' } : null;
+}
+
+// Recuperação, uma única vez por foto, do GPS das fotos enviadas antes do mapa existir.
+// Fotos enviadas sem compressão (até 07/11/2026, ou quando a compressão não reduzia o arquivo) ainda têm o EXIF.
+function backfillPhotoGps() {
+  try {
+    const rows = db
+      .prepare("SELECT id, image_url FROM photos WHERE COALESCE(gps_checked, 0) = 0 AND latitude IS NULL")
+      .all();
+    if (!rows.length) return;
+    const setGps = db.prepare(
+      "UPDATE photos SET latitude = ?, longitude = ?, gps_source = 'EXIF', gps_checked = 1 WHERE id = ?"
+    );
+    const setChecked = db.prepare('UPDATE photos SET gps_checked = 1 WHERE id = ?');
+    let found = 0;
+    rows.forEach((r) => {
+      const gps = gpsFromStoredFile(r.image_url);
+      if (gps) {
+        setGps.run(gps.latitude, gps.longitude, r.id);
+        found++;
+      } else {
+        setChecked.run(r.id);
+      }
+    });
+    console.log(`GPS das fotos: ${rows.length} verificada(s), ${found} com localização recuperada.`);
+  } catch (err) {
+    console.error('Falha ao recuperar GPS das fotos:', err.message);
+  }
+}
+backfillPhotoGps();
+
 app.get('/api/photos', authenticate, (req, res) => {
   const { projectId, stage } = req.query;
   const accessible = req.accessibleProjectIds;
@@ -1987,10 +2050,14 @@ app.post('/api/photos', authenticate, upload.single('image'), (req, res) => {
     return res.status(400).json({ error: 'Selecione uma imagem (upload de arquivo ou captura).' });
   }
 
+  // Coordenadas: as que o navegador leu da foto original (ou marcadas), senão o EXIF do arquivo salvo.
+  const gps = parseGpsBody(req.body) || gpsFromStoredFile(imageUrl);
+
   const info = db
     .prepare(`
-      INSERT INTO photos (project_id, user_id, title, description, stage, location_area, taken_at, image_url, weather_condition)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO photos (project_id, user_id, title, description, stage, location_area, taken_at, image_url, weather_condition,
+        latitude, longitude, gps_source, gps_checked)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
     `)
     .run(
       pid,
@@ -2001,7 +2068,10 @@ app.post('/api/photos', authenticate, upload.single('image'), (req, res) => {
       location_area || '',
       taken_at || new Date().toISOString().slice(0, 10),
       imageUrl,
-      weather_condition || 'SOL'
+      weather_condition || 'SOL',
+      gps ? gps.latitude : null,
+      gps ? gps.longitude : null,
+      gps ? gps.gps_source : ''
     );
 
   const created = db
@@ -2060,10 +2130,20 @@ app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
     }
   }
 
+  // Localização: enviada = grava (vazia = remove); não enviada = mantém, ou lê o EXIF da foto nova.
+  let gps = parseGpsBody(req.body);
+  if (gps === undefined) {
+    const kept = existing.latitude !== null && existing.latitude !== undefined
+      ? { latitude: existing.latitude, longitude: existing.longitude, gps_source: existing.gps_source || '' }
+      : null;
+    gps = imageUrl !== existing.image_url ? gpsFromStoredFile(imageUrl) || kept : kept;
+  }
+
   db.prepare(`
     UPDATE photos
     SET project_id = ?, title = ?, description = ?, stage = ?,
-        location_area = ?, taken_at = ?, image_url = ?, weather_condition = ?
+        location_area = ?, taken_at = ?, image_url = ?, weather_condition = ?,
+        latitude = ?, longitude = ?, gps_source = ?, gps_checked = 1
     WHERE id = ?
   `).run(
     targetProjectId,
@@ -2074,6 +2154,9 @@ app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
     taken_at || existing.taken_at,
     imageUrl,
     weather_condition || existing.weather_condition,
+    gps ? gps.latitude : null,
+    gps ? gps.longitude : null,
+    gps ? gps.gps_source : '',
     photoId
   );
 

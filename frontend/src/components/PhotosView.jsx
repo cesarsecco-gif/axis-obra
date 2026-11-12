@@ -31,12 +31,19 @@ import {
   AlertTriangle,
   ZoomIn,
   CheckSquare,
-  CheckCircle2
+  CheckCircle2,
+  Map as MapIcon,
+  LayoutGrid,
+  Crosshair,
+  ExternalLink
 } from 'lucide-react';
 import { apiRequest, formatDateBR, can } from '../api';
 import { compressPhoto, formatBytes, isTouchDevice, PHOTO_MAX_DIMENSION } from '../imageUtils';
 import PhotoReportModal from './PhotoReportModal';
 import PhotoToOccurrenceModal from './PhotoToOccurrenceModal';
+import PhotoMap from './PhotoMap';
+import LocationPickerModal from './LocationPickerModal';
+import { readGpsFromFile, getDeviceLocation, hasGps, formatCoords, googleMapsUrl, GPS_SOURCE_LABELS } from '../exifGps';
 
 const MAX_OCC_PHOTOS = 20;
 
@@ -130,6 +137,12 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
   const [sortOrder, setSortOrder] = useState('DESC'); // 'DESC' (Mais recentes) | 'ASC' (Mais antigas / Cronológica)
   const [searchQuery, setSearchQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState({});
+  // Grade de fotos ou mapa com as fotos que têm localização
+  const [viewMode, setViewMode] = useState('GRID'); // 'GRID' | 'MAP'
+  // Marcar localização no mapa: { kind: 'batch', itemId } | { kind: 'edit' } | { kind: 'photo', photo }
+  const [locationPicker, setLocationPicker] = useState(null);
+  const [savingLocation, setSavingLocation] = useState(false);
+  const [locationMsg, setLocationMsg] = useState('');
 
   // Modal & Edit States
   const [showModal, setShowModal] = useState(false);
@@ -159,7 +172,11 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     title: '',
     description: '',
     stage: defaultStageCode,
-    location_area: ''
+    location_area: '',
+    // Localização no mapa da foto em edição
+    latitude: null,
+    longitude: null,
+    gps_source: ''
   };
 
   const [form, setForm] = useState(initialCommonForm);
@@ -245,6 +262,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
       project_id: selectedProjectId !== 'ALL' ? selectedProjectId : (projects[0]?.id || '')
     });
     setBatchItems([]);
+    setLocationMsg('');
     setSelectedFile(null);
     setSelectedFileInfo(null);
     setGeneratedBase64('');
@@ -264,8 +282,12 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
       stage: photo.stage || defaultStageCode,
       location_area: photo.location_area || '',
       taken_at: String(photo.taken_at || '').slice(0, 10),
-      weather_condition: photo.weather_condition || 'SOL'
+      weather_condition: photo.weather_condition || 'SOL',
+      latitude: hasGps(photo) ? Number(photo.latitude) : null,
+      longitude: hasGps(photo) ? Number(photo.longitude) : null,
+      gps_source: hasGps(photo) ? photo.gps_source || 'MANUAL' : ''
     });
+    setLocationMsg('');
     setSelectedFile(null);
     setSelectedFileInfo(null);
     setGeneratedBase64('');
@@ -283,7 +305,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
 
   // Handle selecting multiple files (or a camera capture) in Create Mode.
   // Cada imagem é redimensionada/comprimida no navegador antes de entrar na fila.
-  const handleBatchFilesChange = async (e) => {
+  const handleBatchFilesChange = async (e, { fromCamera = false } = {}) => {
     const files = Array.from(e.target.files || []);
     // Reset input so selecting the same file again works if needed
     e.target.value = '';
@@ -293,13 +315,20 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     for (let index = 0; index < files.length; index++) {
       const original = files[index];
       try {
+        // O GPS é lido do arquivo original: a compressão redesenha a foto e apaga o EXIF.
+        const gps = await readGpsFromFile(original);
         const result = await compressPhoto(original);
         const preview = await readAsDataURL(result.file);
         const autoTitle = cleanFileNameToTitle(original.name) || '';
+        const itemId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`;
+        if (!gps && fromCamera) fillDeviceLocation(itemId);
         setBatchItems((prev) => [
           ...prev,
           {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`,
+            id: itemId,
+            latitude: gps ? gps.latitude : null,
+            longitude: gps ? gps.longitude : null,
+            gps_source: gps ? 'EXIF' : '',
             file: result.file,
             base64: '',
             previewUrl: preview,
@@ -329,6 +358,74 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     );
   };
 
+  const setBatchItemLocation = (itemId, loc) => {
+    setBatchItems((prev) =>
+      prev.map((item) =>
+        item.id === itemId
+          ? {
+              ...item,
+              latitude: loc ? loc.latitude : null,
+              longitude: loc ? loc.longitude : null,
+              gps_source: loc ? loc.gps_source : ''
+            }
+          : item
+      )
+    );
+  };
+
+  // Foto tirada agora pela câmera e sem GPS no arquivo: usa a localização do celular.
+  const fillDeviceLocation = async (itemId) => {
+    try {
+      const loc = await getDeviceLocation();
+      setBatchItems((prev) =>
+        prev.map((item) =>
+          item.id === itemId && !hasGps(item)
+            ? { ...item, latitude: loc.latitude, longitude: loc.longitude, gps_source: 'DEVICE' }
+            : item
+        )
+      );
+    } catch (err) {
+      setLocationMsg(err.message);
+    }
+  };
+
+  // Lote: localização do celular em todas as fotos que ficaram sem GPS.
+  const fillDeviceLocationForMissing = async () => {
+    setLocationMsg('');
+    try {
+      const loc = await getDeviceLocation();
+      setBatchItems((prev) =>
+        prev.map((item) =>
+          hasGps(item) ? item : { ...item, latitude: loc.latitude, longitude: loc.longitude, gps_source: 'DEVICE' }
+        )
+      );
+    } catch (err) {
+      setLocationMsg(err.message);
+    }
+  };
+
+  // Foto já salva: grava a localização marcada no mapa (vinda do lightbox).
+  const savePhotoLocation = async (photo, loc) => {
+    setSavingLocation(true);
+    try {
+      const updated = await apiRequest(`/api/photos/${photo.id}`, {
+        method: 'PUT',
+        body: JSON.stringify(
+          loc
+            ? { latitude: loc.latitude, longitude: loc.longitude, gps_source: loc.gps_source || 'MANUAL' }
+            : { latitude: '', longitude: '' }
+        )
+      });
+      setPhotos((prev) => prev.map((p) => (p.id === photo.id ? { ...p, ...updated } : p)));
+      setLightboxPhoto((prev) => (prev && prev.id === photo.id ? { ...prev, ...updated } : prev));
+      setLocationPicker(null);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSavingLocation(false);
+    }
+  };
+
   const removeBatchItem = (itemId) => {
     setBatchItems((prev) => prev.filter((item) => item.id !== itemId));
   };
@@ -344,13 +441,25 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
   };
 
   // Handle single file replacement in Edit Mode (também otimiza a imagem)
-  const handleEditFileChange = async (e) => {
+  const handleEditFileChange = async (e, { fromCamera = false } = {}) => {
     const original = e.target.files?.[0];
     e.target.value = '';
     if (!original) return;
     setOptimizing((n) => n + 1);
     try {
+      const gps = await readGpsFromFile(original);
       const result = await compressPhoto(original);
+      if (gps) {
+        setForm((prev) => ({ ...prev, latitude: gps.latitude, longitude: gps.longitude, gps_source: 'EXIF' }));
+        setLocationMsg('A foto nova tem GPS: a localização foi atualizada.');
+      } else if (fromCamera) {
+        getDeviceLocation()
+          .then((loc) => {
+            setForm((prev) => ({ ...prev, latitude: loc.latitude, longitude: loc.longitude, gps_source: 'DEVICE' }));
+            setLocationMsg('Localização atualizada com a posição do celular.');
+          })
+          .catch((err) => setLocationMsg(err.message));
+      }
       setSelectedFile(result.file);
       setSelectedFileInfo({
         originalSize: result.originalSize,
@@ -471,6 +580,9 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
           fd.append('location_area', form.location_area);
           fd.append('taken_at', form.taken_at);
           fd.append('weather_condition', form.weather_condition);
+          fd.append('latitude', hasGps(form) ? form.latitude : '');
+          fd.append('longitude', hasGps(form) ? form.longitude : '');
+          fd.append('gps_source', hasGps(form) ? form.gps_source : '');
           fd.append('image', selectedFile);
 
           await apiRequest(url, { method: 'PUT', body: fd });
@@ -485,6 +597,9 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
               location_area: form.location_area,
               taken_at: form.taken_at,
               weather_condition: form.weather_condition,
+              latitude: hasGps(form) ? form.latitude : '',
+              longitude: hasGps(form) ? form.longitude : '',
+              gps_source: hasGps(form) ? form.gps_source : '',
               ...(generatedBase64 ? { image_base64: generatedBase64 } : {})
             })
           });
@@ -529,6 +644,11 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
           fd.append('location_area', item.location_area || '');
           fd.append('taken_at', form.taken_at);
           fd.append('weather_condition', form.weather_condition);
+          if (hasGps(item)) {
+            fd.append('latitude', item.latitude);
+            fd.append('longitude', item.longitude);
+            fd.append('gps_source', item.gps_source || 'MANUAL');
+          }
           fd.append('image', item.file);
 
           await apiRequest('/api/photos', {
@@ -554,6 +674,9 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
               location_area: item.location_area || '',
               taken_at: form.taken_at,
               weather_condition: form.weather_condition,
+              ...(hasGps(item)
+                ? { latitude: item.latitude, longitude: item.longitude, gps_source: item.gps_source || 'MANUAL' }
+                : {}),
               image_base64: finalBase64
             })
           });
@@ -637,6 +760,27 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     () => filteredPhotos.reduce((sum, p) => sum + (Number(p.file_size) || 0), 0),
     [filteredPhotos]
   );
+
+  // Fotos com localização (visão Mapa) e centro sugerido para marcar uma foto nova
+  const mappedPhotos = useMemo(() => filteredPhotos.filter(hasGps), [filteredPhotos]);
+  const mapPoints = useMemo(
+    () =>
+      mappedPhotos.map((p) => ({
+        id: p.id,
+        latitude: Number(p.latitude),
+        longitude: Number(p.longitude),
+        title: p.title,
+        subtitle: `${formatDateBR(p.taken_at)}${p.location_area ? ` • ${p.location_area}` : ''} • ${p.project_code || ''}`,
+        thumb: p.image_url
+      })),
+    [mappedPhotos]
+  );
+  const mapCenter = useMemo(() => {
+    const withGps = photos.filter(hasGps);
+    if (!withGps.length) return undefined;
+    const last = withGps[0]; // lista vem da mais recente para a mais antiga
+    return [Number(last.latitude), Number(last.longitude)];
+  }, [photos]);
 
   // Group filtered photos according to groupBy mode
   const groupedPhotos = useMemo(() => {
@@ -740,6 +884,59 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     }));
   };
 
+  // Linha "Localização no mapa" do envio e da edição de foto.
+  const renderLocationRow = ({ point, onMark, onDevice, onClear }) => {
+    const ok = hasGps(point);
+    return (
+      <div
+        className={`flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+          ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-slate-50 border-slate-200 text-slate-600'
+        }`}
+      >
+        <MapPin className={`w-4 h-4 shrink-0 ${ok ? 'text-emerald-600' : 'text-slate-400'}`} />
+        <span className="mr-auto">
+          {ok ? (
+            <>
+              <strong>{GPS_SOURCE_LABELS[point.gps_source] || 'Localização'}</strong>
+              <span className="font-mono ml-1.5">{formatCoords(point.latitude, point.longitude)}</span>
+            </>
+          ) : (
+            <strong>Sem localização no mapa</strong>
+          )}
+        </span>
+        <button
+          type="button"
+          onClick={onMark}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100"
+        >
+          <MapIcon className="w-3.5 h-3.5 text-amber-600" />
+          {ok ? 'Ajustar no mapa' : 'Marcar no mapa'}
+        </button>
+        {!ok && (
+          <button
+            type="button"
+            onClick={onDevice}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100"
+          >
+            <Crosshair className="w-3.5 h-3.5 text-amber-600" />
+            Minha localização
+          </button>
+        )}
+        {ok && onClear && (
+          <button
+            type="button"
+            onClick={onClear}
+            className="p-1 rounded-md text-slate-400 hover:text-rose-600"
+            title="Remover localização"
+            aria-label="Remover localização"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+    );
+  };
+
   const renderPhotoCard = (photo) => {
     const badge = getStageBadge(photo.stage);
     const weatherInfo = WEATHER_LABELS[photo.weather_condition] || WEATHER_LABELS.SOL;
@@ -822,9 +1019,20 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
             </button>
           </div>
           <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between text-xs text-white font-medium">
-            <span className="inline-flex items-center gap-1 bg-slate-900/75 px-2 py-1 rounded">
-              <Building2 className="w-3.5 h-3.5 text-amber-400" />
-              {photo.project_code}
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 bg-slate-900/75 px-2 py-1 rounded">
+                <Building2 className="w-3.5 h-3.5 text-amber-400" />
+                {photo.project_code}
+              </span>
+              {hasGps(photo) && (
+                <span
+                  className="inline-flex items-center bg-emerald-600/90 px-1.5 py-1 rounded"
+                  title="Foto com localização no mapa"
+                  aria-label="Foto com localização no mapa"
+                >
+                  <MapPin className="w-3.5 h-3.5 text-white" />
+                </span>
+              )}
             </span>
             <span className="inline-flex items-center gap-1.5">
               {photo.file_size > 0 && (
@@ -1068,6 +1276,31 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {/* Grade x Mapa */}
+            <div className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setViewMode('GRID')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition ${
+                  viewMode === 'GRID' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5 text-amber-600" />
+                Grade
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('MAP')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition ${
+                  viewMode === 'MAP' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
+                }`}
+                title="Ver as fotos no mapa pela localização"
+              >
+                <MapIcon className="w-3.5 h-3.5 text-amber-600" />
+                Mapa
+              </button>
+            </div>
+
             {/* Sort Order Toggle */}
             <div className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200">
               <button
@@ -1165,7 +1398,40 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
       )}
 
       {/* Grouped Photo Sections */}
-      {loading ? (
+      {!loading && viewMode === 'MAP' ? (
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+            <MapIcon className="w-4 h-4 text-amber-600" />
+            <span className="mr-auto">
+              <strong>{mappedPhotos.length}</strong> de <strong>{filteredPhotos.length}</strong> foto(s) do filtro com localização.
+              {filteredPhotos.length - mappedPhotos.length > 0 && (
+                <> As outras {filteredPhotos.length - mappedPhotos.length} não aparecem no mapa: abra a foto e use &ldquo;Marcar no mapa&rdquo;.</>
+              )}
+            </span>
+          </div>
+          {mappedPhotos.length === 0 ? (
+            <div className="text-center py-14 rounded-xl border border-dashed border-slate-300">
+              <MapPin className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+              <h3 className="text-sm font-semibold text-slate-800">Nenhuma foto com localização neste filtro</h3>
+              <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                As fotos novas trazem o GPS do celular automaticamente. Nas antigas, abra a foto e marque o ponto no mapa.
+              </p>
+            </div>
+          ) : (
+            <PhotoMap
+              points={mapPoints}
+              onOpen={(id) => {
+                const ph = photos.find((p) => p.id === id);
+                if (ph) {
+                  setLightboxDims(null);
+                  setLightboxPhoto(ph);
+                }
+              }}
+              className="h-[70vh] min-h-[360px]"
+            />
+          )}
+        </div>
+      ) : loading ? (
         <div className="text-center py-12 bg-white rounded-xl border border-slate-200 text-slate-500">
           Carregando galeria técnica da obra...
         </div>
@@ -1363,6 +1629,25 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                     <FieldHint>{FIELD_DESTINATIONS.description}</FieldHint>
                   </div>
 
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-700">Localização no Mapa</label>
+                    {renderLocationRow({
+                      point: form,
+                      onMark: () => setLocationPicker({ kind: 'edit' }),
+                      onDevice: async () => {
+                        setLocationMsg('');
+                        try {
+                          const loc = await getDeviceLocation();
+                          setForm((prev) => ({ ...prev, latitude: loc.latitude, longitude: loc.longitude, gps_source: 'DEVICE' }));
+                        } catch (err) {
+                          setLocationMsg(err.message);
+                        }
+                      },
+                      onClear: () => setForm((prev) => ({ ...prev, latitude: null, longitude: null, gps_source: '' }))
+                    })}
+                    {locationMsg && <p className="text-xs font-medium text-amber-800">{locationMsg}</p>}
+                  </div>
+
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <label className="block text-xs font-semibold text-slate-700">
@@ -1402,7 +1687,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                             type="file"
                             accept="image/*"
                             capture="environment"
-                            onChange={handleEditFileChange}
+                            onChange={(e) => handleEditFileChange(e, { fromCamera: true })}
                             className="hidden"
                           />
                           <label
@@ -1589,7 +1874,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                             type="file"
                             accept="image/*"
                             capture="environment"
-                            onChange={handleBatchFilesChange}
+                            onChange={(e) => handleBatchFilesChange(e, { fromCamera: true })}
                             className="hidden"
                           />
                           <label
@@ -1628,6 +1913,25 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                           Limpar fila de fotos
                         </button>
                       </div>
+
+                      {batchItems.some((b) => !hasGps(b)) && (
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
+                          <MapPin className="w-4 h-4 text-amber-600 shrink-0" />
+                          <span className="mr-auto">
+                            <strong>{batchItems.filter((b) => !hasGps(b)).length} foto(s) sem localização.</strong>{' '}
+                            O celular pode não gravar o GPS (ou o navegador remove ao escolher da galeria). Marque no mapa ou use a localização atual.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={fillDeviceLocationForMissing}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white border border-amber-300 font-semibold hover:bg-amber-100"
+                          >
+                            <Crosshair className="w-3.5 h-3.5 text-amber-600" />
+                            Usar minha localização nelas
+                          </button>
+                        </div>
+                      )}
+                      {locationMsg && <p className="text-xs font-medium text-amber-800">{locationMsg}</p>}
 
                       <div className="space-y-3">
                         {batchItems.map((item, idx) => (
@@ -1747,6 +2051,21 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                                   <FieldHint>{FIELD_DESTINATIONS.description}</FieldHint>
                                 </div>
                               </div>
+
+                              {renderLocationRow({
+                                point: item,
+                                onMark: () => setLocationPicker({ kind: 'batch', itemId: item.id }),
+                                onDevice: async () => {
+                                  setLocationMsg('');
+                                  try {
+                                    const loc = await getDeviceLocation();
+                                    setBatchItemLocation(item.id, { ...loc, gps_source: 'DEVICE' });
+                                  } catch (err) {
+                                    setLocationMsg(err.message);
+                                  }
+                                },
+                                onClear: () => setBatchItemLocation(item.id, null)
+                              })}
                             </div>
 
                             {/* Remove Photo from Batch */}
@@ -1811,7 +2130,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
           onClick={() => setLightboxPhoto(null)}
         >
           <div
-            className="bg-slate-900 rounded-2xl max-w-4xl w-full overflow-hidden border border-slate-700 shadow-2xl"
+            className="bg-slate-900 rounded-2xl max-w-5xl w-full max-h-[94vh] overflow-y-auto border border-slate-700 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="relative bg-black flex items-center justify-center max-h-[65vh]">
@@ -1870,7 +2189,8 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                 </button>
               </div>
             </div>
-            <div className="p-5 text-white space-y-2">
+            <div className="p-5 text-white grid grid-cols-1 md:grid-cols-5 gap-5">
+            <div className="space-y-2 md:col-span-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded bg-amber-500 text-slate-950">
                   {getStageBadge(lightboxPhoto.stage).label}
@@ -1895,9 +2215,117 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                 </p>
               )}
             </div>
+
+            {/* Localização da foto no mapa */}
+            <div className="md:col-span-2 space-y-2">
+              {hasGps(lightboxPhoto) ? (
+                <>
+                  <PhotoMap
+                    key={`lb-${lightboxPhoto.id}-${lightboxPhoto.latitude}-${lightboxPhoto.longitude}`}
+                    points={[
+                      {
+                        id: lightboxPhoto.id,
+                        latitude: Number(lightboxPhoto.latitude),
+                        longitude: Number(lightboxPhoto.longitude),
+                        title: lightboxPhoto.title
+                      }
+                    ]}
+                    className="h-48 border-slate-700"
+                  />
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-slate-300 mr-auto">
+                      <MapPin className="w-3.5 h-3.5 text-emerald-400 inline -mt-0.5 mr-1" />
+                      <span className="font-mono">{formatCoords(lightboxPhoto.latitude, lightboxPhoto.longitude)}</span>
+                      <span className="block text-[11px] text-slate-400">
+                        {GPS_SOURCE_LABELS[lightboxPhoto.gps_source] || 'Localização'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLocationPicker({ kind: 'photo', photo: lightboxPhoto })}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-semibold hover:bg-slate-700"
+                    >
+                      Ajustar
+                    </button>
+                    <a
+                      href={googleMapsUrl(lightboxPhoto.latitude, lightboxPhoto.longitude)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold hover:bg-amber-400"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Abrir no Google Maps
+                    </a>
+                  </div>
+                </>
+              ) : (
+                <div className="h-full min-h-[8rem] rounded-xl border border-dashed border-slate-700 flex flex-col items-center justify-center gap-2 p-4 text-center">
+                  <MapPin className="w-6 h-6 text-slate-500" />
+                  <p className="text-xs text-slate-400">Esta foto não tem localização.</p>
+                  <button
+                    type="button"
+                    onClick={() => setLocationPicker({ kind: 'photo', photo: lightboxPhoto })}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold hover:bg-amber-400"
+                  >
+                    <MapIcon className="w-3.5 h-3.5" />
+                    Marcar no mapa
+                  </button>
+                </div>
+              )}
+            </div>
+            </div>
           </div>
         </div>
       )}
+
+      {locationPicker && (() => {
+        let value = null;
+        let title = '';
+        if (locationPicker.kind === 'batch') {
+          const item = batchItems.find((b) => b.id === locationPicker.itemId);
+          value = hasGps(item) ? { latitude: Number(item.latitude), longitude: Number(item.longitude) } : null;
+          title = item?.title || '';
+        } else if (locationPicker.kind === 'edit') {
+          value = hasGps(form) ? { latitude: Number(form.latitude), longitude: Number(form.longitude) } : null;
+          title = form.title;
+        } else {
+          const ph = locationPicker.photo;
+          value = hasGps(ph) ? { latitude: Number(ph.latitude), longitude: Number(ph.longitude) } : null;
+          title = ph.title;
+        }
+        const pickCenter =
+          locationPicker.kind === 'batch'
+            ? (() => {
+                const other = batchItems.find((b) => hasGps(b));
+                return other ? [Number(other.latitude), Number(other.longitude)] : mapCenter;
+              })()
+            : mapCenter;
+        return (
+          <LocationPickerModal
+            title={title}
+            value={value}
+            center={pickCenter}
+            saving={savingLocation}
+            onClose={() => setLocationPicker(null)}
+            onSave={(loc) => {
+              if (locationPicker.kind === 'batch') {
+                setBatchItemLocation(locationPicker.itemId, loc);
+                setLocationPicker(null);
+              } else if (locationPicker.kind === 'edit') {
+                setForm((prev) => ({
+                  ...prev,
+                  latitude: loc ? loc.latitude : null,
+                  longitude: loc ? loc.longitude : null,
+                  gps_source: loc ? loc.gps_source : ''
+                }));
+                setLocationPicker(null);
+              } else {
+                savePhotoLocation(locationPicker.photo, loc);
+              }
+            }}
+          />
+        );
+      })()}
 
       {zoomView && (
         <ImageZoomViewer images={zoomView.images} index={zoomView.index} onClose={() => setZoomView(null)} />
