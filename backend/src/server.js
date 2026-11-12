@@ -1957,6 +1957,39 @@ function backfillPhotoGps() {
 }
 backfillPhotoGps();
 
+// GPS de uma foto anexada à ocorrência: o que o navegador leu da foto original, senão o EXIF do arquivo salvo.
+function saveOccPhotoGps(occPhotoId, ph, imageUrl) {
+  const gps = parseGpsBody(ph) || gpsFromStoredFile(imageUrl);
+  db.prepare('UPDATE occurrence_photos SET latitude = ?, longitude = ?, gps_source = ?, gps_checked = 1 WHERE id = ?').run(
+    gps ? gps.latitude : null,
+    gps ? gps.longitude : null,
+    gps ? gps.gps_source : '',
+    Number(occPhotoId)
+  );
+}
+
+// Mesma recuperação única para as fotos enviadas direto nas ocorrências.
+function backfillOccurrencePhotoGps() {
+  try {
+    const rows = db
+      .prepare(
+        'SELECT id, image_url FROM occurrence_photos WHERE COALESCE(gps_checked, 0) = 0 AND latitude IS NULL AND source_photo_id IS NULL'
+      )
+      .all();
+    if (!rows.length) return;
+    let found = 0;
+    rows.forEach((r) => {
+      const gps = gpsFromStoredFile(r.image_url);
+      if (gps) found++;
+      saveOccPhotoGps(r.id, null, r.image_url);
+    });
+    console.log(`GPS das fotos de ocorrências: ${rows.length} verificada(s), ${found} com localização recuperada.`);
+  } catch (err) {
+    console.error('Falha ao recuperar GPS das fotos de ocorrências:', err.message);
+  }
+}
+backfillOccurrencePhotoGps();
+
 app.get('/api/photos', authenticate, (req, res) => {
   const { projectId, stage } = req.query;
   const accessible = req.accessibleProjectIds;
@@ -2354,7 +2387,8 @@ const attachOccurrencePhotos = (rows) => {
   const photos = db
     .prepare(
       `SELECT op.*, sp.title AS source_title, sp.taken_at AS source_taken_at, sp.location_area AS source_location,
-              su.name AS source_author_name
+              su.name AS source_author_name,
+              sp.latitude AS source_latitude, sp.longitude AS source_longitude, sp.gps_source AS source_gps_source
        FROM occurrence_photos op
        LEFT JOIN photos sp ON sp.id = op.source_photo_id
        LEFT JOIN users su ON su.id = sp.user_id
@@ -2363,6 +2397,15 @@ const attachOccurrencePhotos = (rows) => {
     .all(...ids);
   const map = new Map();
   photos.forEach((p) => {
+    // Foto do Registro Fotográfico: a localização é a da foto de origem (ajustes lá valem aqui).
+    if (p.source_photo_id && p.source_latitude !== null && p.source_latitude !== undefined) {
+      p.latitude = p.source_latitude;
+      p.longitude = p.source_longitude;
+      p.gps_source = p.source_gps_source || 'EXIF';
+    }
+    delete p.source_latitude;
+    delete p.source_longitude;
+    delete p.source_gps_source;
     if (!map.has(p.occurrence_id)) map.set(p.occurrence_id, []);
     map.get(p.occurrence_id).push(p);
   });
@@ -2539,7 +2582,10 @@ app.post('/api/occurrences', authenticate, (req, res) => {
     );
     photos.slice(0, 20).forEach((ph) => {
       const url = saveBase64Image(ph?.base64);
-      if (url) ins.run(occId, req.user.id, url, ph.caption || '', ph.phase || 'REGISTRO');
+      if (url) {
+        const info = ins.run(occId, req.user.id, url, ph.caption || '', ph.phase || 'REGISTRO');
+        saveOccPhotoGps(info.lastInsertRowid, ph, url);
+      }
     });
   }
 
@@ -2623,7 +2669,10 @@ app.put('/api/occurrences/:id', authenticate, (req, res) => {
     );
     photos.slice(0, 20).forEach((ph) => {
       const url = saveBase64Image(ph?.base64);
-      if (url) ins.run(occId, req.user.id, url, ph.caption || '', ph.phase || 'REGISTRO');
+      if (url) {
+        const info = ins.run(occId, req.user.id, url, ph.caption || '', ph.phase || 'REGISTRO');
+        saveOccPhotoGps(info.lastInsertRowid, ph, url);
+      }
     });
   }
 
@@ -2682,7 +2731,8 @@ app.post('/api/occurrences/:id/photos', authenticate, (req, res) => {
   photos.slice(0, 20).forEach((ph) => {
     const url = saveBase64Image(ph?.base64);
     if (url) {
-      ins.run(occId, req.user.id, url, ph.caption || '', ph.phase || 'REGISTRO');
+      const info = ins.run(occId, req.user.id, url, ph.caption || '', ph.phase || 'REGISTRO');
+      saveOccPhotoGps(info.lastInsertRowid, ph, url);
       saved += 1;
     }
   });
@@ -2925,7 +2975,8 @@ function saveStepPhotos(occId, stepId, userId, photos) {
   photos.slice(0, 20).forEach((ph) => {
     const url = saveBase64Image(ph?.base64);
     if (url) {
-      ins.run(occId, userId, url, ph.caption || '', stepId);
+      const info = ins.run(occId, userId, url, ph.caption || '', stepId);
+      saveOccPhotoGps(info.lastInsertRowid, ph, url);
       saved += 1;
     }
   });

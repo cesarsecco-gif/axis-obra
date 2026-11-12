@@ -5,6 +5,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, ArrowRight, Camera, Image as ImageIcon, Send, CheckCircle2, RotateCcw, BellRing, UserPlus, Lock, Clock } from 'lucide-react';
 import { apiRequest, formatDateBR } from '../api';
 import { compressPhoto, formatBytes, isTouchDevice } from '../imageUtils';
+import { readGpsFromFile } from '../exifGps';
 
 const PRIORITIES = [
   { code: 'BAIXA', label: 'Baixa', on: 'bg-slate-100 border-slate-400 text-slate-800' },
@@ -208,8 +209,10 @@ export default function OccurrenceFlowModal({ occurrence, currentUser, statusInf
     const next = [];
     for (const f of files) {
       try {
+        // GPS lido do original: a compressão apaga o EXIF
+        const gps = await readGpsFromFile(f);
         const r = await compressPhoto(f);
-        next.push({ base64: await fileToDataUrl(r.file), size: r.file.size, originalSize: r.originalSize, name: f.name });
+        next.push({ base64: await fileToDataUrl(r.file), size: r.file.size, originalSize: r.originalSize, name: f.name, gps });
       } catch {
         /* ignora arquivo ilegível */
       }
@@ -251,7 +254,10 @@ export default function OccurrenceFlowModal({ occurrence, currentUser, statusInf
     }
     if (mode === 'RESPOND') {
       if (!response.trim()) return setError('Descreva o atendimento realizado.');
-      const body = { action: respondAction, response, photos: photos.map((p) => ({ base64: p.base64 })) };
+      const body = { action: respondAction, response, photos: photos.map((p) => ({
+        base64: p.base64,
+        ...(p.gps ? { latitude: p.gps.latitude, longitude: p.gps.longitude, gps_source: 'EXIF' } : {})
+      })) };
       if (respondAction === 'FORWARD') {
         if (!target.to_user_id) return setError('Escolha o novo responsável.');
         if (!target.guidance.trim()) return setError('Escreva a orientação para o próximo responsável.');
