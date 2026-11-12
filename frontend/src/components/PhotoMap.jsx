@@ -36,10 +36,13 @@ const pinIcon = L.divIcon({
   iconAnchor: [14, 28]
 });
 
-function thumbIcon(url) {
+function thumbIcon(url, color) {
+  const c = /^#[0-9a-f]{6}$/i.test(color || '') ? color : '';
   return L.divIcon({
     className: 'axis-thumb-pin',
-    html: `<span class="axis-thumb-img" style="background-image:url('${encodeURI(url || '')}')"></span>`,
+    html: `<span class="axis-thumb-img" style="background-image:url('${encodeURI(url || '')}')${
+      c ? `;border-color:${c};--pin:${c}` : ''
+    }"></span>`,
     iconSize: [44, 52],
     iconAnchor: [22, 52],
     popupAnchor: [0, -48]
@@ -49,6 +52,7 @@ function thumbIcon(url) {
 export default function PhotoMap({
   points = [],
   onOpen,
+  openLabel = 'Abrir foto',
   value = null,
   onPick,
   center,
@@ -106,14 +110,14 @@ export default function PhotoMap({
     if (!points.length) return;
     const group = L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: 45 });
     points.forEach((p) => {
-      const m = L.marker([p.latitude, p.longitude], { icon: p.thumb ? thumbIcon(p.thumb) : pinIcon, title: p.title });
+      const m = L.marker([p.latitude, p.longitude], { icon: p.thumb ? thumbIcon(p.thumb, p.color) : pinIcon, title: p.title });
       if (onOpenRef.current) {
         const html = `
           <div class="axis-popup">
             ${p.thumb ? `<img src="${encodeURI(p.thumb)}" alt="" />` : ''}
             <strong>${escapeHtml(p.title)}</strong>
             ${p.subtitle ? `<span>${escapeHtml(p.subtitle)}</span>` : ''}
-            <button type="button" data-photo-id="${escapeHtml(p.id)}">Abrir foto</button>
+            <button type="button" data-photo-id="${escapeHtml(p.id)}">${escapeHtml(openLabel)}</button>
           </div>`;
         m.bindPopup(html, { minWidth: 200, maxWidth: 240 });
         m.on('popupopen', (e) => {
@@ -131,7 +135,7 @@ export default function PhotoMap({
       map.fitBounds(group.getBounds(), { padding: [40, 40], maxZoom: 17 });
     }
     // fitKey: refaz o enquadramento quando os filtros mudam.
-  }, [points, fitKey]);
+  }, [points, fitKey, openLabel]);
 
   // Pino editável (marcar localização).
   useEffect(() => {

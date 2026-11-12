@@ -502,6 +502,13 @@ function ensurePhotoGpsColumns() {
   if (!cols.includes('longitude')) db.exec('ALTER TABLE photos ADD COLUMN longitude REAL;');
   if (!cols.includes('gps_source')) db.exec("ALTER TABLE photos ADD COLUMN gps_source TEXT DEFAULT '';");
   if (!cols.includes('gps_checked')) db.exec('ALTER TABLE photos ADD COLUMN gps_checked INTEGER DEFAULT 0;');
+
+  // Fotos das ocorrências: mesmas colunas (as vindas do Registro Fotográfico usam as coordenadas da foto de origem).
+  const occCols = db.prepare("PRAGMA table_info('occurrence_photos')").all().map((c) => c.name);
+  if (!occCols.includes('latitude')) db.exec('ALTER TABLE occurrence_photos ADD COLUMN latitude REAL;');
+  if (!occCols.includes('longitude')) db.exec('ALTER TABLE occurrence_photos ADD COLUMN longitude REAL;');
+  if (!occCols.includes('gps_source')) db.exec("ALTER TABLE occurrence_photos ADD COLUMN gps_source TEXT DEFAULT '';");
+  if (!occCols.includes('gps_checked')) db.exec('ALTER TABLE occurrence_photos ADD COLUMN gps_checked INTEGER DEFAULT 0;');
 }
 
 // Status usado quando o responsável devolve a ocorrência ao dono (bancos já existentes também recebem).

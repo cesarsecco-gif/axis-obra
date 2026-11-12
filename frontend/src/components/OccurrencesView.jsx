@@ -43,6 +43,8 @@ import {
 } from 'lucide-react';
 import { apiRequest, formatDateBR, can } from '../api';
 import { isTouchDevice } from '../imageUtils';
+import { readGpsFromFile, hasGps, formatCoords, googleMapsUrl, GPS_SOURCE_LABELS } from '../exifGps';
+import PhotoMap from './PhotoMap';
 import OccurrenceFlowModal from './OccurrenceFlowModal';
 
 const COLOR_PALETTE = {
@@ -50,49 +52,57 @@ const COLOR_PALETTE = {
     label: 'Cinza (Neutro)',
     badge: 'bg-slate-100 text-slate-700 border-slate-300',
     dot: 'bg-slate-500',
-    bar: 'bg-slate-500'
+    bar: 'bg-slate-500',
+    hex: '#64748b'
   },
   amber: {
     label: 'Amarelo / Âmbar (Atenção)',
     badge: 'bg-amber-100 text-amber-800 border-amber-300',
     dot: 'bg-amber-500',
-    bar: 'bg-amber-500'
+    bar: 'bg-amber-500',
+    hex: '#f59e0b'
   },
   orange: {
     label: 'Laranja (Alerta Alto)',
     badge: 'bg-orange-100 text-orange-800 border-orange-300',
     dot: 'bg-orange-500',
-    bar: 'bg-orange-500'
+    bar: 'bg-orange-500',
+    hex: '#f97316'
   },
   rose: {
     label: 'Vermelho (Crítico / Urgente)',
     badge: 'bg-rose-100 text-rose-800 border-rose-300',
     dot: 'bg-rose-500',
-    bar: 'bg-rose-500'
+    bar: 'bg-rose-500',
+    hex: '#f43f5e'
   },
   emerald: {
     label: 'Verde (Concluído / Seguro)',
     badge: 'bg-emerald-100 text-emerald-800 border-emerald-300',
     dot: 'bg-emerald-500',
-    bar: 'bg-emerald-500'
+    bar: 'bg-emerald-500',
+    hex: '#10b981'
   },
   sky: {
     label: 'Azul Claro (Informativo)',
     badge: 'bg-sky-100 text-sky-800 border-sky-300',
     dot: 'bg-sky-500',
-    bar: 'bg-sky-500'
+    bar: 'bg-sky-500',
+    hex: '#0ea5e9'
   },
   indigo: {
     label: 'Azul Índigo (Técnico)',
     badge: 'bg-indigo-100 text-indigo-800 border-indigo-300',
     dot: 'bg-indigo-500',
-    bar: 'bg-indigo-500'
+    bar: 'bg-indigo-500',
+    hex: '#6366f1'
   },
   purple: {
     label: 'Roxo (Especial / Projeto)',
     badge: 'bg-purple-100 text-purple-800 border-purple-300',
     dot: 'bg-purple-500',
-    bar: 'bg-purple-500'
+    bar: 'bg-purple-500',
+    hex: '#a855f7'
   }
 };
 
@@ -217,7 +227,7 @@ export default function OccurrencesView({
   const [severityFilter, setSeverityFilter] = useState(savedListPrefs.severity || 'ALL');
   const [sectorFilter, setSectorFilter] = useState(savedListPrefs.sector || 'ALL');
   const [listMode, setListMode] = useState(() => {
-    if (savedListPrefs.mode === 'LIST' || savedListPrefs.mode === 'CARDS') return savedListPrefs.mode;
+    if (['LIST', 'CARDS', 'MAP'].includes(savedListPrefs.mode)) return savedListPrefs.mode;
     // Padrão: lista no PC e tablet, cards no celular
     try {
       return window.matchMedia('(max-width: 639px)').matches ? 'CARDS' : 'LIST';
@@ -401,14 +411,15 @@ export default function OccurrencesView({
     );
     if (found) {
       const palette = COLOR_PALETTE[found.color] || COLOR_PALETTE.slate;
-      return { label: found.label, badge: palette.badge, color: found.color, bar: palette.bar, dot: palette.dot };
+      return { label: found.label, badge: palette.badge, color: found.color, bar: palette.bar, dot: palette.dot, hex: palette.hex };
     }
     return {
       label: codeOrLabel || '—',
       badge: COLOR_PALETTE.slate.badge,
       color: 'slate',
       bar: COLOR_PALETTE.slate.bar,
-      dot: COLOR_PALETTE.slate.dot
+      dot: COLOR_PALETTE.slate.dot,
+      hex: COLOR_PALETTE.slate.hex
     };
   };
 
@@ -766,12 +777,15 @@ export default function OccurrencesView({
     const loaded = [];
     for (const file of files) {
       try {
+        // GPS lido do arquivo original (a redução da foto apaga o EXIF)
+        const gps = await readGpsFromFile(file);
         const base64 = await readFileAsDataURL(file);
         loaded.push({
           base64,
           caption: file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '),
           phase: defaultPhase,
-          name: file.name
+          name: file.name,
+          ...(gps ? { latitude: gps.latitude, longitude: gps.longitude, gps_source: 'EXIF' } : {})
         });
       } catch (err) {
         console.error('Erro ao ler imagem:', err);
@@ -819,7 +833,8 @@ export default function OccurrencesView({
         photos: pendingPhotos.map((p) => ({
           base64: p.base64,
           caption: p.caption,
-          phase: p.phase
+          phase: p.phase,
+          ...(hasGps(p) ? { latitude: p.latitude, longitude: p.longitude, gps_source: p.gps_source } : {})
         }))
       };
 
@@ -862,11 +877,13 @@ export default function OccurrencesView({
     const loaded = [];
     for (const file of files) {
       try {
+        const gps = await readGpsFromFile(file);
         const base64 = await readFileAsDataURL(file);
         loaded.push({
           base64,
           caption: file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '),
-          phase: defaultPhase
+          phase: defaultPhase,
+          ...(gps ? { latitude: gps.latitude, longitude: gps.longitude, gps_source: 'EXIF' } : {})
         });
       } catch (err) {
         console.error(err);
@@ -1135,6 +1152,33 @@ export default function OccurrencesView({
       return (va < vb ? -1 : 1) * dir;
     });
   }, [filtered, sortKey, sortDir, todayISO, groupedParams.SEVERITY, resolvedStatusCodes]);
+
+  // Visão Mapa: cada ocorrência fica no ponto da primeira foto com GPS (de preferência a do registro inicial).
+  const occMapPoints = useMemo(() => {
+    if (listMode !== 'MAP') return [];
+    return sortedFiltered
+      .map((oc) => {
+        const photos = Array.isArray(oc.photos) ? oc.photos.filter(hasGps) : [];
+        const ph = photos.find((p) => p.phase === 'REGISTRO') || photos[0];
+        if (!ph) return null;
+        const sev = resolveParamInfo('SEVERITY', oc.severity);
+        const st = resolveParamInfo('STATUS', oc.status);
+        return {
+          id: oc.id,
+          latitude: Number(ph.latitude),
+          longitude: Number(ph.longitude),
+          title: `#${oc.id} · ${oc.title}`,
+          subtitle: `${sev.label} • ${st.label} • ${formatDateBR(oc.occurrence_date)}${oc.location_area ? ` • ${oc.location_area}` : ''}`,
+          thumb: ph.image_url,
+          color: sev.hex
+        };
+      })
+      .filter(Boolean);
+  }, [listMode, sortedFiltered, groupedParams]);
+  const occMapLegend = useMemo(
+    () => (groupedParams.SEVERITY || []).map((sv) => ({ label: sv.label, hex: (COLOR_PALETTE[sv.color] || COLOR_PALETTE.slate).hex })),
+    [groupedParams]
+  );
 
   const toggleSort = (key) => {
     if (sortKey === key) {
@@ -2758,6 +2802,17 @@ export default function OccurrencesView({
                   >
                     <LayoutGrid className="w-3.5 h-3.5" /> Cards
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setListMode('MAP')}
+                    aria-pressed={listMode === 'MAP'}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition ${
+                      listMode === 'MAP' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                    title="Ver as ocorrências no mapa pela localização das fotos"
+                  >
+                    <MapPin className="w-3.5 h-3.5" /> Mapa
+                  </button>
                 </div>
               </div>
             </div>
@@ -2775,6 +2830,42 @@ export default function OccurrencesView({
               <p className="text-sm text-slate-500 mt-1">
                 Não há registros com os filtros atuais ou a obra está sem pendências abertas.
               </p>
+            </div>
+          ) : listMode === 'MAP' ? (
+            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                <span className="mr-auto">
+                  <strong>{occMapPoints.length}</strong> de <strong>{sortedFiltered.length}</strong> ocorrência(s) com localização.
+                  {sortedFiltered.length - occMapPoints.length > 0 && (
+                    <> As outras não têm foto com GPS.</>
+                  )}
+                </span>
+                {occMapLegend.map((l) => (
+                  <span key={l.label} className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-sm" style={{ background: l.hex }} />
+                    {l.label}
+                  </span>
+                ))}
+              </div>
+              {occMapPoints.length === 0 ? (
+                <div className="text-center py-14 rounded-xl border border-dashed border-slate-300">
+                  <MapPin className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                  <h3 className="text-sm font-semibold text-slate-800">Nenhuma ocorrência com localização neste filtro</h3>
+                  <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                    A ocorrência aparece no mapa quando uma das fotos dela tem GPS (foto do celular ou do Registro Fotográfico com localização).
+                  </p>
+                </div>
+              ) : (
+                <PhotoMap
+                  points={occMapPoints}
+                  openLabel="Abrir ocorrência"
+                  onOpen={(id) => {
+                    const found = occurrences.find((o) => o.id === id);
+                    if (found) setFlowTarget(found);
+                  }}
+                  className="h-[70vh] min-h-[360px]"
+                />
+              )}
             </div>
           ) : listMode === 'LIST' ? (
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -3562,7 +3653,7 @@ export default function OccurrencesView({
           onClick={() => setLightboxState(null)}
         >
           <div
-            className="bg-slate-900 border border-slate-700 rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl"
+            className="bg-slate-900 border border-slate-700 rounded-2xl max-w-4xl w-full max-h-[94vh] overflow-y-auto shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {(() => {
@@ -3643,6 +3734,40 @@ export default function OccurrencesView({
                         : `Data da Ocorrência: ${formatDateBR(lightboxState.occurrence.occurrence_date)}`}
                     </div>
                   </div>
+
+                  {hasGps(currentPhoto) && (
+                    <div className="p-4 bg-slate-900 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-3 items-center">
+                      <PhotoMap
+                        key={`occ-lb-${currentPhoto.id}`}
+                        points={[
+                          {
+                            id: currentPhoto.id,
+                            latitude: Number(currentPhoto.latitude),
+                            longitude: Number(currentPhoto.longitude),
+                            title: currentPhoto.caption || ''
+                          }
+                        ]}
+                        className="h-40 border-slate-700"
+                      />
+                      <div className="flex sm:flex-col items-start gap-2 text-xs text-slate-300">
+                        <span>
+                          <MapPin className="w-3.5 h-3.5 text-emerald-400 inline -mt-0.5 mr-1" />
+                          <span className="font-mono">{formatCoords(currentPhoto.latitude, currentPhoto.longitude)}</span>
+                          <span className="block text-[11px] text-slate-400">
+                            {GPS_SOURCE_LABELS[currentPhoto.gps_source] || 'Localização'}
+                          </span>
+                        </span>
+                        <a
+                          href={googleMapsUrl(currentPhoto.latitude, currentPhoto.longitude)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold hover:bg-amber-400 whitespace-nowrap"
+                        >
+                          Abrir no Google Maps
+                        </a>
+                      </div>
+                    </div>
+                  )}
                 </>
               );
             })()}
