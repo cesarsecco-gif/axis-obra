@@ -2,6 +2,20 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 29,
+      "data": "2026-11-12",
+      "modulos": [
+        "fotos"
+      ],
+      "novidades": [
+        "Fotos no mapa: nova visão Mapa no Registro Fotográfico, com as fotos do filtro como pinos com miniatura (agrupados quando próximos); tocar no pino abre a foto",
+        "Foto aberta mostra um mini mapa com o ponto, as coordenadas e o botão Abrir no Google Maps",
+        "No envio, o GPS é lido da foto original antes da compressão; sem GPS, dá para usar a localização do celular ou marcar o ponto no mapa (mapa ou satélite)",
+        "Foto tirada pela câmera sem GPS usa a localização do celular automaticamente; na edição, a localização pode ser ajustada ou removida",
+        "Fotos antigas enviadas sem compressão têm o GPS recuperado automaticamente; o card mostra um pino verde quando a foto tem localização"
+      ]
+    },
+    {
       "pr": 28,
       "data": "2026-11-09",
       "modulos": [

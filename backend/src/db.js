@@ -312,6 +312,7 @@ function initDatabase() {
   `);
 
   ensureSamplePhotos();
+  ensurePhotoGpsColumns();
   ensurePluviometryColumns();
   ensureReportSettingsColumns();
   ensureRdoColumns();
@@ -490,6 +491,17 @@ function ensureOccurrenceFlowTables() {
   // Foto reaproveitada do Registro Fotográfico: aponta para o registro de origem (mesmo arquivo).
   if (!photoCols.includes('source_photo_id')) db.exec('ALTER TABLE occurrence_photos ADD COLUMN source_photo_id INTEGER;');
   db.exec('CREATE INDEX IF NOT EXISTS idx_occ_photos_source ON occurrence_photos(source_photo_id);');
+}
+
+// Coordenadas da foto (mapa do Registro Fotográfico).
+// gps_source: EXIF (lida da foto), DEVICE (localização do aparelho no envio) ou MANUAL (marcada no mapa).
+// gps_checked = 1 quando o arquivo já foi lido em busca de GPS (recuperação das fotos antigas roda uma vez).
+function ensurePhotoGpsColumns() {
+  const cols = db.prepare("PRAGMA table_info('photos')").all().map((c) => c.name);
+  if (!cols.includes('latitude')) db.exec('ALTER TABLE photos ADD COLUMN latitude REAL;');
+  if (!cols.includes('longitude')) db.exec('ALTER TABLE photos ADD COLUMN longitude REAL;');
+  if (!cols.includes('gps_source')) db.exec("ALTER TABLE photos ADD COLUMN gps_source TEXT DEFAULT '';");
+  if (!cols.includes('gps_checked')) db.exec('ALTER TABLE photos ADD COLUMN gps_checked INTEGER DEFAULT 0;');
 }
 
 // Status usado quando o responsável devolve a ocorrência ao dono (bancos já existentes também recebem).
