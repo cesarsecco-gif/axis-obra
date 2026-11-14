@@ -284,6 +284,98 @@ test('número da folha do RDO é definido pelo servidor', async () => {
   assert.notEqual(a.data.folio_number, b.data.folio_number);
 });
 
+test('atividades recorrentes respeitam obra, agenda, vigência, lote e revisão antes de finalizar', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const encarregado = await login('joao@axisobra.com.br');
+  const fiscalCriado = await api('/api/users', {
+    method: 'POST', token: admin,
+    body: { name: 'Fiscal RDO teste', email: 'fiscal.rdo@exemplo.com', password: 'fiscal123', role: 'FISCAL', projectIds: [1] }
+  });
+  assert.equal(fiscalCriado.status, 201);
+  const fiscal = await login('fiscal.rdo@exemplo.com', 'fiscal123');
+
+  const semObra = await api('/api/rdo/recurring-activities?projectId=2', { token: encarregado });
+  assert.equal(semObra.status, 403);
+  const semPermissao = await api('/api/rdo/recurring-activities', {
+    method: 'POST', token: fiscal,
+    body: { project_id: 1, activity: 'Vigilância', days_of_week: [0] }
+  });
+  assert.equal(semPermissao.status, 403);
+
+  const invalida = await api('/api/rdo/recurring-activities', {
+    method: 'POST', token: admin,
+    body: { project_id: 1, activity: 'Vigilância', days_of_week: [7] }
+  });
+  assert.equal(invalida.status, 400);
+  const dataInvalida = await api('/api/rdo/recurring-activities', {
+    method: 'POST', token: admin,
+    body: { project_id: 1, activity: 'Vigilância', days_of_week: [0], valid_from: '2027-02-30' }
+  });
+  assert.equal(dataInvalida.status, 400);
+
+  const domingo = await api('/api/rdo/recurring-activities', {
+    method: 'POST', token: admin,
+    body: { project_id: 1, activity: 'Vigilância patrimonial', days_of_week: [0], valid_from: '2027-01-03', valid_to: '2027-01-31' }
+  });
+  assert.equal(domingo.status, 201);
+  const domingoEditado = await api(`/api/rdo/recurring-activities/${domingo.data.id}`, {
+    method: 'PUT', token: admin,
+    body: { project_id: 1, activity: 'Vigilância patrimonial', days_of_week: [0], valid_from: '2027-01-03', valid_to: '2027-01-31', active: true }
+  });
+  assert.equal(domingoEditado.status, 200);
+  assert.equal(domingoEditado.data.valid_to, '2027-01-31');
+  const feriado = await api('/api/rdo/recurring-activities', {
+    method: 'POST', token: admin,
+    body: { project_id: 1, activity: 'Plantão de feriado', days_of_week: [], applies_to_holidays: true, valid_from: '2027-01-01', valid_to: '2027-01-01' }
+  });
+  assert.equal(feriado.status, 201);
+
+  const domingoSugestao = await api('/api/rdo/by-date?projectId=1&date=2027-01-03', { token: admin });
+  assert.deepEqual(domingoSugestao.data.recurring_suggestions.map((item) => item.activity), ['Vigilância patrimonial']);
+  const sabadoSemSugestao = await api('/api/rdo/by-date?projectId=1&date=2027-01-02', { token: admin });
+  assert.deepEqual(sabadoSemSugestao.data.recurring_suggestions, []);
+  const depoisDaVigencia = await api('/api/rdo/by-date?projectId=1&date=2027-02-07', { token: admin });
+  assert.deepEqual(depoisDaVigencia.data.recurring_suggestions, []);
+  const feriadoSugestao = await api('/api/rdo/by-date?projectId=1&date=2027-01-01', { token: admin });
+  assert.deepEqual(feriadoSugestao.data.recurring_suggestions.map((item) => item.activity), ['Plantão de feriado']);
+  const feriadoInativo = await api(`/api/rdo/recurring-activities/${feriado.data.id}`, {
+    method: 'PUT', token: admin,
+    body: { project_id: 1, activity: 'Plantão de feriado', days_of_week: [], applies_to_holidays: true, valid_from: '2027-01-01', valid_to: '2027-01-01', active: false }
+  });
+  assert.equal(feriadoInativo.status, 200);
+  const semFeriadoAtivo = await api('/api/rdo/by-date?projectId=1&date=2027-01-01', { token: admin });
+  assert.deepEqual(semFeriadoAtivo.data.recurring_suggestions, []);
+  const excluido = await api(`/api/rdo/recurring-activities/${feriado.data.id}`, { method: 'DELETE', token: admin });
+  assert.equal(excluido.status, 200);
+
+  const batch = await api('/api/rdo/batch', {
+    method: 'POST', token: admin,
+    body: { project_id: 1, include_empty: true, fromDate: '2027-01-02', toDate: '2027-01-03' }
+  });
+  assert.equal(batch.status, 200);
+  assert.deepEqual(batch.data.created, ['2027-01-02', '2027-01-03']);
+  const loteDomingo = await api('/api/rdo/by-date?projectId=1&date=2027-01-03', { token: admin });
+  assert.deepEqual(loteDomingo.data.recurring_suggestions.map((item) => item.activity), ['Vigilância patrimonial']);
+
+  const finalizacaoPendente = await api('/api/rdo', {
+    method: 'POST', token: admin,
+    body: { project_id: 1, rdo_date: '2027-01-03', status: 'final' }
+  });
+  assert.equal(finalizacaoPendente.status, 409);
+  const revisado = await api('/api/rdo', {
+    method: 'POST', token: admin,
+    body: { project_id: 1, rdo_date: '2027-01-03', status: 'draft', recurring_suggestions: [], services_developed: ['Vigilância patrimonial'] }
+  });
+  assert.equal(revisado.status, 200);
+  assert.deepEqual(revisado.data.recurring_suggestions, []);
+  const finalizado = await api('/api/rdo', {
+    method: 'POST', token: admin,
+    body: { project_id: 1, rdo_date: '2027-01-03', status: 'final', recurring_suggestions: [], services_developed: ['Vigilância patrimonial'] }
+  });
+  assert.equal(finalizado.status, 200);
+  assert.equal(finalizado.data.status, 'final');
+});
+
 test('RDO mostra a precipitação do dia e acompanha a pluviometria até o clima ser ajustado à mão', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const date = '2026-07-15';

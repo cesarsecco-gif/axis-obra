@@ -316,6 +316,7 @@ function initDatabase() {
   ensurePluviometryColumns();
   ensureReportSettingsColumns();
   ensureRdoColumns();
+  ensureRdoRecurringActivitiesTable();
   ensureSignatoriesTable();
   ensureEmployeeColumns();
   ensureOccurrenceColumns();
@@ -641,7 +642,8 @@ function ensureRdoColumns() {
     // Situação do dia: TRABALHADO, PARCIAL ou PARALISADO, com motivo (CHUVA, FERIADO, ...) e detalhe
     ['day_status', "TEXT DEFAULT 'TRABALHADO'"],
     ['stoppage_reason', "TEXT DEFAULT ''"],
-    ['stoppage_detail', "TEXT DEFAULT ''"]
+    ['stoppage_detail', "TEXT DEFAULT ''"],
+    ['recurring_suggestions', "TEXT DEFAULT '[]'"]
   ];
   for (const [colName, colDef] of additions) {
     if (!cols.includes(colName)) {
@@ -652,6 +654,28 @@ function ensureRdoColumns() {
 
 // Responsáveis que assinam os relatórios de cada obra, com período de vigência.
 // valid_from vazio = desde o início da obra; valid_to vazio = atual.
+function ensureRdoRecurringActivitiesTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS rdo_recurring_activities (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL,
+      activity TEXT NOT NULL,
+      days_of_week TEXT NOT NULL DEFAULT '[]',
+      applies_to_holidays INTEGER NOT NULL DEFAULT 0,
+      valid_from TEXT DEFAULT '',
+      valid_to TEXT DEFAULT '',
+      active INTEGER NOT NULL DEFAULT 1,
+      created_by INTEGER,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_rdo_recurring_activities_project
+      ON rdo_recurring_activities(project_id, active);
+  `);
+}
+
 function ensureSignatoriesTable() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS project_signatories (
@@ -1270,4 +1294,3 @@ module.exports = {
   dataDir,
   uploadsDir
 };
-
