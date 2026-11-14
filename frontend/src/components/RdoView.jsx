@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, formatDateBR, can } from '../api';
 import MonthClosingModal from './MonthClosingModal';
+import RecurringRdoActivitiesModal from './RecurringRdoActivitiesModal';
 
 const WEEKDAYS = [
   { key: 0, label: 'DOM' },
@@ -357,6 +358,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     supervisor_notes: '',
     fiscal_notes: '',
     services_developed: [],
+    recurring_suggestions: [],
     status: 'draft',
     final_signature: '',
     finalized_at: '',
@@ -381,6 +383,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   });
   const [includeEmptyBatch, setIncludeEmptyBatch] = useState(false);
   const [batchLoading, setBatchLoading] = useState(false);
+  const [recurringActivitiesOpen, setRecurringActivitiesOpen] = useState(false);
 
   // Export Modal State
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -469,6 +472,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       setRdoData({
         ...data,
         services_developed: parsedServices,
+        recurring_suggestions: Array.isArray(data.recurring_suggestions) ? data.recurring_suggestions : [],
         weather_condition: data.weather_condition || 'BOM',
         status: data.status || 'draft'
       });
@@ -615,6 +619,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     if (rdoData.representative_present === undefined || rdoData.representative_present === null) {
       issues.push('Informe se o engenheiro preposto esteve presente na obra (SIM / NÃO).');
     }
+    if ((rdoData.recurring_suggestions || []).length > 0) {
+      issues.push('Revise as sugestões de atividades recorrentes: inclua ou ignore cada uma antes de finalizar.');
+    }
 
     const cleanLines = servicesLines.map((s) => String(s || '').trim()).filter(Boolean);
     const photoCount = rdoData.photos_count || 0;
@@ -662,6 +669,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         supervisor_notes: rdoData.supervisor_notes || rdoData.settings?.regional_superintendency || 'DER/PR SUPERINTENDÊNCIA REGIONAL NOROESTE',
         fiscal_notes: rdoData.fiscal_notes || '',
         services_developed: cleanServices,
+        recurring_suggestions: rdoData.recurring_suggestions || [],
         status: 'draft'
       };
 
@@ -675,6 +683,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         ...prev,
         ...res,
         services_developed: cleanServices,
+        recurring_suggestions: res.recurring_suggestions || [],
         status: 'draft'
       }));
 
@@ -819,6 +828,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         supervisor_notes: rdoData.supervisor_notes || '',
         fiscal_notes: rdoData.fiscal_notes || '',
         services_developed: cleanServices,
+        recurring_suggestions: rdoData.recurring_suggestions || [],
         status: newStatus,
         reopened_reason: reopenReason
       };
@@ -833,6 +843,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         ...prev,
         ...res,
         services_developed: cleanServices,
+        recurring_suggestions: res.recurring_suggestions || [],
         status: res.status || newStatus
       }));
 
@@ -1072,6 +1083,28 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       while (next.length < pages * 12) next.push('');
       return next;
     });
+  };
+  const resolveRecurringSuggestion = (suggestion, include) => {
+    if (isLocked) return;
+    if (include) {
+      const activity = String(suggestion.activity || suggestion.name || '').trim();
+      if (activity) {
+        setServicesLines((prev) => {
+          if (prev.some((line) => normService(line) === normService(activity))) return prev;
+          const next = [...prev];
+          const free = next.findIndex((line) => !String(line || '').trim());
+          if (free >= 0) next[free] = activity;
+          else next.push(activity);
+          return next;
+        });
+      }
+    }
+    setRdoData((prev) => ({
+      ...prev,
+      recurring_suggestions: (prev.recurring_suggestions || []).filter((item) =>
+        String(item.id ?? item.activity) !== String(suggestion.id ?? suggestion.activity)
+      )
+    }));
   };
   const [closingOpen, setClosingOpen] = useState(false);
 
@@ -1965,6 +1998,11 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
 
         {/* Global Batch & Export buttons */}
         <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
+          {canEditRdo && (
+            <button type="button" onClick={() => setRecurringActivitiesOpen(true)} className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-xs font-bold shadow-xs transition">
+              <CalendarDays className="w-4 h-4 text-violet-200" /> Atividades recorrentes
+            </button>
+          )}
           {canBatchRdo && (
           <button
             type="button"
@@ -2528,6 +2566,26 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             Abrir fechamento
           </button>
         </div>
+      )}
+
+      {dayExists && (rdoData.recurring_suggestions || []).length > 0 && (
+        <section className="rounded-xl border border-violet-200 bg-violet-50 p-4 space-y-3" aria-labelledby="recurring-suggestions-title">
+          <div>
+            <h3 id="recurring-suggestions-title" className="text-sm font-bold text-violet-950">Sugestões recorrentes para este dia</h3>
+            <p className="mt-1 text-xs text-violet-800">Ainda não são serviços confirmados. Para cada item, escolha incluir no RDO ou ignorar.</p>
+          </div>
+          <ul className="space-y-2">
+            {(rdoData.recurring_suggestions || []).map((suggestion, index) => (
+              <li key={suggestion.id ?? `${suggestion.activity}-${index}`} className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg border border-violet-200 bg-white p-3">
+                <span className="flex-1 text-xs font-semibold text-slate-800">{suggestion.activity || suggestion.name}</span>
+                <div className="flex gap-2">
+                  <button type="button" disabled={isLocked} onClick={() => resolveRecurringSuggestion(suggestion, true)} className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50">Incluir</button>
+                  <button type="button" disabled={isLocked} onClick={() => resolveRecurringSuggestion(suggestion, false)} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Ignorar</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {dayExists && (
@@ -3290,6 +3348,14 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
           }
         }}
       />
+      {recurringActivitiesOpen && (
+        <RecurringRdoActivitiesModal
+          projectId={targetProjectId}
+          projectLabel={`${currentProject.code || ''} — ${currentProject.name || 'Obra'}`}
+          onClose={() => setRecurringActivitiesOpen(false)}
+          onChanged={() => loadRdoForDate(currentDate, targetProjectId)}
+        />
+      )}
     </div>
   );
 }

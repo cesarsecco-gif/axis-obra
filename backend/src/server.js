@@ -3554,6 +3554,115 @@ const holidayDefaults = (date) => {
     : { day_status: 'TRABALHADO', stoppage_reason: '', stoppage_detail: '' };
 };
 
+function validIsoDate(value) {
+  if (!value) return true;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function normalizeActivitySchedule(body = {}) {
+  const activity = String(body.activity || '').trim();
+  const days = Array.isArray(body.days_of_week) ? [...new Set(body.days_of_week.map(Number))].sort() : null;
+  const validFrom = String(body.valid_from || '').trim();
+  const validTo = String(body.valid_to || '').trim();
+  if (!activity || activity.length > 160) return { error: 'Informe a atividade (máximo de 160 caracteres).' };
+  if (!days || days.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) {
+    return { error: 'Selecione pelo menos um dia da semana válido.' };
+  }
+  if (!validIsoDate(validFrom) || !validIsoDate(validTo)) return { error: 'Informe datas válidas no formato AAAA-MM-DD.' };
+  if (validFrom && validTo && validFrom > validTo) return { error: 'A data inicial deve ser anterior ou igual à data final.' };
+  return {
+    activity,
+    days,
+    appliesToHolidays: body.applies_to_holidays ? 1 : 0,
+    validFrom,
+    validTo,
+    active: body.active === undefined ? 1 : body.active ? 1 : 0
+  };
+}
+
+const parseRecurringSuggestions = (raw) => {
+  try {
+    const values = Array.isArray(raw) ? raw : JSON.parse(raw || '[]');
+    return Array.isArray(values) ? values.filter((item) => item && Number.isInteger(Number(item.id)) && String(item.activity || '').trim()) : [];
+  } catch {
+    return [];
+  }
+};
+
+function recurringActivitiesForDate(projectId, date) {
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+  const holiday = Boolean(nationalHoliday(date));
+  return db.prepare(`
+    SELECT id, activity, days_of_week, applies_to_holidays, valid_from, valid_to
+    FROM rdo_recurring_activities
+    WHERE project_id = ? AND active = 1
+      AND (valid_from = '' OR valid_from <= ?)
+      AND (valid_to = '' OR valid_to >= ?)
+    ORDER BY activity COLLATE NOCASE, id
+  `).all(Number(projectId), date, date).filter((row) => {
+    let days = [];
+    try { days = JSON.parse(row.days_of_week || '[]'); } catch { days = []; }
+    return days.includes(weekday) || (holiday && Number(row.applies_to_holidays));
+  }).map((row) => ({ id: Number(row.id), activity: row.activity }));
+}
+
+app.get('/api/rdo/recurring-activities', authenticate, (req, res) => {
+  const projectId = Number(req.query.projectId);
+  if (!projectId) return res.status(400).json({ error: 'Informe a obra.' });
+  if (!canUserAccessProject(req.user, projectId)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const items = db.prepare(`
+    SELECT id, project_id, activity, days_of_week, applies_to_holidays, valid_from, valid_to, active
+    FROM rdo_recurring_activities WHERE project_id = ? ORDER BY active DESC, activity COLLATE NOCASE, id
+  `).all(projectId).map((row) => {
+    let days = [];
+    try { days = JSON.parse(row.days_of_week || '[]'); } catch { days = []; }
+    return { ...row, days_of_week: days, applies_to_holidays: Boolean(row.applies_to_holidays), active: Boolean(row.active) };
+  });
+  res.json(items);
+});
+
+app.post('/api/rdo/recurring-activities', authenticate, (req, res) => {
+  const projectId = Number(req.body?.project_id);
+  if (!projectId) return res.status(400).json({ error: 'Informe a obra.' });
+  if (!can(req, 'RDO', 'edit')) return res.status(403).json({ error: 'Seu perfil não permite gerenciar atividades recorrentes do RDO.' });
+  if (!canUserAccessProject(req.user, projectId)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const item = normalizeActivitySchedule(req.body);
+  if (item.error) return res.status(400).json({ error: item.error });
+  const result = db.prepare(`
+    INSERT INTO rdo_recurring_activities (project_id, activity, days_of_week, applies_to_holidays, valid_from, valid_to, active, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(projectId, item.activity, JSON.stringify(item.days), item.appliesToHolidays, item.validFrom, item.validTo, item.active, req.user.id);
+  res.status(201).json({ id: Number(result.lastInsertRowid), project_id: projectId, activity: item.activity, days_of_week: item.days, applies_to_holidays: Boolean(item.appliesToHolidays), valid_from: item.validFrom, valid_to: item.validTo, active: Boolean(item.active) });
+});
+
+app.put('/api/rdo/recurring-activities/:id', authenticate, (req, res) => {
+  if (!can(req, 'RDO', 'edit')) return res.status(403).json({ error: 'Seu perfil não permite gerenciar atividades recorrentes do RDO.' });
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM rdo_recurring_activities WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Atividade recorrente não encontrada.' });
+  if (!canUserAccessProject(req.user, existing.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const item = normalizeActivitySchedule(req.body);
+  if (item.error) return res.status(400).json({ error: item.error });
+  db.prepare(`
+    UPDATE rdo_recurring_activities
+    SET activity = ?, days_of_week = ?, applies_to_holidays = ?, valid_from = ?, valid_to = ?, active = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(item.activity, JSON.stringify(item.days), item.appliesToHolidays, item.validFrom, item.validTo, item.active, id);
+  res.json({ id, project_id: Number(existing.project_id), activity: item.activity, days_of_week: item.days, applies_to_holidays: Boolean(item.appliesToHolidays), valid_from: item.validFrom, valid_to: item.validTo, active: Boolean(item.active) });
+});
+
+app.delete('/api/rdo/recurring-activities/:id', authenticate, (req, res) => {
+  if (!can(req, 'RDO', 'edit')) return res.status(403).json({ error: 'Seu perfil não permite gerenciar atividades recorrentes do RDO.' });
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT project_id FROM rdo_recurring_activities WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Atividade recorrente não encontrada.' });
+  if (!canUserAccessProject(req.user, existing.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  db.prepare('DELETE FROM rdo_recurring_activities WHERE id = ?').run(id);
+  res.json({ success: true });
+});
+
 // ----------------------------------------------------------------------------
 // FECHAMENTO DO MÊS (cópia congelada da emissão)
 // Mês fechado: as folhas e a reimpressão usam a cópia gravada, e nada do mês pode ser alterado
@@ -3606,7 +3715,10 @@ function applyClosure(rdo) {
   return { ...(frozen || rdo), settings: snap.settings || rdo.settings, month_closure: closureMeta(closure) };
 }
 
-const readRdo = (rdo) => applyClosure(withLiveRdo(rdo));
+const readRdo = (rdo) => {
+  const result = applyClosure(withLiveRdo(rdo));
+  return result ? { ...result, recurring_suggestions: parseRecurringSuggestions(result.recurring_suggestions) } : result;
+};
 
 const closedMonthError = (projectId, date) => {
   const c = getActiveClosure(projectId, monthOf(date));
@@ -3915,6 +4027,7 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
       photos_count: photos.length,
       available_photos: photos,
       suggested_services: autoServices,
+      recurring_suggestions: out.recurring_suggestions,
       pluviometry: out.month_closure ? out.pluviometry || null : pluv || null,
       settings: out.month_closure ? out.settings : settings
     });
@@ -3952,6 +4065,7 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
     supervisor_notes: settings.regional_superintendency || 'DER/PR SUPERINTENDÊNCIA REGIONAL NOROESTE',
     fiscal_notes: '',
     services_developed: JSON.stringify(autoServices),
+    recurring_suggestions: recurringActivitiesForDate(pid, date),
     photos_count: photos.length,
     available_photos: photos,
     suggested_services: autoServices,
@@ -4028,6 +4142,15 @@ app.post('/api/rdo', authenticate, (req, res) => {
 
   const existing = db.prepare('SELECT * FROM rdo_records WHERE project_id = ? AND rdo_date = ?').get(pid, rdo_date);
   const requestedStatus = status === 'final' ? 'final' : 'draft';
+  const submittedRecurringSuggestions = req.body?.recurring_suggestions;
+  const recurringSuggestions = submittedRecurringSuggestions === undefined
+    ? existing
+      ? parseRecurringSuggestions(existing.recurring_suggestions)
+      : recurringActivitiesForDate(pid, rdo_date)
+    : parseRecurringSuggestions(submittedRecurringSuggestions);
+  if (requestedStatus === 'final' && recurringSuggestions.length > 0) {
+    return res.status(409).json({ error: 'Revise as atividades recorrentes sugeridas: inclua as que ocorreram ou descarte as demais antes de finalizar.' });
+  }
   // Upsert: folha nova exige "criar"; folha existente exige "editar"
   if (!can(req, 'RDO', existing ? 'edit' : 'create')) {
     return res.status(403).json({ error: `Seu perfil não permite ${existing ? 'alterar' : 'cadastrar'} RDO.` });
@@ -4102,10 +4225,10 @@ app.post('/api/rdo', authenticate, (req, res) => {
       project_id, user_id, folio_number, rdo_date, weather_condition, weather_manual,
       day_status, stoppage_reason, stoppage_detail, work_code,
       work_force_count, work_force_sufficient, representative_engineer, representative_present,
-      contractor_notes, supervisor_notes, fiscal_notes, services_developed, status,
+      contractor_notes, supervisor_notes, fiscal_notes, services_developed, recurring_suggestions, status,
       final_signature, finalized_at, reopened_reason, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(project_id, rdo_date) DO UPDATE SET
       folio_number = excluded.folio_number,
       weather_condition = excluded.weather_condition,
@@ -4122,6 +4245,7 @@ app.post('/api/rdo', authenticate, (req, res) => {
       supervisor_notes = excluded.supervisor_notes,
       fiscal_notes = excluded.fiscal_notes,
       services_developed = excluded.services_developed,
+      recurring_suggestions = excluded.recurring_suggestions,
       status = excluded.status,
       final_signature = excluded.final_signature,
       finalized_at = excluded.finalized_at,
@@ -4146,6 +4270,7 @@ app.post('/api/rdo', authenticate, (req, res) => {
     supervisor_notes || '',
     fiscal_notes || '',
     servicesJson,
+    JSON.stringify(recurringSuggestions),
     requestedStatus,
     finalSignatureValue,
     finalizedAtValue,
@@ -4228,9 +4353,9 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
     INSERT INTO rdo_records (
       project_id, user_id, folio_number, rdo_date, weather_condition, work_code,
       work_force_count, work_force_sufficient, representative_engineer, representative_present,
-      contractor_notes, supervisor_notes, fiscal_notes, services_developed, status, updated_at,
+      contractor_notes, supervisor_notes, fiscal_notes, services_developed, recurring_suggestions, status, updated_at,
       day_status, stoppage_reason, stoppage_detail
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', CURRENT_TIMESTAMP, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', CURRENT_TIMESTAMP, ?, ?, ?)
   `);
 
   // Lote inteiro em uma transação: ou cria todas as folhas, ou nenhuma.
@@ -4250,6 +4375,7 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
         if (t) serviceSet.add(t);
       });
       const servicesList = [...serviceSet];
+      const recurringSuggestions = recurringActivitiesForDate(pid, date);
 
       const pluv = getDayPluviometry(pid, date);
       const autoWeather = suggestWeatherFromPluviometry(pluv, defaults.weather || 'BOM');
@@ -4276,6 +4402,7 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
         settings.regional_superintendency || 'DER/PR SUPERINTENDÊNCIA REGIONAL NOROESTE',
         '',
         JSON.stringify(servicesList),
+        JSON.stringify(recurringSuggestions),
         dayDefaults.day_status,
         dayDefaults.stoppage_reason,
         dayDefaults.stoppage_detail
