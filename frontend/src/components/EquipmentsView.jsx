@@ -11,7 +11,7 @@ import {
   Settings,
   Truck
 } from 'lucide-react';
-import { apiRequest, formatCurrency, formatDateBR } from '../api';
+import { apiRequest, can, formatCurrency, formatDateBR } from '../api';
 import SpreadsheetActions from './SpreadsheetImport';
 
 const CATEGORIES = [
@@ -32,7 +32,12 @@ const STATUS_CONFIG = {
   INDISPONIVEL: { label: 'Indisponível / Bloqueado', badge: 'bg-rose-100 text-rose-800 border-rose-300' }
 };
 
-export default function EquipmentsView({ projects, selectedProjectId, onRefreshDashboard }) {
+export default function EquipmentsView({ projects, selectedProjectId, currentUser, onRefreshDashboard }) {
+  const canCreate = can(currentUser, 'EQUIPMENTS', 'create');
+  const canEdit = can(currentUser, 'EQUIPMENTS', 'edit');
+  const canDelete = can(currentUser, 'EQUIPMENTS', 'delete');
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const plus15Iso = new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10);
   const [equipments, setEquipments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -188,7 +193,7 @@ export default function EquipmentsView({ projects, selectedProjectId, onRefreshD
             <div className="p-2 rounded-lg bg-cyan-500/10 text-cyan-600">
               <Wrench className="w-6 h-6" />
             </div>
-            <h2 className="text-xl font-bold text-slate-900">4. Cadastro de Equipamentos e Maquinário</h2>
+            <h2 className="text-xl font-bold text-slate-900">5. Cadastro de Equipamentos e Maquinário</h2>
           </div>
           <p className="text-sm text-slate-500 mt-1">
             Controle patrimonial e de locação de máquinas pesadas, gruas, betoneiras, manutenção preventiva e alocação em obras.
@@ -205,13 +210,15 @@ export default function EquipmentsView({ projects, selectedProjectId, onRefreshD
               if (onRefreshDashboard) onRefreshDashboard();
             }}
           />
-          <button
-            onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm shadow-sm transition"
-          >
-            <Plus className="w-4 h-4" />
-            Cadastrar Equipamento
-          </button>
+          {canCreate && (
+            <button
+              onClick={openCreateModal}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm shadow-sm transition"
+            >
+              <Plus className="w-4 h-4" />
+              Cadastrar Equipamento
+            </button>
+          )}
         </div>
       </div>
 
@@ -369,8 +376,18 @@ export default function EquipmentsView({ projects, selectedProjectId, onRefreshD
 
                       <td className="py-3.5 px-4 text-xs">
                         <div className="text-slate-600">Última: {formatDateBR(eq.last_maintenance)}</div>
-                        <div className="font-semibold text-slate-800 mt-0.5">
+                        <div
+                          className={`font-semibold mt-0.5 ${
+                            eq.status !== 'INDISPONIVEL' && eq.next_maintenance && eq.next_maintenance < todayIso
+                              ? 'text-rose-700'
+                              : eq.status !== 'INDISPONIVEL' && eq.next_maintenance && eq.next_maintenance <= plus15Iso
+                              ? 'text-amber-700'
+                              : 'text-slate-800'
+                          }`}
+                        >
                           Próxima: {formatDateBR(eq.next_maintenance)}
+                          {eq.status !== 'INDISPONIVEL' && eq.next_maintenance && eq.next_maintenance < todayIso && ' (Atrasada)'}
+                          {eq.status !== 'INDISPONIVEL' && eq.next_maintenance && eq.next_maintenance >= todayIso && eq.next_maintenance <= plus15Iso && ' (Próxima)'}
                         </div>
                       </td>
 
@@ -384,20 +401,24 @@ export default function EquipmentsView({ projects, selectedProjectId, onRefreshD
 
                       <td className="py-3.5 px-4 text-right">
                         <div className="inline-flex items-center gap-1">
-                          <button
-                            onClick={() => openEditModal(eq)}
-                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
-                            title="Editar equipamento"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleDelete(eq.id)}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                            title="Excluir equipamento"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {canEdit && (
+                            <button
+                              onClick={() => openEditModal(eq)}
+                              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
+                              title="Editar equipamento"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              onClick={() => handleDelete(eq.id)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                              title="Excluir equipamento"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

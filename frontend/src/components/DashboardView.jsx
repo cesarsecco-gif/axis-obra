@@ -11,15 +11,19 @@ import {
   Users,
   Calendar,
   MapPin,
-  ShieldCheck
+  ShieldCheck,
+  BellRing,
+  Clock,
+  CheckCircle2
 } from 'lucide-react';
-import { formatCurrency, formatDateBR } from '../api';
+import { can, formatDateBR } from '../api';
 
 export default function DashboardView({
   dashboard,
   currentUser,
   onNavigate,
-  onSelectProject
+  onSelectProject,
+  onOpenOccurrence
 }) {
   if (!dashboard) {
     return (
@@ -28,6 +32,21 @@ export default function DashboardView({
       </div>
     );
   }
+
+  const rdoStats = dashboard.rdoStats || {
+    total: 0,
+    finalCount: 0,
+    draftCount: 0,
+    currentMonth: '',
+    currentMonthFinalCount: 0,
+    currentMonthDraftCount: 0
+  };
+  const alerts = dashboard.alerts || {
+    expiringAso: [],
+    dueMaintenances: [],
+    overdueOccurrences: [],
+    myPendingOccurrencesCount: 0
+  };
 
   const kpis = [
     {
@@ -40,8 +59,11 @@ export default function DashboardView({
     },
     {
       title: '2. Diário de Obras (RDO)',
-      value: 'Padrão DER/PR',
-      subtitle: 'Sincronizado com Fotos & Clima',
+      value: `${rdoStats.finalCount} / ${rdoStats.total}`,
+      subtitle:
+        rdoStats.draftCount > 0
+          ? `${rdoStats.draftCount} folha(s) em rascunho`
+          : 'Todas as folhas finalizadas',
       icon: ClipboardList,
       color: 'bg-emerald-500/10 text-emerald-600',
       nav: 'RDO'
@@ -86,7 +108,20 @@ export default function DashboardView({
       color: 'bg-sky-500/10 text-sky-600',
       nav: 'PLUVIOMETRY'
     }
-  ];
+  ].filter((kpi) => can(currentUser, kpi.nav));
+
+  const visibleOverdueOcc = can(currentUser, 'OCCURRENCES') ? alerts.overdueOccurrences || [] : [];
+  const visibleExpiringAso = can(currentUser, 'EMPLOYEES') ? alerts.expiringAso || [] : [];
+  const visibleDueMaint = can(currentUser, 'EQUIPMENTS') ? alerts.dueMaintenances || [] : [];
+  const draftRdosThisMonth = can(currentUser, 'RDO') ? rdoStats.currentMonthDraftCount || 0 : 0;
+  const myPendingOcc = can(currentUser, 'OCCURRENCES') ? alerts.myPendingOccurrencesCount || 0 : 0;
+
+  const totalAlertItems =
+    visibleOverdueOcc.length +
+    visibleExpiringAso.length +
+    visibleDueMaint.length +
+    (draftRdosThisMonth > 0 ? 1 : 0) +
+    (myPendingOcc > 0 ? 1 : 0);
 
   return (
     <div className="space-y-6">
@@ -95,7 +130,7 @@ export default function DashboardView({
         <div className="space-y-1.5">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/30 text-amber-300 text-xs font-bold">
             <ShieldCheck className="w-3.5 h-3.5" />
-            Perfil Ativo: {currentUser?.role} • {currentUser?.crea_cft || 'Credencial Verificada'}
+            Perfil Ativo: {currentUser?.role_info?.name || currentUser?.role} • {currentUser?.crea_cft || 'Credencial Verificada'}
           </div>
           <h2 className="text-2xl font-bold tracking-tight">
             Painel de Controle — {currentUser?.name}
@@ -108,28 +143,34 @@ export default function DashboardView({
         </div>
 
         <div className="flex flex-wrap gap-2 shrink-0">
-          <button
-            onClick={() => onNavigate('PHOTOS')}
-            className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition"
-          >
-            + Nova Foto de Obra
-          </button>
-          <button
-            onClick={() => onNavigate('OCCURRENCES')}
-            className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold text-xs border border-white/15 transition"
-          >
-            + Registrar Ocorrência
-          </button>
-          <button
-            onClick={() => onNavigate('PLUVIOMETRY')}
-            className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold text-xs border border-white/15 transition"
-          >
-            + Lançar Pluviometria
-          </button>
+          {can(currentUser, 'PHOTOS', 'create') && (
+            <button
+              onClick={() => onNavigate('PHOTOS')}
+              className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition"
+            >
+              + Nova Foto de Obra
+            </button>
+          )}
+          {can(currentUser, 'OCCURRENCES', 'create') && (
+            <button
+              onClick={() => onNavigate('OCCURRENCES')}
+              className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold text-xs border border-white/15 transition"
+            >
+              + Registrar Ocorrência
+            </button>
+          )}
+          {can(currentUser, 'PLUVIOMETRY', 'create') && (
+            <button
+              onClick={() => onNavigate('PLUVIOMETRY')}
+              className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold text-xs border border-white/15 transition"
+            >
+              + Lançar Pluviometria
+            </button>
+          )}
         </div>
       </div>
 
-      {/* 6 Core Modules KPI Grid */}
+      {/* Modules KPI Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {kpis.map((kpi) => {
           const Icon = kpi.icon;
@@ -157,6 +198,160 @@ export default function DashboardView({
         })}
       </div>
 
+      {/* Central de Alertas Operacionais */}
+      {totalAlertItems === 0 ? (
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl px-5 py-3.5 flex items-center gap-3 text-emerald-900 text-xs font-semibold">
+          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+          <span>Tudo em dia — nenhum ASO vencendo, manutenção atrasada, RDO em rascunho no mês ou ocorrência vencida.</span>
+        </div>
+      ) : (
+        <div className="bg-white rounded-xl border border-amber-200 shadow-sm p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <BellRing className="w-5 h-5 text-amber-600" />
+              Central de Alertas Operacionais
+            </h3>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {myPendingOcc > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('OCCURRENCES')}
+                  className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold hover:bg-indigo-100 transition"
+                >
+                  {myPendingOcc} ocorrência(s) sob sua responsabilidade
+                </button>
+              )}
+              {draftRdosThisMonth > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('RDO')}
+                  className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-bold hover:bg-amber-100 transition"
+                >
+                  {draftRdosThisMonth} RDO(s) em rascunho neste mês
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* Ocorrências Atrasadas */}
+            {visibleOverdueOcc.length > 0 && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50/40 p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-rose-800 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    Ocorrências Vencidas ({visibleOverdueOcc.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('OCCURRENCES')}
+                    className="text-[11px] font-bold text-rose-700 hover:underline"
+                  >
+                    Abrir →
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  {visibleOverdueOcc.slice(0, 4).map((oc) => (
+                    <button
+                      key={oc.id}
+                      type="button"
+                      onClick={() =>
+                        onOpenOccurrence ? onOpenOccurrence(oc.id, oc.project_id) : onNavigate('OCCURRENCES')
+                      }
+                      className="w-full text-left bg-white hover:bg-rose-50 px-2.5 py-2 rounded-lg border border-rose-100 transition"
+                    >
+                      <div className="text-xs font-bold text-slate-900 line-clamp-1">
+                        #{oc.id} {oc.title}
+                      </div>
+                      <div className="text-[11px] text-rose-700 flex items-center justify-between mt-0.5">
+                        <span>{oc.project_code}</span>
+                        <span className="font-semibold">Prazo: {formatDateBR(oc.due_date)}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* ASO Vencido / Vencendo em 30 dias */}
+            {visibleExpiringAso.length > 0 && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+                    <HardHat className="w-3.5 h-3.5" />
+                    ASO Vencido / 30 dias ({visibleExpiringAso.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('EMPLOYEES')}
+                    className="text-[11px] font-bold text-amber-800 hover:underline"
+                  >
+                    Ver equipe →
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  {visibleExpiringAso.slice(0, 4).map((emp) => (
+                    <div
+                      key={emp.id}
+                      onClick={() => onNavigate('EMPLOYEES')}
+                      className="bg-white hover:bg-amber-50 px-2.5 py-2 rounded-lg border border-amber-100 cursor-pointer transition"
+                    >
+                      <div className="text-xs font-bold text-slate-900 line-clamp-1">{emp.name}</div>
+                      <div className="text-[11px] flex items-center justify-between mt-0.5">
+                        <span className="text-slate-500">{emp.project_code || emp.role}</span>
+                        <span className={emp.expired ? 'font-bold text-rose-700' : 'font-semibold text-amber-800'}>
+                          {emp.expired ? 'Vencido: ' : 'Vence: '}
+                          {formatDateBR(emp.aso_expiry)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Manutenções Preventivas */}
+            {visibleDueMaint.length > 0 && (
+              <div className="rounded-xl border border-cyan-200 bg-cyan-50/40 p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-cyan-900 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" />
+                    Manutenção Preventiva ({visibleDueMaint.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('EQUIPMENTS')}
+                    className="text-[11px] font-bold text-cyan-800 hover:underline"
+                  >
+                    Ver parque →
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  {visibleDueMaint.slice(0, 4).map((eq) => (
+                    <div
+                      key={eq.id}
+                      onClick={() => onNavigate('EQUIPMENTS')}
+                      className="bg-white hover:bg-cyan-50 px-2.5 py-2 rounded-lg border border-cyan-100 cursor-pointer transition"
+                    >
+                      <div className="text-xs font-bold text-slate-900 line-clamp-1">
+                        {eq.code} — {eq.name}
+                      </div>
+                      <div className="text-[11px] flex items-center justify-between mt-0.5">
+                        <span className="text-slate-500">{eq.project_code || 'Pátio'}</span>
+                        <span className={eq.overdue ? 'font-bold text-rose-700' : 'font-semibold text-cyan-800'}>
+                          {eq.overdue ? 'Atrasada: ' : 'Prevista: '}
+                          {formatDateBR(eq.next_maintenance)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Accessible Obras Overview */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
         <div className="flex items-center justify-between">
@@ -166,13 +361,15 @@ export default function DashboardView({
               Clique em uma obra para filtrar todo o sistema ou gerencie os vínculos de usuários
             </p>
           </div>
-          <button
-            onClick={() => onNavigate('PROJECTS')}
-            className="text-xs font-bold text-amber-600 hover:text-amber-700 inline-flex items-center gap-1"
-          >
-            Gerenciar Obras por Usuário
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          {can(currentUser, 'PROJECTS') && (
+            <button
+              onClick={() => onNavigate('PROJECTS')}
+              className="text-xs font-bold text-amber-600 hover:text-amber-700 inline-flex items-center gap-1"
+            >
+              Gerenciar Obras
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -245,136 +442,147 @@ export default function DashboardView({
       {/* Bottom Split: Recent Photos + Recent Occurrences & Pluviometry */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Recent Photos */}
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Camera className="w-4 h-4 text-amber-600" />
-              Últimos Registros Fotográficos
-            </h3>
-            <button
-              onClick={() => onNavigate('PHOTOS')}
-              className="text-xs font-bold text-amber-600 hover:text-amber-700"
-            >
-              Ver Galeria Completa →
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {(dashboard.recentPhotos || []).map((photo) => (
-              <div
-                key={photo.id}
+        {can(currentUser, 'PHOTOS') && (
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Camera className="w-4 h-4 text-amber-600" />
+                Últimos Registros Fotográficos
+              </h3>
+              <button
                 onClick={() => onNavigate('PHOTOS')}
-                className="group rounded-xl border border-slate-200 overflow-hidden cursor-pointer hover:border-amber-400 transition"
+                className="text-xs font-bold text-amber-600 hover:text-amber-700"
               >
-                <div className="h-32 bg-slate-900 relative overflow-hidden">
-                  <img
-                    src={photo.image_url}
-                    alt={photo.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition"
-                  />
-                  <span className="absolute top-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500 text-slate-950">
-                    {photo.stage}
-                  </span>
-                </div>
-                <div className="p-2.5">
-                  <div className="text-xs font-bold text-slate-900 line-clamp-1">{photo.title}</div>
-                  <div className="text-[11px] text-slate-500 flex items-center justify-between mt-1">
-                    <span>{photo.project_code}</span>
-                    <span>{formatDateBR(photo.taken_at)}</span>
+                Ver Galeria Completa →
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {(dashboard.recentPhotos || []).map((photo) => (
+                <div
+                  key={photo.id}
+                  onClick={() => onNavigate('PHOTOS')}
+                  className="group rounded-xl border border-slate-200 overflow-hidden cursor-pointer hover:border-amber-400 transition"
+                >
+                  <div className="h-32 bg-slate-900 relative overflow-hidden">
+                    <img
+                      src={photo.image_url}
+                      alt={photo.title}
+                      className="w-full h-full object-cover group-hover:scale-105 transition"
+                    />
+                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500 text-slate-950">
+                      {photo.stage}
+                    </span>
+                  </div>
+                  <div className="p-2.5">
+                    <div className="text-xs font-bold text-slate-900 line-clamp-1">{photo.title}</div>
+                    <div className="text-[11px] text-slate-500 flex items-center justify-between mt-1">
+                      <span>{photo.project_code}</span>
+                      <span>{formatDateBR(photo.taken_at)}</span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Recent Occurrences & Pluviometry */}
         <div className="space-y-6">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600" />
-                Últimas Ocorrências de Campo
-              </h3>
-              <button
-                onClick={() => onNavigate('OCCURRENCES')}
-                className="text-xs font-bold text-amber-600 hover:text-amber-700"
-              >
-                Ver Todas →
-              </button>
-            </div>
+          {can(currentUser, 'OCCURRENCES') && (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600" />
+                  Últimas Ocorrências de Campo
+                </h3>
+                <button
+                  onClick={() => onNavigate('OCCURRENCES')}
+                  className="text-xs font-bold text-amber-600 hover:text-amber-700"
+                >
+                  Ver Todas →
+                </button>
+              </div>
 
-            <div className="divide-y divide-slate-100">
-              {(dashboard.recentOccurrences || []).slice(0, 3).map((occ) => (
-                <div key={occ.id} className="py-2.5 flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          occ.severity === 'ALTA' || occ.severity === 'CRITICA'
-                            ? 'bg-rose-100 text-rose-800'
-                            : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        {occ.severity}
-                      </span>
-                      <span className="text-xs font-bold text-slate-900 line-clamp-1">{occ.title}</span>
-                    </div>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      {occ.project_code} • {formatDateBR(occ.occurrence_date)} • Resp: {occ.responsible}
-                    </p>
-                  </div>
-                  <span
-                    className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-bold ${
-                      occ.status === 'RESOLVIDA'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-amber-50 text-amber-800 border border-amber-200'
-                    }`}
+              <div className="divide-y divide-slate-100">
+                {(dashboard.recentOccurrences || []).slice(0, 3).map((occ) => (
+                  <div
+                    key={occ.id}
+                    onClick={() =>
+                      onOpenOccurrence ? onOpenOccurrence(occ.id, occ.project_id) : onNavigate('OCCURRENCES')
+                    }
+                    className="py-2.5 flex items-start justify-between gap-3 cursor-pointer hover:bg-slate-50 -mx-2 px-2 rounded-lg transition"
                   >
-                    {occ.status}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <CloudRain className="w-4 h-4 text-sky-600" />
-                Boletim Pluviométrico Recente
-              </h3>
-              <button
-                onClick={() => onNavigate('PLUVIOMETRY')}
-                className="text-xs font-bold text-amber-600 hover:text-amber-700"
-              >
-                Ver Histórico →
-              </button>
-            </div>
-
-            <div className="divide-y divide-slate-100">
-              {(dashboard.recentPluviometry || []).slice(0, 3).map((pl) => (
-                <div key={pl.id} className="py-2 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2">
-                    <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                    <span className="font-bold text-slate-800">{formatDateBR(pl.record_date)}</span>
-                    <span className="text-slate-500">({pl.project_code})</span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-slate-600">
-                      M: <strong>{pl.morning_weather}</strong> / T: <strong>{pl.afternoon_weather}</strong>
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-700 font-bold border border-sky-200">
-                      {Number(pl.rainfall_mm || 0).toFixed(1)} mm
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            occ.severity === 'ALTA' || occ.severity === 'CRITICA'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {occ.severity}
+                        </span>
+                        <span className="text-xs font-bold text-slate-900 line-clamp-1">{occ.title}</span>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {occ.project_code} • {formatDateBR(occ.occurrence_date)} • Resp: {occ.responsible}
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-bold ${
+                        occ.status === 'RESOLVIDA'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-50 text-amber-800 border border-amber-200'
+                      }`}
+                    >
+                      {occ.status}
                     </span>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
+          )}
+
+          {can(currentUser, 'PLUVIOMETRY') && (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <CloudRain className="w-4 h-4 text-sky-600" />
+                  Boletim Pluviométrico Recente
+                </h3>
+                <button
+                  onClick={() => onNavigate('PLUVIOMETRY')}
+                  className="text-xs font-bold text-amber-600 hover:text-amber-700"
+                >
+                  Ver Histórico →
+                </button>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {(dashboard.recentPluviometry || []).slice(0, 3).map((pl) => (
+                  <div key={pl.id} className="py-2 flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-2">
+                      <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                      <span className="font-bold text-slate-800">{formatDateBR(pl.record_date)}</span>
+                      <span className="text-slate-500">({pl.project_code})</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="text-slate-600">
+                        M: <strong>{pl.morning_weather}</strong> / T: <strong>{pl.afternoon_weather}</strong>
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-700 font-bold border border-sky-200">
+                        {Number(pl.rainfall_mm || 0).toFixed(1)} mm
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>
   );
 }
-

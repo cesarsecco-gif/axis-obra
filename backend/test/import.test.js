@@ -72,9 +72,19 @@ before(async () => {
   throw new Error(`Servidor não iniciou:\n${serverLog}`);
 });
 
-after(() => {
-  if (server) server.kill();
-  if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+after(async () => {
+  if (server) {
+    const exitPromise = new Promise((resolve) => server.once('exit', resolve));
+    server.kill();
+    await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 2000))]);
+  }
+  if (tmpDir) {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      /* ignora lock transitório no Windows ao encerrar o processo de teste */
+    }
+  }
 });
 
 

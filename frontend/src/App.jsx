@@ -16,7 +16,8 @@ import {
   X,
   KeyRound,
   Eye,
-  CheckCircle2
+  CheckCircle2,
+  WifiOff
 } from 'lucide-react';
 import {
   apiRequest,
@@ -68,6 +69,18 @@ export default function App() {
   const [dashboardData, setDashboardData] = useState(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [isOffline, setIsOffline] = useState(() => (typeof navigator !== 'undefined' ? !navigator.onLine : false));
+
+  useEffect(() => {
+    const goOffline = () => setIsOffline(true);
+    const goOnline = () => setIsOffline(false);
+    window.addEventListener('offline', goOffline);
+    window.addEventListener('online', goOnline);
+    return () => {
+      window.removeEventListener('offline', goOffline);
+      window.removeEventListener('online', goOnline);
+    };
+  }, []);
 
   const loadWorkspaceData = useCallback(
     async (projectIdOverride) => {
@@ -484,6 +497,14 @@ export default function App() {
 
         {/* Page Body */}
         <main className="flex-1 p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-7xl w-full mx-auto min-w-0">
+          {isOffline && (
+            <div className="mb-4 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold flex items-center gap-2.5 shadow-2xs">
+              <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Você está sem conexão com a internet. Os dados exibidos podem estar desatualizados e novos envios precisam de sinal para serem gravados no servidor.
+              </span>
+            </div>
+          )}
           <Suspense fallback={moduleFallback}>
           {currentNav === 'DASHBOARD' && (
             <DashboardView
@@ -491,6 +512,7 @@ export default function App() {
               currentUser={currentUser}
               onNavigate={(nav) => setActiveNav(nav)}
               onSelectProject={(pid) => setSelectedProjectId(pid)}
+              onOpenOccurrence={openOccurrenceFromAlert}
             />
           )}
 
@@ -527,6 +549,7 @@ export default function App() {
             <EmployeesView
               projects={projects}
               selectedProjectId={selectedProjectId}
+              currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}
             />
           )}
@@ -535,6 +558,7 @@ export default function App() {
             <EquipmentsView
               projects={projects}
               selectedProjectId={selectedProjectId}
+              currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}
             />
           )}
@@ -556,6 +580,7 @@ export default function App() {
             <PluviometryView
               projects={projects}
               selectedProjectId={selectedProjectId}
+              currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}
             />
           )}

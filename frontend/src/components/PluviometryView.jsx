@@ -24,7 +24,7 @@ import {
   Sliders,
   CheckCircle2
 } from 'lucide-react';
-import { apiRequest, formatDateBR } from '../api';
+import { apiRequest, can, formatDateBR } from '../api';
 
 const WEATHER_OPTIONS = [
   { value: 'SOL', label: 'Sol / Tempo Bom', icon: Sun, badge: 'bg-amber-100 text-amber-800 border-amber-300' },
@@ -397,7 +397,11 @@ function parseInmetCsvText(rawText) {
   return Array.from(byDate.values()).sort((a, b) => a.record_date.localeCompare(b.record_date));
 }
 
-export default function PluviometryView({ projects, selectedProjectId, onRefreshDashboard }) {
+export default function PluviometryView({ projects, selectedProjectId, currentUser, onRefreshDashboard }) {
+  const canCreate = can(currentUser, 'PLUVIOMETRY', 'create');
+  const canEdit = can(currentUser, 'PLUVIOMETRY', 'edit');
+  const canDelete = can(currentUser, 'PLUVIOMETRY', 'delete');
+  const canImportInmet = can(currentUser, 'PLUVIOMETRY', 'import_inmet');
   const [records, setRecords] = useState([]);
   const [reportSettings, setReportSettings] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -1537,7 +1541,7 @@ export default function PluviometryView({ projects, selectedProjectId, onRefresh
             <div className="p-2 rounded-lg bg-sky-500/10 text-sky-600">
               <CloudRain className="w-6 h-6" />
             </div>
-            <h2 className="text-xl font-bold text-slate-900">6. Registro de Pluviometria e Análise INMET</h2>
+            <h2 className="text-xl font-bold text-slate-900">7. Registro de Pluviometria e Análise INMET</h2>
           </div>
           <p className="text-sm text-slate-500 mt-1">
             Importação direta de CSV do INMET, gráfico de precipitação diária e acumulada, distribuição por classe, Top 5 e exportação PDF/Excel.
@@ -1545,14 +1549,16 @@ export default function PluviometryView({ projects, selectedProjectId, onRefresh
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={openImportModal}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold text-xs shadow-sm transition"
-          >
-            <Sparkles className="w-4 h-4 text-amber-300" />
-            Importar / Gerar Dados INMET
-          </button>
+          {canImportInmet && (
+            <button
+              type="button"
+              onClick={openImportModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold text-xs shadow-sm transition"
+            >
+              <Sparkles className="w-4 h-4 text-amber-300" />
+              Importar / Gerar Dados INMET
+            </button>
+          )}
 
           <button
             type="button"
@@ -1572,14 +1578,16 @@ export default function PluviometryView({ projects, selectedProjectId, onRefresh
             Relatório PDF
           </button>
 
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-sm transition"
-          >
-            <Plus className="w-4 h-4" />
-            Novo Registro Manual
-          </button>
+          {canCreate && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-sm transition"
+            >
+              <Plus className="w-4 h-4" />
+              Novo Registro Manual
+            </button>
+          )}
         </div>
       </div>
 
@@ -2005,20 +2013,24 @@ export default function PluviometryView({ projects, selectedProjectId, onRefresh
 
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1">
-                          <button
-                            onClick={() => openEditModal(rec)}
-                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
-                            title="Editar medição"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleDelete(rec.id)}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                            title="Excluir medição"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {canEdit && (
+                            <button
+                              onClick={() => openEditModal(rec)}
+                              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
+                              title="Editar medição"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              onClick={() => handleDelete(rec.id)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                              title="Excluir medição"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

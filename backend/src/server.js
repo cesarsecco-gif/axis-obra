@@ -513,7 +513,7 @@ app.post('/api/auth/stop-impersonation', authenticate, (req, res) => {
   res.json(buildSessionResponse(original));
 });
 
-// Backup do banco de dados (somente ADMIN)
+// Backup do banco de dados (somente ADMIN / permissão SETTINGS:backup)
 app.get('/api/admin/backup', authenticate, (_req, res) => {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const tmpFile = path.join(dataDir, `backup-${stamp}-${crypto.randomBytes(3).toString('hex')}.db`);
@@ -526,6 +526,49 @@ app.get('/api/admin/backup', authenticate, (_req, res) => {
     fs.unlink(tmpFile, () => {});
     res.status(500).json({ error: `Falha ao gerar backup: ${err.message}` });
   }
+});
+
+// Backup completo (banco SQLite + pasta de fotos/uploads em um único arquivo .zip)
+app.get('/api/admin/backup-full', authenticate, (_req, res) => {
+  let archiver;
+  try {
+    archiver = require('archiver');
+  } catch {
+    return res.status(500).json({ error: 'Biblioteca de compactação (archiver) indisponível no servidor.' });
+  }
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const tmpDb = path.join(dataDir, `backup-full-${stamp}-${crypto.randomBytes(3).toString('hex')}.db`);
+  const cleanup = () => fs.unlink(tmpDb, () => {});
+
+  try {
+    db.exec(`VACUUM INTO '${tmpDb.replace(/'/g, "''")}'`);
+  } catch (err) {
+    cleanup();
+    return res.status(500).json({ error: `Falha ao gerar cópia do banco: ${err.message}` });
+  }
+
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="axis_obra_backup_completo_${stamp}.zip"`);
+
+  const archive = archiver('zip', { zlib: { level: 6 } });
+  archive.on('error', (err) => {
+    cleanup();
+    if (!res.headersSent) {
+      res.status(500).json({ error: `Falha ao compactar backup: ${err.message}` });
+    } else {
+      res.end();
+    }
+  });
+  res.on('close', cleanup);
+  res.on('finish', cleanup);
+
+  archive.pipe(res);
+  archive.file(tmpDb, { name: 'axis_obra.db' });
+  if (fs.existsSync(uploadsDir)) {
+    archive.directory(uploadsDir, 'uploads');
+  }
+  archive.finalize();
 });
 
 // ============================================================================
@@ -666,6 +709,81 @@ app.get('/api/dashboard', authenticate, (req, res) => {
     `)
     .all(...targetProjectIds);
 
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const currentMonth = todayIso.slice(0, 7);
+  const plus30 = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const plus15 = new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10);
+
+  const rdoTotals = db
+    .prepare(`
+      SELECT
+        COUNT(*) as total,
+        SUM(CASE WHEN status = 'final' THEN 1 ELSE 0 END) as finalCount,
+        SUM(CASE WHEN status != 'final' THEN 1 ELSE 0 END) as draftCount,
+        SUM(CASE WHEN substr(rdo_date, 1, 7) = ? AND status = 'final' THEN 1 ELSE 0 END) as currentMonthFinalCount,
+        SUM(CASE WHEN substr(rdo_date, 1, 7) = ? AND status != 'final' THEN 1 ELSE 0 END) as currentMonthDraftCount
+      FROM rdo_records
+      WHERE project_id IN (${placeholders})
+    `)
+    .get(currentMonth, currentMonth, ...targetProjectIds);
+
+  const expiringAso = db
+    .prepare(`
+      SELECT e.id, e.name, e.role, e.aso_expiry, p.code as project_code, p.name as project_name
+      FROM employees e
+      LEFT JOIN projects p ON p.id = e.project_id
+      WHERE e.project_id IN (${placeholders})
+        AND e.status = 'ATIVO'
+        AND e.aso_expiry IS NOT NULL
+        AND trim(e.aso_expiry) != ''
+        AND substr(e.aso_expiry, 1, 10) <= ?
+      ORDER BY e.aso_expiry ASC
+      LIMIT 10
+    `)
+    .all(...targetProjectIds, plus30)
+    .map((row) => ({ ...row, expired: String(row.aso_expiry).slice(0, 10) < todayIso }));
+
+  const dueMaintenances = db
+    .prepare(`
+      SELECT eq.id, eq.code, eq.name, eq.status, eq.next_maintenance, p.code as project_code, p.name as project_name
+      FROM equipments eq
+      LEFT JOIN projects p ON p.id = eq.project_id
+      WHERE eq.project_id IN (${placeholders})
+        AND eq.status != 'INDISPONIVEL'
+        AND eq.next_maintenance IS NOT NULL
+        AND trim(eq.next_maintenance) != ''
+        AND substr(eq.next_maintenance, 1, 10) <= ?
+      ORDER BY eq.next_maintenance ASC
+      LIMIT 10
+    `)
+    .all(...targetProjectIds, plus15)
+    .map((row) => ({ ...row, overdue: String(row.next_maintenance).slice(0, 10) < todayIso }));
+
+  const overdueOccurrences = db
+    .prepare(`
+      SELECT oc.id, oc.title, oc.severity, oc.status, oc.due_date, oc.project_id, p.code as project_code
+      FROM occurrences oc
+      JOIN projects p ON p.id = oc.project_id
+      WHERE oc.project_id IN (${placeholders})
+        AND oc.status != 'RESOLVIDA'
+        AND oc.due_date IS NOT NULL
+        AND trim(oc.due_date) != ''
+        AND substr(oc.due_date, 1, 10) < ?
+      ORDER BY oc.due_date ASC
+      LIMIT 10
+    `)
+    .all(...targetProjectIds, todayIso);
+
+  const myPendingOccurrencesCount = db
+    .prepare(`
+      SELECT COUNT(*) as c
+      FROM occurrences
+      WHERE project_id IN (${placeholders})
+        AND status != 'RESOLVIDA'
+        AND assigned_to = ?
+    `)
+    .get(...targetProjectIds, req.user.id).c;
+
   res.json({
     projectsCount: projectsSummary.length,
     employeesCount,
@@ -677,6 +795,20 @@ app.get('/api/dashboard', authenticate, (req, res) => {
     criticalOccurrencesCount,
     totalRainfallMm: Number(rainStats.totalMm.toFixed(1)),
     totalHoursLostRain: Number(rainStats.totalHours.toFixed(1)),
+    rdoStats: {
+      total: Number(rdoTotals?.total || 0),
+      finalCount: Number(rdoTotals?.finalCount || 0),
+      draftCount: Number(rdoTotals?.draftCount || 0),
+      currentMonth,
+      currentMonthFinalCount: Number(rdoTotals?.currentMonthFinalCount || 0),
+      currentMonthDraftCount: Number(rdoTotals?.currentMonthDraftCount || 0)
+    },
+    alerts: {
+      expiringAso,
+      dueMaintenances,
+      overdueOccurrences,
+      myPendingOccurrencesCount
+    },
     recentPhotos,
     recentOccurrences,
     recentPluviometry,

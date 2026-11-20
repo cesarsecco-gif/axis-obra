@@ -187,7 +187,7 @@ const ROUTE_RULES = [
   { method: 'GET', re: /^\/api\/projects$/, open: true },
   { re: /^\/api\/auth\//, open: true },
 
-  { re: /^\/api\/admin\/backup$/, module: 'SETTINGS', action: 'backup' },
+  { re: /^\/api\/admin\/backup(-full)?$/, module: 'SETTINGS', action: 'backup' },
   { re: /^\/api\/roles/, module: 'SETTINGS', action: 'manage_roles' },
   { method: 'POST', re: /^\/api\/occurrence-params\/reset$/, module: 'SETTINGS', action: 'edit' },
   { re: /^\/api\/(report-settings|occurrence-params)/, module: 'SETTINGS' },

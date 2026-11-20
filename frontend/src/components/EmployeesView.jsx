@@ -12,7 +12,7 @@ import {
   Users,
   Briefcase
 } from 'lucide-react';
-import { apiRequest, formatCurrency, formatDateBR } from '../api';
+import { apiRequest, can, formatCurrency, formatDateBR } from '../api';
 import SpreadsheetActions from './SpreadsheetImport';
 
 const COMMON_ROLES = [
@@ -38,7 +38,12 @@ const STATUS_BADGES = {
   INATIVO: 'bg-slate-100 text-slate-600 border-slate-300'
 };
 
-export default function EmployeesView({ projects, selectedProjectId, onRefreshDashboard }) {
+export default function EmployeesView({ projects, selectedProjectId, currentUser, onRefreshDashboard }) {
+  const canCreate = can(currentUser, 'EMPLOYEES', 'create');
+  const canEdit = can(currentUser, 'EMPLOYEES', 'edit');
+  const canDelete = can(currentUser, 'EMPLOYEES', 'delete');
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const plus30Iso = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
   const [employees, setEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -188,7 +193,7 @@ export default function EmployeesView({ projects, selectedProjectId, onRefreshDa
             <div className="p-2 rounded-lg bg-indigo-500/10 text-indigo-600">
               <HardHat className="w-6 h-6" />
             </div>
-            <h2 className="text-xl font-bold text-slate-900">3. Cadastro de Funcionários e Efetivo de Obra</h2>
+            <h2 className="text-xl font-bold text-slate-900">4. Cadastro de Funcionários e Efetivo de Obra</h2>
           </div>
           <p className="text-sm text-slate-500 mt-1">
             Gestão de colaboradores próprios (CLT) e empreiteiras terceirizadas, funções, ASO, NRs e alocação por obra.
@@ -205,13 +210,15 @@ export default function EmployeesView({ projects, selectedProjectId, onRefreshDa
               if (onRefreshDashboard) onRefreshDashboard();
             }}
           />
-          <button
-            onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm shadow-sm transition"
-          >
-            <Plus className="w-4 h-4" />
-            Cadastrar Funcionário
-          </button>
+          {canCreate && (
+            <button
+              onClick={openCreateModal}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm shadow-sm transition"
+            >
+              <Plus className="w-4 h-4" />
+              Cadastrar Funcionário
+            </button>
+          )}
         </div>
       </div>
 
@@ -376,8 +383,18 @@ export default function EmployeesView({ projects, selectedProjectId, onRefreshDa
                         <ShieldCheck className="w-3.5 h-3.5" />
                         {emp.nr_certifications || 'NR-18'}
                       </div>
-                      <div className="text-xs text-slate-500 mt-0.5">
+                      <div
+                        className={`text-xs mt-0.5 ${
+                          emp.status === 'ATIVO' && emp.aso_expiry && emp.aso_expiry < todayIso
+                            ? 'font-bold text-rose-700'
+                            : emp.status === 'ATIVO' && emp.aso_expiry && emp.aso_expiry <= plus30Iso
+                            ? 'font-semibold text-amber-700'
+                            : 'text-slate-500'
+                        }`}
+                      >
                         Validade ASO: {formatDateBR(emp.aso_expiry)}
+                        {emp.status === 'ATIVO' && emp.aso_expiry && emp.aso_expiry < todayIso && ' (Vencido)'}
+                        {emp.status === 'ATIVO' && emp.aso_expiry && emp.aso_expiry >= todayIso && emp.aso_expiry <= plus30Iso && ' (Vence em breve)'}
                       </div>
                     </td>
 
@@ -397,20 +414,24 @@ export default function EmployeesView({ projects, selectedProjectId, onRefreshDa
 
                     <td className="py-3.5 px-4 text-right">
                       <div className="inline-flex items-center gap-1">
-                        <button
-                          onClick={() => openEditModal(emp)}
-                          className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
-                          title="Editar funcionário"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(emp.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                          title="Excluir funcionário"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {canEdit && (
+                          <button
+                            onClick={() => openEditModal(emp)}
+                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
+                            title="Editar funcionário"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            onClick={() => handleDelete(emp.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                            title="Excluir funcionário"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

@@ -117,6 +117,10 @@ function cleanFileNameToTitle(filename) {
 }
 
 export default function PhotosView({ projects, selectedProjectId, onRefreshDashboard, currentUser, onOpenOccurrence }) {
+  const canCreatePhoto = can(currentUser, 'PHOTOS', 'create');
+  const canEditPhoto = can(currentUser, 'PHOTOS', 'edit');
+  const canDeletePhoto = can(currentUser, 'PHOTOS', 'delete');
+  const canExportPhoto = can(currentUser, 'PHOTOS', 'export');
   // Usar fotos em ocorrências: quem pode abrir ou editar ocorrências (o servidor também confere)
   const canCreateOcc = can(currentUser, 'OCCURRENCES', 'create');
   const canEditOcc = can(currentUser, 'OCCURRENCES', 'edit');
@@ -999,17 +1003,19 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                 <AlertTriangle className="w-4 h-4" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                openEditModal(photo);
-              }}
-              className="p-2 rounded-lg bg-slate-900/75 text-white hover:bg-amber-500 hover:text-slate-950 transition"
-              title="Editar registro fotográfico"
-            >
-              <Edit3 className="w-4 h-4" />
-            </button>
+            {canEditPhoto && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openEditModal(photo);
+                }}
+                className="p-2 rounded-lg bg-slate-900/75 text-white hover:bg-amber-500 hover:text-slate-950 transition"
+                title="Editar registro fotográfico"
+              >
+                <Edit3 className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               className="p-2 rounded-lg bg-slate-900/75 text-white hover:bg-amber-500 hover:text-slate-950 transition"
@@ -1095,20 +1101,24 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                 <span className="inline-flex items-center gap-1 text-slate-600 mr-1" title={weatherInfo.label}>
                   <WeatherIcon className={`w-3.5 h-3.5 ${weatherInfo.color}`} />
                 </span>
-                <button
-                  onClick={() => openEditModal(photo)}
-                  className="p-1 text-slate-400 hover:text-slate-900 rounded transition"
-                  title="Editar registro"
-                >
-                  <Edit3 className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => handleDelete(photo.id)}
-                  className="p-1 text-slate-400 hover:text-rose-600 rounded transition"
-                  title="Excluir foto"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {canEditPhoto && (
+                  <button
+                    onClick={() => openEditModal(photo)}
+                    className="p-1 text-slate-400 hover:text-slate-900 rounded transition"
+                    title="Editar registro"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                  </button>
+                )}
+                {canDeletePhoto && (
+                  <button
+                    onClick={() => handleDelete(photo.id)}
+                    className="p-1 text-slate-400 hover:text-rose-600 rounded transition"
+                    title="Excluir foto"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1149,22 +1159,26 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
               {selectMode ? 'Sair da seleção' : 'Selecionar fotos'}
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setShowReportModal(true)}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-400 font-semibold text-sm shadow-sm transition border border-slate-800"
-          >
-            <FileText className="w-4 h-4" />
-            Relatório Fotográfico (PDF / Excel)
-          </button>
+          {canExportPhoto && (
+            <button
+              type="button"
+              onClick={() => setShowReportModal(true)}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-400 font-semibold text-sm shadow-sm transition border border-slate-800"
+            >
+              <FileText className="w-4 h-4" />
+              Relatório Fotográfico (PDF / Excel)
+            </button>
+          )}
 
-          <button
-            onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm shadow-sm transition"
-          >
-            <Plus className="w-4 h-4" />
-            Novo Registro Fotográfico (Individual ou Lote)
-          </button>
+          {canCreatePhoto && (
+            <button
+              onClick={openCreateModal}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm shadow-sm transition"
+            >
+              <Plus className="w-4 h-4" />
+              Novo Registro Fotográfico (Individual ou Lote)
+            </button>
+          )}
         </div>
       </div>
 
@@ -2160,17 +2174,19 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                     Usar em ocorrência
                   </button>
                 )}
-                <button
-                  onClick={() => {
-                    const target = lightboxPhoto;
-                    setLightboxPhoto(null);
-                    openEditModal(target);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/85 text-white hover:bg-amber-500 hover:text-slate-950 text-xs font-bold transition"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  Editar Registro
-                </button>
+                {canEditPhoto && (
+                  <button
+                    onClick={() => {
+                      const target = lightboxPhoto;
+                      setLightboxPhoto(null);
+                      openEditModal(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/85 text-white hover:bg-amber-500 hover:text-slate-950 text-xs font-bold transition"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    Editar Registro
+                  </button>
+                )}
                 <button
                   onClick={() =>
                     setZoomView({ images: [{ src: lightboxPhoto.image_url, title: lightboxPhoto.title }], index: 0 })

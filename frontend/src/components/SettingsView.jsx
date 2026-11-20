@@ -192,6 +192,8 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
 
   const filteredParams = paramsList.filter((p) => p.group_key === activeParamGroup);
 
+  const [downloadingFullBackup, setDownloadingFullBackup] = useState(false);
+
   const handleDownloadBackup = async () => {
     try {
       const response = await fetch('/api/admin/backup', {
@@ -210,6 +212,30 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
       URL.revokeObjectURL(url);
     } catch (err) {
       alert(`Não foi possível gerar o backup: ${err.message}`);
+    }
+  };
+
+  const handleDownloadFullBackup = async () => {
+    setDownloadingFullBackup(true);
+    try {
+      const response = await fetch('/api/admin/backup-full', {
+        headers: { Authorization: `Bearer ${getStoredToken()}` }
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || `Erro HTTP ${response.status}`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `axis_obra_backup_completo_${new Date().toISOString().slice(0, 10)}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      alert(`Não foi possível gerar o backup completo: ${err.message}`);
+    } finally {
+      setDownloadingFullBackup(false);
     }
   };
 
@@ -334,20 +360,40 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
       {activeTab === 'ROLES' && canManageRoles && <RolesSettings currentUser={currentUser} />}
 
       {activeTab === 'BACKUP' && canBackup && (
-        <div className="bg-white p-6 rounded-b-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">Backup do banco de dados</h3>
-            <p className="text-xs text-slate-600 mt-1">
-              Baixa uma cópia completa dos dados (obras, RDOs, ocorrências, contas, perfis...). As fotos ficam na pasta de uploads do servidor e devem ser copiadas pelo servidor.
-            </p>
+        <div className="bg-white p-6 rounded-b-2xl border border-slate-200 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Backup completo (Banco de dados + Fotos .zip)</h3>
+              <p className="text-xs text-slate-600 mt-1">
+                Baixa um único arquivo <strong>.zip</strong> contendo o banco SQLite atualizado e todas as fotos enviadas em obras e ocorrências. Recomendado para cópias de segurança periódicas.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={downloadingFullBackup}
+              onClick={handleDownloadFullBackup}
+              className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-slate-950 text-sm font-bold shadow-xs transition"
+            >
+              <Download className="w-4 h-4" />
+              {downloadingFullBackup ? 'Compactando backup...' : 'Baixar backup completo (.zip)'}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleDownloadBackup}
-            className="shrink-0 inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold"
-          >
-            <Download className="w-4 h-4" /> Baixar backup
-          </button>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Backup rápido somente do banco de dados (.db)</h3>
+              <p className="text-xs text-slate-600 mt-1">
+                Baixa apenas o arquivo SQLite com os registros (obras, RDOs, ocorrências, contas, perfis), sem os arquivos de foto.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleDownloadBackup}
+              className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold transition"
+            >
+              <Download className="w-4 h-4" /> Baixar somente banco (.db)
+            </button>
+          </div>
         </div>
       )}
 

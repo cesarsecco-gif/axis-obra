@@ -72,9 +72,19 @@ before(async () => {
   throw new Error(`Servidor não iniciou:\n${serverLog}`);
 });
 
-after(() => {
-  if (server) server.kill();
-  if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+after(async () => {
+  if (server) {
+    const exitPromise = new Promise((resolve) => server.once('exit', resolve));
+    server.kill();
+    await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 2000))]);
+  }
+  if (tmpDir) {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      /* ignora lock transitório no Windows ao encerrar o processo de teste */
+    }
+  }
 });
 
 test('administrador principal entra com e-mail e senha', async () => {
@@ -1240,4 +1250,35 @@ test('fotos do Registro Fotográfico usadas em ocorrência nova e existente', as
   assert.equal((await api(`/api/occurrences/${occ.id}`, { method: 'DELETE', token: admin })).status, 200);
   assert.ok(!fs.existsSync(filePath), 'arquivo sem uso deveria ser removido');
   assert.ok(fs.existsSync(file2), 'foto do Registro Fotográfico continua');
+});
+
+test('backup completo em ZIP (banco + uploads) disponível somente para quem tem permissão', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const res = await fetch(`${BASE}/api/admin/backup-full`, {
+    headers: { Authorization: `Bearer ${admin}` }
+  });
+  assert.equal(res.status, 200);
+  assert.ok((res.headers.get('content-type') || '').includes('zip'));
+  const buf = Buffer.from(await res.arrayBuffer());
+  assert.ok(buf.length > 100);
+  // Assinatura mágica de arquivo ZIP: "PK"
+  assert.equal(buf[0], 0x50);
+  assert.equal(buf[1], 0x4b);
+
+  const fiscal = await login('fiscal.fotos@exemplo.com', 'senha123');
+  const denied = await fetch(`${BASE}/api/admin/backup-full`, {
+    headers: { Authorization: `Bearer ${fiscal}` }
+  });
+  assert.equal(denied.status, 403);
+});
+
+test('dashboard retorna estatísticas de RDO e alertas operacionais (ASO, manutenção, ocorrências)', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const res = await api('/api/dashboard?projectId=ALL', { token: admin });
+  assert.equal(res.status, 200);
+  assert.ok(res.data.rdoStats && typeof res.data.rdoStats.total === 'number');
+  assert.ok(res.data.alerts && Array.isArray(res.data.alerts.expiringAso));
+  assert.ok(Array.isArray(res.data.alerts.dueMaintenances));
+  assert.ok(Array.isArray(res.data.alerts.overdueOccurrences));
+  assert.equal(typeof res.data.alerts.myPendingOccurrencesCount, 'number');
 });
