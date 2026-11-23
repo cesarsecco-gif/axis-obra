@@ -294,6 +294,38 @@ test('número da folha do RDO é definido pelo servidor', async () => {
   assert.notEqual(a.data.folio_number, b.data.folio_number);
 });
 
+test('numeração da folha recomeça em 1 a cada mês e segue a ordem das datas', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const save = (date) => api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: date } });
+  const folio = async (date) => (await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token: admin })).data.folio_number;
+  assert.equal((await save('2028-03-05')).data.folio_number, 1);
+  assert.equal((await save('2028-03-10')).data.folio_number, 2);
+  // Folha criada para um dia anterior entra na ordem e empurra as seguintes.
+  assert.equal((await save('2028-03-03')).data.folio_number, 1);
+  assert.equal(await folio('2028-03-05'), 2);
+  assert.equal(await folio('2028-03-10'), 3);
+  // Dia ainda sem folha mostra o número que terá.
+  assert.equal(await folio('2028-03-07'), 3);
+  // Mês seguinte recomeça em 1.
+  assert.equal((await save('2028-04-02')).data.folio_number, 1);
+  // Excluir uma folha renumera as seguintes do mês.
+  const first = await api('/api/rdo/by-date?projectId=1&date=2028-03-03', { token: admin });
+  assert.equal((await api(`/api/rdo/${first.data.id}`, { method: 'DELETE', token: admin })).status, 200);
+  assert.equal(await folio('2028-03-05'), 1);
+  assert.equal(await folio('2028-03-10'), 2);
+});
+
+test('bloco de efetivo e preposto do RDO começa oculto e pode ser ligado nas configurações', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const inicial = await api('/api/report-settings', { token: admin });
+  assert.equal(Number(inicial.data.rdo_show_resources_block), 0);
+  const ligado = await api('/api/report-settings', { method: 'PUT', token: admin, body: { rdo_show_resources_block: 1 } });
+  assert.equal(Number(ligado.data.rdo_show_resources_block), 1);
+  const outro = await api('/api/report-settings', { method: 'PUT', token: admin, body: { footer_text: 'Rodapé' } });
+  assert.equal(Number(outro.data.rdo_show_resources_block), 1, 'salvar outro campo não desliga a chave');
+  await api('/api/report-settings', { method: 'PUT', token: admin, body: { rdo_show_resources_block: 0 } });
+});
+
 test('atividades recorrentes respeitam obra, agenda, vigência, lote e revisão antes de finalizar', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const encarregado = await login('joao@axisobra.com.br');

@@ -1921,7 +1921,8 @@ app.put('/api/report-settings', authenticate, upload.single('banner_file'), (req
     supervisor_engineer,
     fiscal_engineer,
     banner_logo_left_url,
-    banner_logo_right_url
+    banner_logo_right_url,
+    rdo_show_resources_block
   } = req.body;
 
   let finalBannerUrl =
@@ -1964,6 +1965,7 @@ app.put('/api/report-settings', authenticate, upload.single('banner_file'), (req
         fiscal_engineer = ?,
         banner_logo_left_url = ?,
         banner_logo_right_url = ?,
+        rdo_show_resources_block = ?,
         updated_at = CURRENT_TIMESTAMP
     WHERE id = 1
   `).run(
@@ -1993,7 +1995,10 @@ app.put('/api/report-settings', authenticate, upload.single('banner_file'), (req
     supervisor_engineer !== undefined ? supervisor_engineer : existing.supervisor_engineer,
     fiscal_engineer !== undefined ? fiscal_engineer : existing.fiscal_engineer,
     banner_logo_left_url !== undefined ? banner_logo_left_url : existing.banner_logo_left_url,
-    banner_logo_right_url !== undefined ? banner_logo_right_url : existing.banner_logo_right_url
+    banner_logo_right_url !== undefined ? banner_logo_right_url : existing.banner_logo_right_url,
+    rdo_show_resources_block !== undefined
+      ? (['1', 'true', 1, true].includes(rdo_show_resources_block) ? 1 : 0)
+      : Number(existing.rdo_show_resources_block) || 0
   );
 
   const updated = db.prepare('SELECT * FROM report_settings WHERE id = 1').get();
@@ -3852,6 +3857,33 @@ const readRdo = (rdo) => {
   return result ? { ...result, recurring_suggestions: parseRecurringSuggestions(result.recurring_suggestions) } : result;
 };
 
+// Numeração da folha: reinicia em 1 a cada mês, na ordem das datas. Mês fechado mantém a numeração da emissão.
+function renumberRdoMonth(projectId, month) {
+  const pid = Number(projectId);
+  if (!pid || !isMonth(month) || getActiveClosure(pid, month)) return;
+  const rows = db
+    .prepare('SELECT id, folio_number FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ? ORDER BY rdo_date ASC, id ASC')
+    .all(pid, month);
+  const update = db.prepare('UPDATE rdo_records SET folio_number = ? WHERE id = ?');
+  rows.forEach((r, i) => {
+    if (Number(r.folio_number) !== i + 1) update.run(i + 1, r.id);
+  });
+}
+
+// Número que a folha de uma data teria (folha ainda não criada): folhas do mês com data anterior + 1.
+const folioForDate = (projectId, date) =>
+  (db
+    .prepare('SELECT COUNT(*) AS n FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ? AND rdo_date < ?')
+    .get(Number(projectId), monthOf(date), date)?.n || 0) + 1;
+
+// Migração única ao iniciar: renumera todos os meses abertos pela regra mensal.
+try {
+  const months = db.prepare('SELECT DISTINCT project_id, substr(rdo_date, 1, 7) AS month FROM rdo_records').all();
+  for (const m of months) renumberRdoMonth(m.project_id, m.month);
+} catch (err) {
+  console.warn('Aviso: não foi possível renumerar as folhas do RDO por mês.', err.message);
+}
+
 const closedMonthError = (projectId, date) => {
   const c = getActiveClosure(projectId, monthOf(date));
   if (!c) return null;
@@ -4167,8 +4199,7 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
 
   const dayDefaults = holidayDefaults(date);
 
-  const maxFolio = db.prepare('SELECT MAX(folio_number) as maxF FROM rdo_records WHERE project_id = ?').get(pid);
-  const nextFolio = (maxFolio?.maxF || 0) + 1;
+  const nextFolio = folioForDate(pid, date);
 
   res.json({
     exists: false,
@@ -4310,10 +4341,8 @@ app.post('/api/rdo', authenticate, (req, res) => {
     return res.status(403).json({ error: 'Seu perfil não permite finalizar o RDO.' });
   }
 
-  // Número da folha é sempre definido pelo servidor (sequencial por obra).
-  const folio = existing
-    ? existing.folio_number
-    : (db.prepare('SELECT MAX(folio_number) as maxF FROM rdo_records WHERE project_id = ?').get(pid)?.maxF || 0) + 1;
+  // Número da folha é sempre definido pelo servidor (ordem das datas dentro do mês; renumerado após gravar).
+  const folio = existing ? existing.folio_number : folioForDate(pid, rdo_date);
   const finalSignatureValue = requestedStatus === 'final' ? final_signature || req.user.name : '';
   const finalizedAtValue = requestedStatus === 'final' ? new Date().toISOString() : '';
   const reopenedReasonValue = existing ? existing.reopened_reason || '' : '';
@@ -4409,6 +4438,7 @@ app.post('/api/rdo', authenticate, (req, res) => {
     reopenedReasonValue
   );
 
+  if (!existing) renumberRdoMonth(pid, monthOf(rdo_date));
   const saved = getRdoFull(pid, rdo_date);
   if (!existing) logRdoHistory(saved.id, req.user, 'CRIADO', '');
   if (requestedStatus === 'final') logRdoHistory(saved.id, req.user, 'FINALIZADO', '');
@@ -4472,8 +4502,6 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
   const existingRdos = db.prepare('SELECT rdo_date, folio_number FROM rdo_records WHERE project_id = ?').all(pid);
   const existingSet = new Set(existingRdos.map((r) => r.rdo_date));
 
-  const maxFolioRow = db.prepare('SELECT MAX(folio_number) as maxF FROM rdo_records WHERE project_id = ?').get(pid);
-  let nextFolio = (maxFolioRow?.maxF || 0) + 1;
 
   const settings = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
   const project = db.prepare('SELECT id, code, name FROM projects WHERE id = ?').get(pid);
@@ -4522,7 +4550,7 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
       insertStmt.run(
         pid,
         req.user.id,
-        nextFolio++,
+        folioForDate(pid, date),
         date,
         autoWeather,
         project?.code || settings.contract_number || '',
@@ -4542,6 +4570,7 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
 
       created.push(date);
     }
+    for (const month of new Set(created.map(monthOf))) renumberRdoMonth(pid, month);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -4613,6 +4642,7 @@ app.delete('/api/rdo/:id', authenticate, (req, res) => {
   }
 
   db.prepare('DELETE FROM rdo_records WHERE id = ?').run(rdoId);
+  renumberRdoMonth(existing.project_id, monthOf(existing.rdo_date));
   res.json({ success: true });
 });
 

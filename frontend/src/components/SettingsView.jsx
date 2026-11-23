@@ -75,7 +75,8 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
     footer_text: 'Contrato n. CO141/2025 - DT',
     show_empty_placeholders: 1,
     banner_logo_left_url: '',
-    banner_logo_right_url: ''
+    banner_logo_right_url: '',
+    rdo_show_resources_block: 0
   });
 
   // Tab 3: Occurrence Params
@@ -505,6 +506,21 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                 />
               </div>
+
+              <label htmlFor="rdo-show-resources-block" className="flex items-start justify-between gap-3 pt-3 border-t border-slate-200 cursor-pointer">
+                <span className="text-xs text-slate-700 leading-relaxed">
+                  <strong className="block text-slate-900">Folha do RDO: mostrar efetivo, equipamentos e preposto</strong>
+                  Bloco “Profissionais em atividade, Equipamentos em atividade, Suficiente?, Presente? e Engenheiro preposto”. Desligado, ele sai da tela, da impressão e do PDF; os números continuam calculados. Meses já emitidos mantêm o que foi impresso.
+                </span>
+                <input
+                  id="rdo-show-resources-block"
+                  type="checkbox"
+                  role="switch"
+                  checked={Number(settingsForm.rdo_show_resources_block) === 1}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, rdo_show_resources_block: e.target.checked ? 1 : 0 })}
+                  className="mt-1 h-5 w-5 shrink-0 accent-emerald-700"
+                />
+              </label>
             </div>
           </div>
 
