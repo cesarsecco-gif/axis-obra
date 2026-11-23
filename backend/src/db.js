@@ -419,13 +419,11 @@ function migrateRdoStatus() {
   db.exec("UPDATE rdo_records SET status = 'draft' WHERE status IS NULL OR status NOT IN ('draft', 'final');");
 }
 
-// Numeração de folha única por obra. Se houver duplicidades antigas, avisa e não cria o índice.
+// Numeração da folha reinicia em 1 a cada mês (ordem das datas). O número deixa de ser único por obra,
+// então o índice único antigo (obra + folha) é removido; a renumeração fica em server.js (renumberRdoMonth).
 function ensureRdoFolioIndex() {
-  try {
-    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_rdo_project_folio ON rdo_records(project_id, folio_number);');
-  } catch (err) {
-    console.warn('Aviso: existem RDOs com número de folha duplicado na mesma obra; índice único não criado.', err.message);
-  }
+  db.exec('DROP INDEX IF EXISTS idx_rdo_project_folio;');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_rdo_project_date ON rdo_records(project_id, rdo_date);');
 }
 
 function ensureOccurrenceColumns() {
@@ -749,7 +747,9 @@ function ensureReportSettingsColumns() {
     ['supervisor_engineer', "TEXT DEFAULT 'João Carlos Deríssio'"],
     ['fiscal_engineer', "TEXT DEFAULT 'Alisson'"],
     ['banner_logo_left_url', "TEXT DEFAULT ''"],
-    ['banner_logo_right_url', "TEXT DEFAULT ''"]
+    ['banner_logo_right_url', "TEXT DEFAULT ''"],
+    // Bloco "Profissionais/Equipamentos em atividade, Suficiente?, Presente?, Engenheiro preposto" na folha do RDO.
+    ['rdo_show_resources_block', 'INTEGER DEFAULT 0']
   ];
   for (const [colName, colDef] of additions) {
     if (!cols.includes(colName)) {

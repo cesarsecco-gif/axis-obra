@@ -2,6 +2,20 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 32,
+      "data": "2026-11-23",
+      "modulos": [
+        "rdo",
+        "geral"
+      ],
+      "novidades": [
+        "Numeração das folhas do RDO recomeça em 1 todo mês, na ordem das datas: a primeira folha do mês é a Folha 1",
+        "Folha criada ou excluída no meio do mês renumera as seguintes enquanto o mês estiver aberto; meses já fechados mantêm a numeração emitida",
+        "O número da folha passa a ser só do sistema (campo não editável)",
+        "Nova chave em Configurações para mostrar ou ocultar na folha do RDO o bloco Profissionais e Equipamentos em atividade, Suficiente?, Presente? e Engenheiro preposto; começa oculto e vale para tela, impressão e PDF"
+      ]
+    },
+    {
       "pr": 30,
       "data": "2026-11-12",
       "modulos": [

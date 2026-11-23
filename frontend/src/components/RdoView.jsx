@@ -120,6 +120,13 @@ function parseServices(raw) {
   return [];
 }
 
+// Bloco "Profissionais/Equipamentos em atividade, Suficiente?, Presente?, Engenheiro preposto".
+// Configuração sem a chave (emissões antigas, gravadas antes dela existir) continua mostrando o bloco.
+const showResourcesBlock = (settings) => {
+  const v = settings?.rdo_show_resources_block;
+  return v === undefined || v === null ? true : Number(v) === 1;
+};
+
 const normService = (v) => String(v || '').trim().replace(/\s+/g, ' ').toUpperCase();
 
 const SIGNATORY_LABELS = [
@@ -1398,6 +1405,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             </div>
 
             <!-- Workforce & Representative -->
+            ${showResourcesBlock(rdo.settings || rdoData.settings) ? `
             <div class="workforce-grid">
               <div class="wf-left">
                 <div class="wf-row wf-inline">
@@ -1424,7 +1432,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                   <span class="check-box ${presNao}">NÃO</span>
                 </div>
               </div>
-            </div>
+            </div>` : ''}
 
             <!-- Notes 1: Contratada -->
             <div class="notes-block">
@@ -2482,7 +2490,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
               </div>
             )}
             <div>
-              Próxima folha sequencial disponível: <strong>Folha Nº {rdoData.folio_number || 1}</strong>
+              Esta data será a <strong>Folha Nº {rdoData.folio_number || 1}</strong> do mês (a numeração recomeça em 1 todo mês).
             </div>
             <div className="text-slate-500 pt-1 border-t border-slate-200 text-[11px]">
               Período selecionado no filtro: <strong>{brDate(fromDate)}</strong> até <strong>{brDate(toDate)}</strong> ({totalDaysInPeriod} dias • {photoDatesInPeriod.length} com fotos)
@@ -2814,10 +2822,10 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                     <span className="block text-[10px] font-bold text-slate-500 uppercase">Nº DA FOLHA:</span>
                     <input
                       type="number"
-                      disabled={isLocked}
+                      readOnly
                       value={rdoData.folio_number || 1}
-                      onChange={(e) => setRdoData({ ...rdoData, folio_number: Number(e.target.value) })}
-                      className="w-full text-center font-black text-sm outline-none bg-transparent disabled:text-slate-900"
+                      title="Numerado pelo sistema: a primeira folha do mês é a Folha 1, na ordem das datas."
+                      className="w-full text-center font-black text-sm outline-none bg-transparent cursor-default text-slate-900"
                     />
                   </div>
                   <div className="p-2 text-center">
@@ -2936,7 +2944,8 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
               })}
             </div>
 
-            {/* Workforce & Representative */}
+            {/* Workforce & Representative (opcional, em Configurações) */}
+            {showResourcesBlock(rdoData.settings) && (
             <div className="grid grid-cols-1 md:grid-cols-2 border border-slate-900 divide-y md:divide-y-0 md:divide-x divide-slate-900 p-2.5 sm:p-2 gap-2.5 sm:gap-2">
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -3043,6 +3052,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                 </div>
               </div>
             </div>
+            )}
 
             {/* Observações da Contratada */}
             <div className="border border-slate-900 p-2.5 space-y-1.5">
