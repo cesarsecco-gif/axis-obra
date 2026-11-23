@@ -641,7 +641,9 @@ function ensureRdoColumns() {
     ['day_status', "TEXT DEFAULT 'TRABALHADO'"],
     ['stoppage_reason', "TEXT DEFAULT ''"],
     ['stoppage_detail', "TEXT DEFAULT ''"],
-    ['recurring_suggestions', "TEXT DEFAULT '[]'"]
+    ['recurring_suggestions', "TEXT DEFAULT '[]'"],
+    // Ids das atividades recorrentes que o usuário ignorou nesta folha (não voltam a ser aplicadas)
+    ['recurring_ignored', "TEXT DEFAULT '[]'"]
   ];
   for (const [colName, colDef] of additions) {
     if (!cols.includes(colName)) {

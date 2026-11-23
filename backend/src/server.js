@@ -3800,6 +3800,119 @@ app.delete('/api/rdo/recurring-activities/:id', authenticate, (req, res) => {
   res.json({ success: true });
 });
 
+// Aplicar uma regra recorrente em folhas que já existem (com prévia). Nunca cria folha nova
+// e nunca mexe em mês fechado. mode: 'include' (direto nos serviços) ou 'suggest' (sugestão pendente).
+const parseIdList = (raw) => {
+  try {
+    const v = Array.isArray(raw) ? raw : JSON.parse(raw || '[]');
+    return Array.isArray(v) ? v.map(Number).filter(Number.isInteger) : [];
+  } catch {
+    return [];
+  }
+};
+
+const parseServiceLines = (raw) => {
+  try {
+    const v = JSON.parse(raw || '[]');
+    return Array.isArray(v) ? v.map((x) => String(x ?? '')) : [];
+  } catch {
+    return [];
+  }
+};
+
+const normServiceText = (v) => String(v || '').trim().replace(/\s+/g, ' ').toUpperCase();
+
+function ruleAppliesOn(rule, date) {
+  if (rule.valid_from && date < rule.valid_from) return false;
+  if (rule.valid_to && date > rule.valid_to) return false;
+  let days = [];
+  try { days = JSON.parse(rule.days_of_week || '[]'); } catch { days = []; }
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+  return days.includes(weekday) || (Boolean(nationalHoliday(date)) && Boolean(Number(rule.applies_to_holidays)));
+}
+
+function planRecurringApply(rule, { from, to, mode, includeFinal }) {
+  const rows = db
+    .prepare('SELECT id, rdo_date, folio_number, status, services_developed, recurring_suggestions, recurring_ignored FROM rdo_records WHERE project_id = ? AND rdo_date >= ? AND rdo_date <= ? ORDER BY rdo_date')
+    .all(Number(rule.project_id), from, to);
+  const key = normServiceText(rule.activity);
+  const groups = { apply: [], final_skipped: [], already: [], pending: [], ignored: [], closed: [] };
+  for (const r of rows) {
+    if (!ruleAppliesOn(rule, r.rdo_date)) continue;
+    if (getActiveClosure(rule.project_id, monthOf(r.rdo_date))) { groups.closed.push(r); continue; }
+    if (parseServiceLines(r.services_developed).some((line) => normServiceText(line) === key)) { groups.already.push(r); continue; }
+    if (parseIdList(r.recurring_ignored).includes(Number(rule.id))) { groups.ignored.push(r); continue; }
+    const isPending = parseRecurringSuggestions(r.recurring_suggestions).some((sg) => Number(sg.id) === Number(rule.id));
+    if (mode === 'suggest' && isPending) { groups.pending.push(r); continue; }
+    if (r.status === 'final' && (!includeFinal || mode === 'suggest')) { groups.final_skipped.push(r); continue; }
+    groups.apply.push(r);
+  }
+  return groups;
+}
+
+function readApplyRequest(req, res) {
+  const id = Number(req.params.id);
+  const rule = db.prepare('SELECT * FROM rdo_recurring_activities WHERE id = ?').get(id);
+  if (!rule) { res.status(404).json({ error: 'Atividade recorrente não encontrada.' }); return null; }
+  if (!canUserAccessProject(req.user, rule.project_id)) { res.status(403).json({ error: 'Sem acesso a esta obra.' }); return null; }
+  if (!can(req, 'RDO', 'edit')) { res.status(403).json({ error: 'Seu perfil não permite alterar RDO.' }); return null; }
+  const from = String(req.body?.from || rule.valid_from || '').trim();
+  const to = String(req.body?.to || rule.valid_to || new Date().toISOString().slice(0, 10)).trim();
+  if (!from || !validIsoDate(from) || !validIsoDate(to)) { res.status(400).json({ error: 'Informe o período (datas válidas).' }); return null; }
+  if (from > to) { res.status(400).json({ error: 'A data inicial deve ser anterior ou igual à data final.' }); return null; }
+  const mode = req.body?.mode === 'suggest' ? 'suggest' : 'include';
+  const includeFinal = Boolean(req.body?.include_final);
+  if (includeFinal && mode === 'include' && !can(req, 'RDO', 'reopen')) {
+    res.status(403).json({ error: 'Somente Engenheiro ou Administrador pode aplicar em folhas finalizadas.' });
+    return null;
+  }
+  return { rule, from, to, mode, includeFinal };
+}
+
+const summarizePlan = (groups) => {
+  const pick = (list) => list.map((r) => ({ id: r.id, rdo_date: r.rdo_date, folio_number: r.folio_number, status: r.status }));
+  return Object.fromEntries(Object.entries(groups).map(([k, list]) => [k, pick(list)]));
+};
+
+app.post('/api/rdo/recurring-activities/:id/apply-preview', authenticate, (req, res) => {
+  const input = readApplyRequest(req, res);
+  if (!input) return;
+  const groups = planRecurringApply(input.rule, input);
+  res.json({ from: input.from, to: input.to, mode: input.mode, include_final: input.includeFinal, ...summarizePlan(groups) });
+});
+
+app.post('/api/rdo/recurring-activities/:id/apply', authenticate, (req, res) => {
+  const input = readApplyRequest(req, res);
+  if (!input) return;
+  const { rule, mode } = input;
+  const groups = planRecurringApply(rule, input);
+  const suggestion = { id: Number(rule.id), activity: rule.activity };
+  const note = `Atividade recorrente "${rule.activity}" aplicada ${mode === 'include' ? 'nos serviços' : 'como sugestão'}`;
+  db.exec('BEGIN');
+  try {
+    for (const r of groups.apply) {
+      const suggestions = parseRecurringSuggestions(r.recurring_suggestions).filter((sg) => Number(sg.id) !== Number(rule.id));
+      if (mode === 'include') {
+        const lines = parseServiceLines(r.services_developed);
+        const free = lines.findIndex((line) => !line.trim());
+        if (free >= 0) lines[free] = rule.activity;
+        else lines.push(rule.activity);
+        db.prepare('UPDATE rdo_records SET services_developed = ?, recurring_suggestions = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+          .run(JSON.stringify(lines), JSON.stringify(suggestions), r.id);
+      } else {
+        db.prepare('UPDATE rdo_records SET recurring_suggestions = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+          .run(JSON.stringify([...suggestions, suggestion]), r.id);
+      }
+      logRdoHistory(r.id, req.user, 'RECORRENTE_APLICADA', note);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: `Falha ao aplicar a atividade: ${err.message}` });
+  }
+  res.json({ applied: groups.apply.length, ...summarizePlan(groups) });
+});
+
 // ----------------------------------------------------------------------------
 // FECHAMENTO DO MÊS (cópia congelada da emissão)
 // Mês fechado: as folhas e a reimpressão usam a cópia gravada, e nada do mês pode ser alterado
@@ -4438,6 +4551,10 @@ app.post('/api/rdo', authenticate, (req, res) => {
     reopenedReasonValue
   );
 
+  if (Array.isArray(req.body?.recurring_ignored)) {
+    const ignored = new Set([...parseIdList(existing?.recurring_ignored), ...parseIdList(req.body.recurring_ignored)]);
+    db.prepare('UPDATE rdo_records SET recurring_ignored = ? WHERE project_id = ? AND rdo_date = ?').run(JSON.stringify([...ignored]), pid, rdo_date);
+  }
   if (!existing) renumberRdoMonth(pid, monthOf(rdo_date));
   const saved = getRdoFull(pid, rdo_date);
   if (!existing) logRdoHistory(saved.id, req.user, 'CRIADO', '');

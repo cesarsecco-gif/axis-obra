@@ -315,6 +315,55 @@ test('numeração da folha recomeça em 1 a cada mês e segue a ordem das datas'
   assert.equal(await folio('2028-03-10'), 2);
 });
 
+test('regra recorrente pode ser aplicada em folhas existentes com prévia, sem mexer em finalizadas, ignoradas ou mês fechado', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const save = (date, body = {}) => api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: date, ...body } });
+  // Junho/2028: 04 (dom), 11 (dom), 18 (dom), 25 (dom); 05 (seg) não é dia da regra.
+  await save('2028-06-04', { services_developed: ['VIGILÂNCIA NOTURNA'] });
+  await save('2028-06-05');
+  await save('2028-06-11');
+  await save('2028-06-18', { status: 'final' });
+  const regra = await api('/api/rdo/recurring-activities', {
+    method: 'POST', token: admin, body: { project_id: 1, activity: 'Vigilância noturna', days_of_week: [0], valid_from: '2028-06-01' }
+  });
+  assert.equal(regra.status, 201);
+  // Folha criada depois da regra já nasce com a sugestão; ignorada, não volta.
+  await save('2028-06-25', { recurring_suggestions: [], recurring_ignored: [regra.data.id] });
+
+  const body = { from: '2028-06-01', to: '2028-06-30', mode: 'include' };
+  const prev = await api(`/api/rdo/recurring-activities/${regra.data.id}/apply-preview`, { method: 'POST', token: admin, body });
+  assert.equal(prev.status, 200);
+  assert.deepEqual(prev.data.apply.map((r) => r.rdo_date), ['2028-06-11']);
+  assert.deepEqual(prev.data.already.map((r) => r.rdo_date), ['2028-06-04']);
+  assert.deepEqual(prev.data.final_skipped.map((r) => r.rdo_date), ['2028-06-18']);
+  assert.deepEqual(prev.data.ignored.map((r) => r.rdo_date), ['2028-06-25']);
+
+  const feito = await api(`/api/rdo/recurring-activities/${regra.data.id}/apply`, { method: 'POST', token: admin, body: { ...body, include_final: true } });
+  assert.equal(feito.data.applied, 2);
+  const dia11 = await api('/api/rdo/by-date?projectId=1&date=2028-06-11', { token: admin });
+  assert.ok(JSON.parse(dia11.data.services_developed).includes('Vigilância noturna'));
+  const dia18 = await api('/api/rdo/by-date?projectId=1&date=2028-06-18', { token: admin });
+  assert.equal(dia18.data.status, 'final', 'folha finalizada continua finalizada');
+  assert.ok(JSON.parse(dia18.data.services_developed).includes('Vigilância noturna'));
+  const dia05 = await api('/api/rdo/by-date?projectId=1&date=2028-06-05', { token: admin });
+  assert.ok(!JSON.parse(dia05.data.services_developed).includes('Vigilância noturna'));
+  const hist = await api(`/api/rdo/${dia11.data.id}/history`, { token: admin });
+  assert.ok(hist.data.some((h) => h.action === 'RECORRENTE_APLICADA'));
+
+  // Aplicar de novo não duplica.
+  const denovo = await api(`/api/rdo/recurring-activities/${regra.data.id}/apply`, { method: 'POST', token: admin, body });
+  assert.equal(denovo.data.applied, 0);
+
+  // Modo sugestão: entra como pendente.
+  const regra2 = await api('/api/rdo/recurring-activities', {
+    method: 'POST', token: admin, body: { project_id: 1, activity: 'Limpeza do canteiro', days_of_week: [1], valid_from: '2028-06-01' }
+  });
+  const sug = await api(`/api/rdo/recurring-activities/${regra2.data.id}/apply`, { method: 'POST', token: admin, body: { ...body, mode: 'suggest' } });
+  assert.equal(sug.data.applied, 1);
+  const dia05b = await api('/api/rdo/by-date?projectId=1&date=2028-06-05', { token: admin });
+  assert.ok(dia05b.data.recurring_suggestions.some((r) => r.id === regra2.data.id));
+});
+
 test('bloco de efetivo e preposto do RDO começa oculto e pode ser ligado nas configurações', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const inicial = await api('/api/report-settings', { token: admin });
