@@ -2,6 +2,19 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 33,
+      "data": "2026-11-23",
+      "modulos": [
+        "rdo"
+      ],
+      "novidades": [
+        "Atividades recorrentes: novo botão Aplicar em folhas existentes em cada regra, com escolha do período e prévia de quantas folhas recebem a atividade antes de gravar",
+        "A atividade pode entrar direto em Serviços desenvolvidos ou como sugestão pendente; folhas que já têm a atividade, sugestões ignoradas antes e meses fechados ficam como estão",
+        "Engenheiro ou Administrador pode incluir folhas finalizadas, que continuam finalizadas com o registro no histórico",
+        "No cadastro da regra, a opção Aplicar também nas folhas já existentes abre a prévia ao salvar"
+      ]
+    },
+    {
       "pr": 32,
       "data": "2026-11-23",
       "modulos": [

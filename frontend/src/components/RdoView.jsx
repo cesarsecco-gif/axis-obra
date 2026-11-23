@@ -480,6 +480,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         ...data,
         services_developed: parsedServices,
         recurring_suggestions: Array.isArray(data.recurring_suggestions) ? data.recurring_suggestions : [],
+        recurring_ignored: [],
         weather_condition: data.weather_condition || 'BOM',
         status: data.status || 'draft'
       });
@@ -677,6 +678,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         fiscal_notes: rdoData.fiscal_notes || '',
         services_developed: cleanServices,
         recurring_suggestions: rdoData.recurring_suggestions || [],
+        recurring_ignored: rdoData.recurring_ignored || [],
         status: 'draft'
       };
 
@@ -836,6 +838,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         fiscal_notes: rdoData.fiscal_notes || '',
         services_developed: cleanServices,
         recurring_suggestions: rdoData.recurring_suggestions || [],
+        recurring_ignored: rdoData.recurring_ignored || [],
         status: newStatus,
         reopened_reason: reopenReason
       };
@@ -1108,6 +1111,10 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     }
     setRdoData((prev) => ({
       ...prev,
+      // Ignorada aqui não volta quando a regra for aplicada em folhas existentes.
+      recurring_ignored: !include && Number.isInteger(Number(suggestion.id))
+        ? [...new Set([...(prev.recurring_ignored || []), Number(suggestion.id)])]
+        : prev.recurring_ignored || [],
       recurring_suggestions: (prev.recurring_suggestions || []).filter((item) =>
         String(item.id ?? item.activity) !== String(suggestion.id ?? suggestion.activity)
       )
@@ -3362,6 +3369,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         <RecurringRdoActivitiesModal
           projectId={targetProjectId}
           projectLabel={`${currentProject.code || ''} — ${currentProject.name || 'Obra'}`}
+          canApplyToFinal={canReopenRdo}
           onClose={() => setRecurringActivitiesOpen(false)}
           onChanged={() => loadRdoForDate(currentDate, targetProjectId)}
         />
