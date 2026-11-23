@@ -1121,6 +1121,66 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     }));
   };
   const [closingOpen, setClosingOpen] = useState(false);
+  const [refreshingMonth, setRefreshingMonth] = useState(false);
+  const [applyUpdatesReason, setApplyUpdatesReason] = useState('');
+  const [pendingBusy, setPendingBusy] = useState(false);
+
+  // Rotina de atualização: roda nas folhas do mês exibido (fotos e chuvas lançadas depois).
+  const handleRefreshMonth = async () => {
+    const month = String(currentDate || '').slice(0, 7);
+    if (!targetProjectId || !month) return;
+    setRefreshingMonth(true);
+    setErrorMessage('');
+    try {
+      const res = await apiRequest('/api/rdo/refresh-month', {
+        method: 'POST',
+        body: JSON.stringify({ project_id: Number(targetProjectId), month })
+      });
+      const parts = [`${res.updated} ${res.updated === 1 ? 'folha atualizada' : 'folhas atualizadas'} de ${res.checked}`];
+      if (res.final_with_updates) parts.push(`${res.final_with_updates} finalizada(s) com atualização para revisar (ponto laranja no calendário)`);
+      setSuccessMessage(`${monthLabel(month)}: ${parts.join('; ')}.`);
+      await loadExistingRdos(targetProjectId);
+      await loadRdoForDate(currentDate, targetProjectId);
+    } catch (err) {
+      setErrorMessage(err.message || 'Não foi possível atualizar as folhas do mês.');
+    } finally {
+      setRefreshingMonth(false);
+    }
+  };
+
+  const handleApplyUpdates = async () => {
+    if (!rdoData.id) return;
+    setPendingBusy(true);
+    setErrorMessage('');
+    try {
+      await apiRequest(`/api/rdo/${rdoData.id}/apply-updates`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: applyUpdatesReason.trim() })
+      });
+      setApplyUpdatesReason('');
+      setSuccessMessage(`Folha Nº ${rdoData.folio_number} reaberta com as atualizações. Confira e finalize de novo.`);
+      await loadExistingRdos(targetProjectId);
+      await loadRdoForDate(currentDate, targetProjectId);
+    } catch (err) {
+      setErrorMessage(err.message || 'Não foi possível aplicar as atualizações.');
+    } finally {
+      setPendingBusy(false);
+    }
+  };
+
+  const handleDismissUpdates = async () => {
+    if (!rdoData.id) return;
+    setPendingBusy(true);
+    try {
+      await apiRequest(`/api/rdo/${rdoData.id}/dismiss-updates`, { method: 'POST' });
+      await loadExistingRdos(targetProjectId);
+      await loadRdoForDate(currentDate, targetProjectId);
+    } catch (err) {
+      setErrorMessage(err.message || 'Não foi possível manter a folha como está.');
+    } finally {
+      setPendingBusy(false);
+    }
+  };
 
   // ============================================================================
   // CUSTOM CALENDAR GRID GENERATION (MONTH VIEW WITH PHOTO DOTS & RDO HIGHLIGHT)
@@ -2018,6 +2078,11 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
               <CalendarDays className="w-4 h-4 text-violet-200" /> Atividades recorrentes
             </button>
           )}
+          {canEditRdo && (
+            <button type="button" onClick={handleRefreshMonth} disabled={refreshingMonth} title="Aplica fotos e pluviometria lançadas depois nas folhas do mês" className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold shadow-xs transition disabled:opacity-50">
+              <RefreshCw className={`w-4 h-4 text-slate-500 ${refreshingMonth ? 'animate-spin' : ''}`} /> {refreshingMonth ? 'Atualizando…' : 'Atualizar folhas do mês'}
+            </button>
+          )}
           {canBatchRdo && (
           <button
             type="button"
@@ -2307,6 +2372,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                 <div className="grid grid-cols-7 gap-1">
                   {calendarDays.map((cell, idx) => {
                     const hasRdo = rdosMap.has(cell.dateKey);
+                    const needsReview = (rdosMap.get(cell.dateKey)?.pending_updates || []).length > 0;
                     const photoCount = photoDatesMap.get(cell.dateKey) || 0;
                     const hasPhotos = photoCount > 0;
                     const isSelected = cell.dateKey === currentDate;
@@ -2319,7 +2385,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                           setCurrentDate(cell.dateKey);
                           setCalendarOpen(false);
                         }}
-                        title={`${brDate(cell.dateKey)}${hasRdo ? ' • RDO Gerado' : ''}${hasPhotos ? ` • ${photoCount} foto(s)` : ''}`}
+                        title={`${brDate(cell.dateKey)}${hasRdo ? ' • RDO Gerado' : ''}${hasPhotos ? ` • ${photoCount} foto(s)` : ''}${needsReview ? ' • atualização para revisar' : ''}`}
                         className={`h-8 rounded-lg flex flex-col items-center justify-center relative text-xs font-bold transition ${
                           !cell.isCurrentMonth
                             ? 'text-slate-300 hover:text-slate-500'
@@ -2333,6 +2399,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                         }`}
                       >
                         <span className="leading-tight">{cell.dayNumber}</span>
+                        {needsReview && (
+                          <span className="w-2 h-2 rounded-full absolute top-0.5 right-0.5 bg-orange-500 ring-1 ring-white" aria-label="Atualização para revisar" />
+                        )}
                         {/* Ponto indicador de Registro Fotográfico */}
                         {hasPhotos && (
                           <span
@@ -2356,6 +2425,10 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                     <span className="flex items-center gap-1">
                       <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" />
                       <span>Com fotos</span>
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-full bg-orange-500 inline-block" />
+                      <span>Revisar</span>
                     </span>
                   </div>
                   <button
@@ -2581,6 +2654,46 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             Abrir fechamento
           </button>
         </div>
+      )}
+
+      {dayExists && (rdoData.auto_changes || []).length > 0 && (
+        <section role="status" className="rounded-xl border border-sky-200 bg-sky-50 p-4 space-y-2">
+          <h3 className="text-sm font-bold text-sky-950">Folha {rdoData.folio_number} · {brDate(currentDate)} · rascunho atualizado automaticamente</h3>
+          <ul className="space-y-1 text-xs text-sky-900">
+            {rdoData.auto_changes.map((c, i) => (
+              <li key={`${c.at}-${i}`}>{c.text} <span className="text-sky-700/70">({new Date(c.at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })})</span></li>
+            ))}
+          </ul>
+          <p className="text-[11px] text-sky-800">Confira os serviços e o clima abaixo. O aviso some quando você salvar a folha.</p>
+        </section>
+      )}
+
+      {dayExists && (rdoData.pending_updates || []).length > 0 && (
+        <section className="rounded-xl border border-orange-200 bg-orange-50 p-4 space-y-3" aria-labelledby="pending-updates-title">
+          <h3 id="pending-updates-title" className="text-sm font-bold text-orange-950">
+            Folha {rdoData.folio_number} · {brDate(currentDate)} · finalizada · {rdoData.pending_updates.length === 1 ? '1 atualização disponível' : `${rdoData.pending_updates.length} atualizações disponíveis`}
+          </h3>
+          <ul className="space-y-1 text-xs text-orange-900 list-disc pl-4">
+            {rdoData.pending_updates.map((item) => <li key={item.key}>{item.text}</li>)}
+          </ul>
+          {canReopenRdo ? (
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="pending-updates-reason"
+                value={applyUpdatesReason}
+                onChange={(e) => setApplyUpdatesReason(e.target.value)}
+                placeholder="Motivo da reabertura (obrigatório)"
+                className="flex-1 rounded-lg border border-orange-300 bg-white px-3 py-1.5 text-xs"
+              />
+              <div className="flex gap-2">
+                <button type="button" disabled={!applyUpdatesReason.trim() || pendingBusy} onClick={handleApplyUpdates} className="rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-700 disabled:opacity-50">Reabrir e aplicar</button>
+                <button type="button" disabled={pendingBusy} onClick={handleDismissUpdates} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Manter como está</button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-[11px] text-orange-800">Peça a um Engenheiro ou Administrador para reabrir e aplicar.</p>
+          )}
+        </section>
       )}
 
       {dayExists && (rdoData.recurring_suggestions || []).length > 0 && (

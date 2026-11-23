@@ -2254,6 +2254,7 @@ app.post('/api/photos', authenticate, upload.single('image'), (req, res) => {
     `)
     .get(Number(info.lastInsertRowid));
 
+  if (created) syncRdoFromPhotos(created.project_id, created.taken_at);
   res.status(201).json(withFileSize(created));
 });
 
@@ -2342,6 +2343,10 @@ app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
 
   if (imageUrl !== existing.image_url) removeUnusedPhotoFile(existing.image_url);
 
+  syncRdoFromPhotos(existing.project_id, existing.taken_at);
+  if (updated && (updated.taken_at !== existing.taken_at || Number(updated.project_id) !== Number(existing.project_id))) {
+    syncRdoFromPhotos(updated.project_id, updated.taken_at);
+  }
   res.json(withFileSize(updated));
 });
 
@@ -2358,6 +2363,7 @@ app.delete('/api/photos/:id', authenticate, (req, res) => {
   // A foto continua nas ocorrências em que foi usada; só perde o vínculo com o registro de origem.
   db.prepare('UPDATE occurrence_photos SET source_photo_id = NULL WHERE source_photo_id = ?').run(photoId);
   removeUnusedPhotoFile(existing.image_url);
+  syncRdoFromPhotos(existing.project_id, existing.taken_at);
   res.json({ success: true });
 });
 
@@ -3618,12 +3624,110 @@ const withLiveRdo = (rdo) => withLiveResources(withSignatories(withLiveWeather(w
 
 // Ao lançar ou alterar a pluviometria, regrava o clima das folhas em rascunho daquele dia que não foram ajustadas à mão.
 function syncRdoWeather(projectId, date) {
-  if (!projectId || !date) return;
+  if (!projectId || !date || getActiveClosure(projectId, monthOf(date))) return;
   const pluv = getDayPluviometry(projectId, date);
   if (!pluv) return;
-  db.prepare(
-    "UPDATE rdo_records SET weather_condition = ? WHERE project_id = ? AND rdo_date = ? AND status <> 'final' AND COALESCE(weather_manual, 0) = 0"
-  ).run(suggestWeatherFromPluviometry(pluv, 'BOM'), projectId, date);
+  const suggested = suggestWeatherFromPluviometry(pluv, 'BOM');
+  const rows = db
+    .prepare("SELECT * FROM rdo_records WHERE project_id = ? AND rdo_date = ? AND status <> 'final' AND COALESCE(weather_manual, 0) = 0")
+    .all(projectId, date);
+  for (const r of rows) {
+    if (r.weather_condition === suggested) continue;
+    db.prepare('UPDATE rdo_records SET weather_condition = ? WHERE id = ?').run(suggested, r.id);
+    recordAutoChange(r, [{ kind: 'clima', text: `Clima ${weatherLabel(r.weather_condition)} → ${weatherLabel(suggested)} (Pluviometria: ${formatMmBr(pluv.rainfall_mm)} mm)` }]);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// ROTINA DE ATUALIZAÇÃO DAS FOLHAS (fotos e pluviometria)
+// Rascunho: atualiza na hora e guarda o que mudou para a folha mostrar. Finalizada: não muda;
+// as diferenças aparecem como aviso (pending_updates). Mês fechado: nada muda.
+// ----------------------------------------------------------------------------
+const WEATHER_TEXT = { BOM: 'Bom', INSTAVEL: 'Instável', CHUVOSO: 'Chuvoso', IMPRATICAVEL: 'Impraticável' };
+const weatherLabel = (v) => WEATHER_TEXT[v] || v || '—';
+const formatMmBr = (v) => String(Math.round((Number(v) || 0) * 10) / 10).replace('.', ',');
+
+const parseJsonList = (raw) => {
+  try {
+    const v = JSON.parse(raw || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+};
+
+const photoServicesFor = (projectId, date) => {
+  const set = new Set();
+  db.prepare('SELECT title FROM photos WHERE project_id = ? AND taken_at = ? ORDER BY id ASC')
+    .all(Number(projectId), date)
+    .forEach((p) => {
+      const t = String(p.title || '').trim().replace(/\s+/g, ' ').toUpperCase();
+      if (t) set.add(t);
+    });
+  return [...set];
+};
+
+function recordAutoChange(rdo, changes) {
+  if (!changes.length) return;
+  const at = new Date().toISOString();
+  const list = [...parseJsonList(rdo.auto_changes), ...changes.map((c) => ({ ...c, at }))].slice(-30);
+  db.prepare('UPDATE rdo_records SET auto_changes = ? WHERE id = ?').run(JSON.stringify(list), rdo.id);
+  logRdoHistory(rdo.id, { name: 'Atualização automática' }, 'ATUALIZADO_AUTO', changes.map((c) => c.text).join(' · '));
+}
+
+function syncRdoFromPhotos(projectId, date) {
+  if (!projectId || !date) return;
+  const pid = Number(projectId);
+  if (getActiveClosure(pid, monthOf(date))) return;
+  const rdo = db.prepare("SELECT * FROM rdo_records WHERE project_id = ? AND rdo_date = ? AND status <> 'final'").get(pid, date);
+  if (!rdo) return;
+  const current = photoServicesFor(pid, date);
+  const currentSet = new Set(current);
+  const previous = parseJsonList(rdo.photo_services).map(normServiceText);
+  let lines = parseServiceLines(rdo.services_developed);
+  const inLines = new Set(lines.map(normServiceText).filter(Boolean));
+  const changes = [];
+  // Serviço que só vinha de uma foto que saiu (ou mudou de título/data) sai da folha.
+  for (const old of previous) {
+    if (!currentSet.has(old) && inLines.has(old)) {
+      lines = lines.filter((line) => normServiceText(line) !== old);
+      inLines.delete(old);
+      changes.push({ kind: 'servico_removido', text: `Serviço retirado (sem foto no dia): ${old}` });
+    }
+  }
+  for (const sv of current) {
+    if (inLines.has(sv)) continue;
+    const free = lines.findIndex((line) => !String(line || '').trim());
+    if (free >= 0) lines[free] = sv;
+    else lines.push(sv);
+    inLines.add(sv);
+    changes.push({ kind: 'servico', text: `Serviço novo das fotos: ${sv}` });
+  }
+  db.prepare('UPDATE rdo_records SET services_developed = ?, photo_services = ? WHERE id = ?').run(JSON.stringify(lines), JSON.stringify(current), rdo.id);
+  recordAutoChange(rdo, changes);
+}
+
+// Diferenças entre a folha finalizada e as fontes de hoje (fotos e pluviometria).
+function pendingUpdatesFor(rdo) {
+  if (!rdo || rdo.status !== 'final') return [];
+  const dismissed = new Set(parseJsonList(rdo.updates_dismissed).map(String));
+  const lines = new Set(parseServiceLines(rdo.services_developed).map(normServiceText).filter(Boolean));
+  const items = photoServicesFor(rdo.project_id, rdo.rdo_date)
+    .filter((sv) => !lines.has(sv))
+    .map((sv) => ({ key: `servico:${sv}`, kind: 'servico', text: `Serviço novo das fotos: ${sv}`, value: sv }));
+  const pluv = getDayPluviometry(rdo.project_id, rdo.rdo_date);
+  if (pluv && !Number(rdo.weather_manual)) {
+    const suggested = suggestWeatherFromPluviometry(pluv, 'BOM');
+    if (suggested !== rdo.weather_condition) {
+      items.push({
+        key: `clima:${suggested}`,
+        kind: 'clima',
+        text: `Pluviometria indica ${weatherLabel(suggested)} (${formatMmBr(pluv.rainfall_mm)} mm); a folha foi finalizada com ${weatherLabel(rdo.weather_condition)}`,
+        value: suggested
+      });
+    }
+  }
+  return items.filter((item) => !dismissed.has(item.key));
 }
 
 // Regrava o efetivo de todas as folhas das obras afetadas sempre que o quadro de funcionários muda,
@@ -3967,7 +4071,14 @@ function applyClosure(rdo) {
 
 const readRdo = (rdo) => {
   const result = applyClosure(withLiveRdo(rdo));
-  return result ? { ...result, recurring_suggestions: parseRecurringSuggestions(result.recurring_suggestions) } : result;
+  if (!result) return result;
+  const open = !result.month_closure;
+  return {
+    ...result,
+    recurring_suggestions: parseRecurringSuggestions(result.recurring_suggestions),
+    auto_changes: open && result.status !== 'final' ? parseJsonList(rdo.auto_changes) : [],
+    pending_updates: open ? pendingUpdatesFor(rdo) : []
+  };
 };
 
 // Numeração da folha: reinicia em 1 a cada mês, na ordem das datas. Mês fechado mantém a numeração da emissão.
@@ -4551,6 +4662,13 @@ app.post('/api/rdo', authenticate, (req, res) => {
     reopenedReasonValue
   );
 
+  // Quem salvou a folha já viu as mudanças automáticas. Folha nova guarda quais serviços vieram das fotos.
+  db.prepare("UPDATE rdo_records SET auto_changes = '[]' WHERE project_id = ? AND rdo_date = ?").run(pid, rdo_date);
+  if (!existing) {
+    const savedLines = new Set(parseServiceLines(servicesJson).map(normServiceText));
+    const fromPhotos = photoServicesFor(pid, rdo_date).filter((sv) => savedLines.has(sv));
+    db.prepare('UPDATE rdo_records SET photo_services = ? WHERE project_id = ? AND rdo_date = ?').run(JSON.stringify(fromPhotos), pid, rdo_date);
+  }
   if (Array.isArray(req.body?.recurring_ignored)) {
     const ignored = new Set([...parseIdList(existing?.recurring_ignored), ...parseIdList(req.body.recurring_ignored)]);
     db.prepare('UPDATE rdo_records SET recurring_ignored = ? WHERE project_id = ? AND rdo_date = ?').run(JSON.stringify([...ignored]), pid, rdo_date);
@@ -4631,8 +4749,8 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
       project_id, user_id, folio_number, rdo_date, weather_condition, work_code,
       work_force_count, work_force_sufficient, representative_engineer, representative_present,
       contractor_notes, supervisor_notes, fiscal_notes, services_developed, recurring_suggestions, status, updated_at,
-      day_status, stoppage_reason, stoppage_detail
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', CURRENT_TIMESTAMP, ?, ?, ?)
+      day_status, stoppage_reason, stoppage_detail, photo_services
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', CURRENT_TIMESTAMP, ?, ?, ?, ?)
   `);
 
   // Lote inteiro em uma transação: ou cria todas as folhas, ou nenhuma.
@@ -4682,7 +4800,8 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
         JSON.stringify(recurringSuggestions),
         dayDefaults.day_status,
         dayDefaults.stoppage_reason,
-        dayDefaults.stoppage_detail
+        dayDefaults.stoppage_detail,
+        JSON.stringify(servicesList)
       );
 
       created.push(date);
@@ -4742,6 +4861,82 @@ app.post('/api/rdo/sync-services', authenticate, (req, res) => {
   });
   const services = [...serviceSet];
   res.json({ services });
+});
+
+// Folha finalizada com aviso: "Manter como está" guarda os avisos vistos para não voltarem.
+app.post('/api/rdo/:id/dismiss-updates', authenticate, (req, res) => {
+  const rdo = db.prepare('SELECT * FROM rdo_records WHERE id = ?').get(Number(req.params.id));
+  if (!rdo) return res.status(404).json({ error: 'RDO não encontrado.' });
+  if (!canUserAccessProject(req.user, rdo.project_id)) return res.status(403).json({ error: 'Sem permissão.' });
+  if (!can(req, 'RDO', 'edit')) return res.status(403).json({ error: 'Seu perfil não permite alterar RDO.' });
+  const keys = pendingUpdatesFor(rdo).map((item) => item.key);
+  const merged = [...new Set([...parseJsonList(rdo.updates_dismissed).map(String), ...keys])];
+  db.prepare('UPDATE rdo_records SET updates_dismissed = ? WHERE id = ?').run(JSON.stringify(merged), rdo.id);
+  if (keys.length) logRdoHistory(rdo.id, req.user, 'AVISO_MANTIDO', `${keys.length} atualização(ões) mantida(s) como estava`);
+  res.json(getRdoFull(rdo.project_id, rdo.rdo_date));
+});
+
+// "Reabrir e aplicar": reabre a folha finalizada (com motivo) e aplica os serviços das fotos e o clima da pluviometria.
+app.post('/api/rdo/:id/apply-updates', authenticate, (req, res) => {
+  const rdo = db.prepare('SELECT * FROM rdo_records WHERE id = ?').get(Number(req.params.id));
+  if (!rdo) return res.status(404).json({ error: 'RDO não encontrado.' });
+  if (!canUserAccessProject(req.user, rdo.project_id)) return res.status(403).json({ error: 'Sem permissão.' });
+  const closedError = closedMonthError(rdo.project_id, rdo.rdo_date);
+  if (closedError) return res.status(409).json({ error: closedError });
+  if (!can(req, 'RDO', rdo.status === 'final' ? 'reopen' : 'edit')) {
+    return res.status(403).json({ error: 'Seu perfil não permite reabrir um RDO finalizado.' });
+  }
+  const items = pendingUpdatesFor(rdo);
+  if (!items.length) return res.json(getRdoFull(rdo.project_id, rdo.rdo_date));
+  const reason = String(req.body?.reason || '').trim();
+  if (rdo.status === 'final' && !reason) return res.status(400).json({ error: 'Informe o motivo da reabertura da folha.' });
+
+  const lines = parseServiceLines(rdo.services_developed);
+  let weather = rdo.weather_condition;
+  for (const item of items) {
+    if (item.kind === 'servico') {
+      const free = lines.findIndex((line) => !String(line || '').trim());
+      if (free >= 0) lines[free] = item.value;
+      else lines.push(item.value);
+    } else if (item.kind === 'clima') {
+      weather = item.value;
+    }
+  }
+  const photoSv = photoServicesFor(rdo.project_id, rdo.rdo_date);
+  db.prepare(`
+    UPDATE rdo_records
+    SET status = 'draft', reopened_reason = ?, finalized_at = '', services_developed = ?, weather_condition = ?,
+        photo_services = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(rdo.status === 'final' ? reason : rdo.reopened_reason || '', JSON.stringify(lines), weather, JSON.stringify(photoSv), rdo.id);
+  if (rdo.status === 'final') logRdoHistory(rdo.id, req.user, 'REABERTO', reason);
+  logRdoHistory(rdo.id, req.user, 'ATUALIZADO', items.map((item) => item.text).join(' · '));
+  res.json(getRdoFull(rdo.project_id, rdo.rdo_date));
+});
+
+// "Atualizar folhas do mês": roda a rotina em todas as folhas do mês aberto (fotos e chuvas antigas).
+app.post('/api/rdo/refresh-month', authenticate, (req, res) => {
+  const pid = Number(req.body?.project_id);
+  const month = String(req.body?.month || '');
+  if (!pid || !isMonth(month)) return res.status(400).json({ error: 'Informe a obra e o mês (AAAA-MM).' });
+  if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  if (!can(req, 'RDO', 'edit')) return res.status(403).json({ error: 'Seu perfil não permite alterar RDO.' });
+  const closedError = closedMonthError(pid, `${month}-01`);
+  if (closedError) return res.status(409).json({ error: closedError });
+  const before = new Map(
+    db.prepare('SELECT id, services_developed, weather_condition FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ?')
+      .all(pid, month)
+      .map((r) => [r.id, `${r.services_developed}|${r.weather_condition}`])
+  );
+  const rows = db.prepare('SELECT * FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ? ORDER BY rdo_date').all(pid, month);
+  for (const r of rows) {
+    syncRdoFromPhotos(pid, r.rdo_date);
+    syncRdoWeather(pid, r.rdo_date);
+  }
+  const after = db.prepare('SELECT * FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ?').all(pid, month);
+  const updated = after.filter((r) => before.get(r.id) !== `${r.services_developed}|${r.weather_condition}`).length;
+  const finalWithUpdates = after.filter((r) => pendingUpdatesFor(r).length > 0).length;
+  res.json({ checked: rows.length, updated, final_with_updates: finalWithUpdates });
 });
 
 app.delete('/api/rdo/:id', authenticate, (req, res) => {

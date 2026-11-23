@@ -2,6 +2,20 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 34,
+      "data": "2026-11-23",
+      "modulos": [
+        "rdo"
+      ],
+      "novidades": [
+        "Rotina de atualização do RDO: foto nova, editada ou excluída atualiza na hora os serviços da folha em rascunho; serviço que só vinha de uma foto excluída sai da folha",
+        "Pluviometria lançada ou corrigida atualiza o clima do rascunho (salvo clima ajustado à mão) e a folha mostra o que mudou até ser salva",
+        "Folha finalizada não muda sozinha: mostra o aviso com as atualizações disponíveis e os botões Reabrir e aplicar (com motivo) ou Manter como está",
+        "Ponto laranja no calendário do RDO marca as folhas com atualização para revisar",
+        "Novo botão Atualizar folhas do mês aplica fotos e chuvas lançadas antes desta versão; meses fechados não mudam"
+      ]
+    },
+    {
       "pr": 33,
       "data": "2026-11-23",
       "modulos": [

@@ -643,7 +643,12 @@ function ensureRdoColumns() {
     ['stoppage_detail', "TEXT DEFAULT ''"],
     ['recurring_suggestions', "TEXT DEFAULT '[]'"],
     // Ids das atividades recorrentes que o usuário ignorou nesta folha (não voltam a ser aplicadas)
-    ['recurring_ignored', "TEXT DEFAULT '[]'"]
+    ['recurring_ignored', "TEXT DEFAULT '[]'"],
+    // Rotina de atualização: serviços que vieram das fotos, mudanças automáticas ainda não vistas
+    // e avisos de folha finalizada que o usuário escolheu manter como está.
+    ['photo_services', "TEXT DEFAULT '[]'"],
+    ['auto_changes', "TEXT DEFAULT '[]'"],
+    ['updates_dismissed', "TEXT DEFAULT '[]'"]
   ];
   for (const [colName, colDef] of additions) {
     if (!cols.includes(colName)) {
