@@ -221,6 +221,7 @@ const ROUTE_RULES = [
   { method: 'POST', re: /^\/api\/occurrences\/\d+\/photos$/, module: 'OCCURRENCES', action: 'edit' },
   // Anexar fotos do Registro Fotográfico: quem pode editar ocorrências na obra (não só o dono)
   { method: 'POST', re: /^\/api\/occurrences\/\d+\/photos\/from-library$/, module: 'OCCURRENCES', action: 'edit' },
+  { method: 'POST', re: /^\/api\/occurrences\/\d+\/move$/, module: 'OCCURRENCES', action: 'edit' },
   { re: /^\/api\/(occurrences|occurrence-photos)/, module: 'OCCURRENCES' },
   // Movimentações (entrada, saída, transferência, manutenção...): registrar ou cancelar exige alterar o cadastro;
   // a rota confere também o acesso a cada obra envolvida.

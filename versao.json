@@ -2,6 +2,18 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 45,
+      "data": "2026-11-24",
+      "modulos": [
+        "ocorrencias"
+      ],
+      "novidades": [
+        "Ocorrência lançada na sub-obra errada pode ser movida para outra sub-obra da mesma obra principal, no Editar ocorrência (quem abriu a ocorrência ou o administrador)",
+        "Vão junto o histórico, o atendimento, os alertas e as fotos enviadas pela própria ocorrência; fotos escolhidas do Registro Fotográfico continuam na galeria da sub-obra de origem",
+        "A mudança fica registrada no histórico da ocorrência; se o responsável pelo atendimento não tiver acesso à sub-obra de destino, o sistema avisa antes de mover"
+      ]
+    },
+    {
       "pr": 44,
       "data": "2026-11-24",
       "modulos": [
