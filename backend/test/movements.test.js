@@ -108,7 +108,8 @@ const move = (token, kind, id, body) => api(`/api/${kind}/${id}/movements`, { me
 const day = (token, pid, date) => api(`/api/rdo/by-date?projectId=${pid}&date=${date}`, { token });
 const hasEmp = (sheet, id) => sheet.data.resources.employees.some((e) => e.id === id);
 const eqOf = (sheet, id) => sheet.data.resources.equipments.find((e) => e.id === id);
-const report = (token, pid, month) => api(`/api/rdo/equipment-report?projectId=${pid}&month=${month}`, { token });
+const report = (token, pid, month) => api(`/api/equipments/report?projectId=${pid}&month=${month}`, { token });
+const empReport = (token, pid, month) => api(`/api/employees/report?projectId=${pid}&month=${month}`, { token });
 const rowOf = (rep, id) => rep.data.report.rows.find((r) => r.equipment_id === id);
 
 // Preenche todos os dias do mês (folha + precipitação) para poder fechar.
@@ -306,84 +307,69 @@ test('7. RDO finalizado guarda a relação; mudança posterior não altera a emi
   assert.equal(hasEmp({ data: again.data }, emp.id), false);
 });
 
-test('8 e 9. fechamento congela o relatório; reabrir e fechar gera revisão nova e preserva a anterior', async () => {
+test('8 e 9. relatório Equipamentos e Máquinas fica no módulo Equipamentos e segue as movimentações, sem depender do RDO', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const P = await newProject(admin, 'FECH');
   const Q = await newProject(admin, 'DEST');
   const month = '2026-09';
   const eq1 = await newEquipment(admin, { project_id: P, mobilized_at: '2026-08-15' });
   const eq2 = await newEquipment(admin, { project_id: P, mobilized_at: '2026-09-10' });
-  await fillMonth(admin, P, month);
 
+  // Sem nenhuma folha de RDO na obra: o relatório sai do mesmo jeito.
+  const r0 = await report(admin, P, month);
+  assert.equal(r0.status, 200, JSON.stringify(r0.data));
+  assert.equal(r0.data.report.rows.length, 2);
+  assert.deepEqual(['anterior', 'atual', 'mobilizado', 'desmobilizado'].map((k) => rowOf(r0, eq1.id)[k]), [true, true, false, false]);
+  assert.deepEqual(['anterior', 'atual', 'mobilizado', 'desmobilizado'].map((k) => rowOf(r0, eq2.id)[k]), [false, true, true, false]);
+  assert.equal(r0.data.project.id, P);
+
+  // O fechamento do mês do RDO não leva mais o relatório de equipamentos.
+  await fillMonth(admin, P, month);
   const check = await api(`/api/rdo/months?projectId=${P}&month=${month}`, { token: admin });
-  assert.equal(check.data.can_close, true, JSON.stringify(check.data));
-  assert.equal(check.data.equipment_report_rows, 2);
+  assert.equal(check.data.equipment_report_rows, undefined);
   const close = await api('/api/rdo/months/close', { method: 'POST', token: admin, body: { project_id: P, month } });
   assert.equal(close.status, 201, JSON.stringify(close.data));
-  const rev0 = close.data.closure.id;
+  const snap = await api(`/api/rdo/months/${close.data.closure.id}/snapshot`, { token: admin });
+  assert.equal(snap.data.snapshot.equipment_report, undefined);
+  assert.equal((await api(`/api/rdo/equipment-report?projectId=${P}&month=${month}`, { token: admin })).status, 404);
 
-  const r0 = await api(`/api/rdo/months/${rev0}/equipment-report`, { token: admin });
-  assert.equal(r0.data.available, true);
-  assert.equal(r0.data.closure.revision, 0);
-  assert.equal(r0.data.report.rows.length, 2);
-  assert.equal(r0.data.report.rows.find((r) => r.equipment_id === eq1.id).atual, true);
-  // Mês fechado não tem prévia: o relatório vem da emissão.
-  assert.equal((await report(admin, P, month)).status, 409);
-  // A folha reimpressa da emissão traz a relação de recursos congelada.
-  const snap = await api(`/api/rdo/months/${rev0}/snapshot`, { token: admin });
-  assert.ok(snap.data.snapshot.rdos.every((r) => r.resources && r.resources.frozen));
-
-  // Alterações futuras: transferência retroativa dentro do mês e mudança de nome no cadastro.
+  // Transferência dentro do mês: saída na origem, entrada no destino.
   const t = await move(admin, 'equipments', eq1.id, { movement_type: 'TRANSFERENCIA', effective_date: '2026-09-20', to_project_id: Q });
   assert.equal(t.status, 201, JSON.stringify(t.data));
-  assert.ok(t.data.warnings.some((w) => w.includes('fechado')));
-  await api(`/api/equipments/${eq2.id}`, { method: 'PUT', token: admin, body: { ...eq2, name: 'Renomeado depois' } });
-
-  const r0again = await api(`/api/rdo/months/${rev0}/equipment-report`, { token: admin });
-  assert.deepEqual(r0again.data.report, r0.data.report, 'reimpressão usa só a cópia da emissão');
-  const sheet25 = await day(admin, P, '2026-09-25');
-  assert.ok(eqOf(sheet25, eq1.id), 'folha do mês fechado continua com a relação emitida');
-
-  // Reabre e fecha de novo: Rev. 01 reflete a transferência; Rev. 00 continua igual no histórico.
-  const reopen = await api('/api/rdo/months/reopen', { method: 'POST', token: admin, body: { project_id: P, month, reason: 'Transferência lançada depois' } });
-  assert.equal(reopen.status, 200);
-  const preview = await report(admin, P, month);
-  assert.equal(preview.data.preview, true);
-  const close2 = await api('/api/rdo/months/close', { method: 'POST', token: admin, body: { project_id: P, month } });
-  assert.equal(close2.status, 201, JSON.stringify(close2.data));
-  assert.equal(close2.data.closure.revision, 1);
-  const r1 = await api(`/api/rdo/months/${close2.data.closure.id}/equipment-report`, { token: admin });
-  const row1 = r1.data.report.rows.find((r) => r.equipment_id === eq1.id);
+  const row1 = rowOf(await report(admin, P, month), eq1.id);
   assert.deepEqual([row1.anterior, row1.atual, row1.mobilizado, row1.desmobilizado], [true, false, false, true]);
-  assert.ok(r1.data.report.rows.find((r) => r.equipment_id === eq2.id).description.includes('Renomeado depois'));
-  const old = await api(`/api/rdo/months/${rev0}/equipment-report`, { token: admin });
-  assert.equal(old.data.closure.status, 'SUPERSEDED');
-  assert.deepEqual(old.data.report, r0.data.report);
-  // Na obra de destino, a transferência é entrada.
   const dest = rowOf(await report(admin, Q, month), eq1.id);
   assert.deepEqual([dest.anterior, dest.atual, dest.mobilizado, dest.desmobilizado], [false, true, true, false]);
+  assert.equal((await report(admin, P, '2026-13')).status, 400);
 });
 
-test('8b. emissão antiga sem a situação dos equipamentos não gera relatório com o cadastro atual', async () => {
+test('8b. relatório de funcionários fica no módulo Funcionários: entrada, saída e transferência no mês', async () => {
   const admin = await login('cesarsecco@gmail.com');
-  const P = await newProject(admin, 'OLD');
-  await newEquipment(admin, { project_id: P, mobilized_at: '2026-01-01' });
-  await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: P, rdo_date: '2026-02-10' } });
-  const reg = await api('/api/rdo/months/register-delivered', { method: 'POST', token: admin, body: { project_id: P, month: '2026-02', signatories: {} } });
-  assert.equal(reg.status, 201);
-  // Simula emissão feita antes desta versão: tira o relatório da cópia gravada.
-  const db = new DatabaseSync(path.join(tmpDir, 'axis_obra.db'));
-  const c = db.prepare('SELECT id, snapshot FROM rdo_month_closures WHERE id = ?').get(reg.data.closure.id);
-  const snap = JSON.parse(c.snapshot);
-  delete snap.equipment_report;
-  snap.version = 1;
-  db.prepare('UPDATE rdo_month_closures SET snapshot = ? WHERE id = ?').run(JSON.stringify(snap), c.id);
-  db.close();
-  const r = await api(`/api/rdo/months/${reg.data.closure.id}/equipment-report`, { token: admin });
-  assert.equal(r.status, 200);
-  assert.equal(r.data.available, false);
-  assert.match(r.data.reason, /reabra o mês/i);
-  assert.equal(r.data.report, undefined);
+  const P = await newProject(admin, 'EMPREL');
+  const Q = await newProject(admin, 'EMPDEST');
+  const antigo = await newEmployee(admin, { project_id: P, start_date: '2026-06-10' });
+  const novo = await newEmployee(admin, { project_id: P, start_date: '2026-07-05' });
+  const saiu = await newEmployee(admin, { project_id: P, start_date: '2026-05-01' });
+  const out = await move(admin, 'employees', saiu.id, { movement_type: 'SAIDA', effective_date: '2026-07-15' });
+  assert.equal(out.status, 201, JSON.stringify(out.data));
+  const tr = await move(admin, 'employees', antigo.id, { movement_type: 'TRANSFERENCIA', effective_date: '2026-08-01', to_project_id: Q });
+  assert.equal(tr.status, 201, JSON.stringify(tr.data));
+
+  const rep = await empReport(admin, P, '2026-07');
+  assert.equal(rep.status, 200, JSON.stringify(rep.data));
+  const row = (id) => rep.data.report.rows.find((r) => r.employee_id === id);
+  const cols = (r) => [r.anterior, r.atual, r.mobilizado, r.desmobilizado];
+  assert.deepEqual(cols(row(antigo.id)), [true, true, false, false], 'transferência em 01/08 não afeta julho');
+  assert.deepEqual(cols(row(novo.id)), [false, true, true, false]);
+  assert.deepEqual(cols(row(saiu.id)), [true, false, false, true]);
+  assert.equal(row(novo.id).name, novo.name);
+  assert.equal(row(novo.id).role, novo.role);
+
+  const ago = await empReport(admin, Q, '2026-08');
+  assert.deepEqual(cols(ago.data.report.rows.find((r) => r.employee_id === antigo.id)), [false, true, true, false]);
+  const agoP = await empReport(admin, P, '2026-08');
+  assert.equal(agoP.data.report.rows.some((r) => r.employee_id === saiu.id), false, 'quem saiu em julho não aparece em agosto');
+  assert.deepEqual(cols(agoP.data.report.rows.find((r) => r.employee_id === antigo.id)), [true, false, false, true]);
 });
 
 test('10. usuário sem acesso à obra é bloqueado ao consultar e ao alterar os recursos dela', async () => {
@@ -399,6 +385,7 @@ test('10. usuário sem acesso à obra é bloqueado ao consultar e ao alterar os 
   assert.equal((await move(enc, 'employees', emp.id, { movement_type: 'TRANSFERENCIA', effective_date: '2026-03-10', to_project_id: 1 })).status, 403);
   assert.equal((await day(enc, Outra, '2026-03-10')).status, 403);
   assert.equal((await report(enc, Outra, '2026-03')).status, 403);
+  assert.equal((await empReport(enc, Outra, '2026-03')).status, 403);
 
   // Equipamento da obra 1 não pode ser levado para uma obra sem acesso, nem pela tela de cadastro.
   const mine = await newEquipment(admin, { project_id: 1, mobilized_at: '2026-03-01' });

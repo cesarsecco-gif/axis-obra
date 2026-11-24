@@ -15,6 +15,7 @@ import {
 import { apiRequest, can, formatCurrency, formatDateBR } from '../api';
 import SpreadsheetActions from './SpreadsheetImport';
 import ResourceMovementsModal from './ResourceMovementsModal';
+import ResourceMonthReport from './ResourceMonthReport';
 import { useEquipmentParams, badgeClass, shortLabel } from '../lib/equipmentParams';
 
 export default function EquipmentsView({ projects, selectedProjectId, currentUser, onRefreshDashboard }) {
@@ -204,6 +205,7 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
         </div>
 
         <div className="flex flex-wrap items-center md:justify-end gap-2 md:max-w-[620px]">
+          <ResourceMonthReport kind="EQUIPMENT" projects={projects} selectedProjectId={selectedProjectId} />
           <SpreadsheetActions
             resource="equipments"
             projects={projects}

@@ -3935,7 +3935,7 @@ function pendingUpdatesFor(rdo) {
       items.push({
         key: `recursos:${hash}`,
         kind: 'recursos',
-        text: `Funcionários/equipamentos do dia mudaram depois da finalização (agora: ${live.totals.employees} funcionário(s), ${live.totals.equipments} equipamento(s)); a folha mantém a relação emitida`,
+        text: `Funcionários/equipamentos do dia mudaram depois da finalização (agora: ${live.totals.employees} funcionário(s), ${live.totals.equipments} equipamento(s)); a folha mantém os números emitidos`,
         value: null
       });
     }
@@ -4358,8 +4358,7 @@ function buildMonthSnapshot(projectId, month, signatoriesOverride = null) {
     `)
     .all(pid, month);
   // Relatório EQUIPAMENTOS E MÁQUINAS do mês, calculado pelas movimentações no momento da emissão.
-  const equipment_report = resMov.equipmentMonthReport(db, pid, month);
-  return { version: 2, month, project, settings, rdos, photos, equipment_report, generated_at: new Date().toISOString() };
+  return { version: 2, month, project, settings, rdos, photos, generated_at: new Date().toISOString() };
 }
 
 function monthChecklist(projectId, month) {
@@ -4410,7 +4409,6 @@ function monthChecklist(projectId, month) {
     .map((r) => r.rdo_date)
     .sort();
   const finalWithoutResources = rdos.filter((r) => r.status === 'final' && !parseResourcesSnapshot(r)).map((r) => r.rdo_date).sort();
-  const eqReport = resMov.equipmentMonthReport(db, pid, month);
 
   return {
     month,
@@ -4425,8 +4423,6 @@ function monthChecklist(projectId, month) {
     can_close: missingRdo.length === 0 && missingPrecipitation.length === 0 && missingSignatories.length === 0,
     resources_outdated: resourcesOutdated,
     final_without_resources: finalWithoutResources,
-    equipment_report_rows: eqReport.rows.length,
-    equipment_report_incomplete: eqReport.rows.filter((r) => r.incomplete).map((r) => r.code),
     summary: {
       precipitation_mm: Number(totalMm.toFixed(1)),
       weather: weatherCounts,
@@ -4463,38 +4459,22 @@ app.get('/api/rdo/months/:id/snapshot', authenticate, (req, res) => {
   res.json({ ...closureMeta(c), snapshot: parseSnapshot(c) });
 });
 
-// Relatório EQUIPAMENTOS E MÁQUINAS de uma emissão: só a cópia gravada no fechamento.
-// Emissões antigas (sem o relatório na cópia) não são reconstruídas com o cadastro atual.
-app.get('/api/rdo/months/:id/equipment-report', authenticate, (req, res) => {
-  const c = db.prepare('SELECT * FROM rdo_month_closures WHERE id = ?').get(Number(req.params.id));
-  if (!c) return res.status(404).json({ error: 'Emissão não encontrada.' });
-  if (!canUserAccessProject(req.user, c.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
-  const snap = parseSnapshot(c);
-  const meta = closureMeta(c);
-  if (!snap.equipment_report) {
-    return res.json({
-      available: false,
-      closure: meta,
-      reason:
-        'Esta emissão foi fechada antes do relatório Equipamentos e Máquinas existir e não guardou a situação dos equipamentos. ' +
-        'Para emitir o relatório, reabra o mês (com motivo) e feche de novo: sai uma nova revisão e esta continua no histórico.'
-    });
-  }
-  res.json({ available: true, preview: false, closure: meta, report: snap.equipment_report, settings: snap.settings || {}, project: snap.project || null });
-});
-
-// Prévia do relatório de um mês ainda aberto (calculada agora; sai marcada como PRÉVIA).
-app.get('/api/rdo/equipment-report', authenticate, (req, res) => {
-  const pid = Number(req.query.projectId);
-  const month = String(req.query.month || '');
-  if (!pid || !isMonth(month)) return res.status(400).json({ error: 'Informe a obra e o mês (AAAA-MM).' });
-  if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
-  const closure = getActiveClosure(pid, month);
-  if (closure) return res.status(409).json({ error: 'Mês fechado: abra o relatório pela emissão no Fechamento do mês.', closure_id: closure.id });
-  const settings = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
-  const project = db.prepare('SELECT id, code, name, address, city, state FROM projects WHERE id = ?').get(pid);
-  res.json({ available: true, preview: true, closure: null, report: resMov.equipmentMonthReport(db, pid, month), settings, project });
-});
+// Relatórios mensais dos módulos Funcionários e Equipamentos (independentes do RDO): calculados
+// a partir do histórico de movimentações da obra no mês. Ver = ver o módulo (permissions.js).
+function moduleReportRoute(resourceType) {
+  return (req, res) => {
+    const pid = Number(req.query.projectId);
+    const month = String(req.query.month || '');
+    if (!pid || !isMonth(month)) return res.status(400).json({ error: 'Informe a obra e o mês (AAAA-MM).' });
+    if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+    const settings = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
+    const project = db.prepare('SELECT id, code, name, address, city, state FROM projects WHERE id = ?').get(pid);
+    if (!project) return res.status(404).json({ error: 'Obra não encontrada.' });
+    res.json({ report: resMov.resourceMonthReport(db, resourceType, pid, month), settings, project });
+  };
+}
+app.get('/api/equipments/report', authenticate, moduleReportRoute('EQUIPMENT'));
+app.get('/api/employees/report', authenticate, moduleReportRoute('EMPLOYEE'));
 
 function insertClosure(pid, month, user, snapshot, retroactive) {
   const prev = db.prepare('SELECT MAX(revision) as r FROM rdo_month_closures WHERE project_id = ? AND month = ?').get(pid, month);
