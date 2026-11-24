@@ -419,12 +419,12 @@ export default function OccurrenceFlowModal({ occurrence, currentUser, statusInf
             )}
 
             {/* Fotos reaproveitadas do Registro Fotográfico */}
-            {(occ.photos || []).some((p) => p.source_photo_id) && (
+            {(occ.photos || []).some((p) => p.source_photo_id && p.source_origin === 'GALERIA') && (
               <div className="space-y-2">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Fotos do Registro Fotográfico</div>
                 <div className="flex flex-wrap gap-2">
                   {occ.photos
-                    .filter((p) => p.source_photo_id)
+                    .filter((p) => p.source_photo_id && p.source_origin === 'GALERIA')
                     .map((p) => (
                       <a key={p.id} href={p.image_url} target="_blank" rel="noreferrer" className="block w-28 rounded-lg border border-slate-200 overflow-hidden bg-white">
                         <img src={p.image_url} alt={p.caption || 'Foto do Registro Fotográfico'} className="w-full h-16 object-cover" />

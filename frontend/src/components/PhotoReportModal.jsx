@@ -192,7 +192,10 @@ export default function PhotoReportModal({
   monthFilter,
   // Mês fechado: configurações gravadas na emissão (não lê nem salva as atuais)
   frozenSettings = null,
-  frozenLabel = ''
+  frozenLabel = '',
+  // Galeria única: total de fotos do período (com e sem ★), para o aviso "N de M no relatório"
+  totalInPeriod = null,
+  onChoosePhotos = null
 }) {
   // Relatório sempre em ordem crescente de data (e de registro no mesmo dia), seja qual for a ordem da tela.
   const photos = useMemo(
@@ -1025,7 +1028,15 @@ export default function PhotoReportModal({
                 Relatório Fotográfico de Obra — Configuração e Exportação (PDF / Excel)
               </h3>
               <p className="text-xs text-slate-300">
-                {photos.length} foto(s) selecionada(s) no filtro atual • Distribuídas em {pages.length} página(s) ({perPage} fotos/página)
+                {totalInPeriod !== null && totalInPeriod !== photos.length
+                  ? `${photos.length} de ${totalInPeriod} foto(s) do filtro marcadas com ★ para o relatório`
+                  : `${photos.length} foto(s) selecionada(s) no filtro atual`}{' '}
+                • Distribuídas em {pages.length} página(s) ({perPage} fotos/página)
+                {onChoosePhotos && (
+                  <button type="button" onClick={onChoosePhotos} className="ml-2 font-bold text-amber-400 hover:text-amber-300 underline-offset-2 hover:underline">
+                    Escolher fotos
+                  </button>
+                )}
               </p>
             </div>
           </div>

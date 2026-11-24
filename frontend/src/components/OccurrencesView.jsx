@@ -39,13 +39,15 @@ import {
   Inbox,
   List as ListIcon,
   LayoutGrid,
-  ArrowUpDown
+  ArrowUpDown,
+  Star
 } from 'lucide-react';
 import { apiRequest, formatDateBR, can } from '../api';
 import { isTouchDevice } from '../imageUtils';
 import { readGpsFromFile, hasGps, formatCoords, googleMapsUrl, GPS_SOURCE_LABELS } from '../exifGps';
 import PhotoMap from './PhotoMap';
 import OccurrenceFlowModal from './OccurrenceFlowModal';
+import GalleryPhotoEditModal from './GalleryPhotoEditModal';
 
 const COLOR_PALETTE = {
   slate: {
@@ -205,6 +207,8 @@ export default function OccurrencesView({
   // Somente quem abriu a ocorrência ou um administrador pode alterá-la
   const ownsOcc = (item) => currentUser?.permissions === 'ALL' || Number(item?.user_id) === Number(currentUser?.id);
   const canEditFields = can(currentUser, 'SETTINGS', 'edit');
+  // Galeria única: as fotos da ocorrência moram no Registro Fotográfico (editor e ★ seguem as regras de lá)
+  const canEditGalleryPhoto = can(currentUser, 'PHOTOS', 'edit');
   const [activeView, setActiveView] = useState('LIST'); // 'LIST' | 'REPORT' | 'PARAMS'
   const [occurrences, setOccurrences] = useState([]);
   const [paramsList, setParamsList] = useState([]);
@@ -281,6 +285,9 @@ export default function OccurrencesView({
   const [error, setError] = useState('');
   const [pendingPhotos, setPendingPhotos] = useState([]); // [{ base64, caption, phase, name }]
   const [existingPhotos, setExistingPhotos] = useState([]); // [{ id, image_url, caption, phase }]
+  const [editingGalleryPhotoId, setEditingGalleryPhotoId] = useState(null); // "Editar foto" (editor do Registro Fotográfico)
+  const [removingPhoto, setRemovingPhoto] = useState(null); // confirmação de "tirar da ocorrência"
+  const [photoMsg, setPhotoMsg] = useState('');
   const fileInputRef = useRef(null);
 
   // Quick Photo Upload Modal for a single card
@@ -724,6 +731,8 @@ export default function OccurrencesView({
     setError('');
     setPendingPhotos([]);
     setExistingPhotos([]);
+    setRemovingPhoto(null);
+    setPhotoMsg('');
     const defaultDue = new Date();
     defaultDue.setDate(defaultDue.getDate() + 5);
     setForm({
@@ -748,6 +757,8 @@ export default function OccurrencesView({
     setError('');
     setPendingPhotos([]);
     setExistingPhotos(Array.isArray(item.photos) ? [...item.photos] : []);
+    setRemovingPhoto(null);
+    setPhotoMsg('');
     setForm({
       project_id: item.project_id,
       title: item.title,
@@ -796,15 +807,65 @@ export default function OccurrencesView({
     if (cameraInputRef.current) cameraInputRef.current.value = '';
   };
 
-  const handleDeleteExistingPhoto = async (photoId) => {
-    if (!window.confirm('Remover esta foto da ocorrência?')) return;
+  // Tirar a foto da ocorrência. alsoGallery: exclui também do Registro Fotográfico (só evidência sem outro uso).
+  const handleDeleteExistingPhoto = async (photoId, alsoGallery = false) => {
+    setPhotoMsg('');
     try {
-      await apiRequest(`/api/occurrence-photos/${photoId}`, { method: 'DELETE' });
+      await apiRequest(`/api/occurrence-photos/${photoId}${alsoGallery ? '?alsoGallery=1' : ''}`, { method: 'DELETE' });
       setExistingPhotos((prev) => prev.filter((p) => p.id !== photoId));
+      setRemovingPhoto(null);
       await loadOccurrences();
     } catch (err) {
-      alert(err.message);
+      setPhotoMsg(err.message);
     }
+  };
+
+  // Foto enviada pela ocorrência, fora do relatório e do RDO: pode sair da galeria junto.
+  const canDropFromGallery = (ph) =>
+    !!ph.source_photo_id &&
+    (ph.source_origin || 'GALERIA') !== 'GALERIA' &&
+    Number(ph.source_in_report) !== 1 &&
+    Number(ph.source_is_service) !== 1 &&
+    existingPhotos.filter((p) => p.source_photo_id === ph.source_photo_id).length === 1;
+
+  // "Também no relatório": liga/desliga a ★ da foto no Registro Fotográfico.
+  const toggleGalleryReport = async (ph) => {
+    if (!ph.source_photo_id) return;
+    setPhotoMsg('');
+    const next = Number(ph.source_in_report) === 1 ? 0 : 1;
+    try {
+      await apiRequest('/api/photos/report-flags', {
+        method: 'POST',
+        body: JSON.stringify({ photo_ids: [ph.source_photo_id], in_report: !!next })
+      });
+      setExistingPhotos((prev) =>
+        prev.map((p) => (p.source_photo_id === ph.source_photo_id ? { ...p, source_in_report: next } : p))
+      );
+    } catch (err) {
+      setPhotoMsg(err.message);
+    }
+  };
+
+  // Depois do "Editar foto": a ocorrência mostra a localização e as finalidades novas.
+  const handleGalleryPhotoSaved = (updated) => {
+    setEditingGalleryPhotoId(null);
+    if (!updated) return;
+    const has = updated.latitude !== null && updated.latitude !== undefined;
+    setExistingPhotos((prev) =>
+      prev.map((p) =>
+        p.source_photo_id === updated.id
+          ? {
+              ...p,
+              latitude: has ? updated.latitude : null,
+              longitude: has ? updated.longitude : null,
+              gps_source: has ? updated.gps_source : '',
+              source_in_report: updated.in_report,
+              source_is_service: updated.is_service
+            }
+          : p
+      )
+    );
+    loadOccurrences();
   };
 
   const handleUpdateExistingPhotoMeta = async (photoId, caption, phase) => {
@@ -1389,7 +1450,7 @@ export default function OccurrencesView({
                   <span className={`inline-block px-1.5 rounded text-[9px] font-bold border ${phaseInfo.badge}`}>
                     {phaseInfo.code}
                   </span>
-                  {ph.source_photo_id && (
+                  {ph.source_photo_id && ph.source_origin === 'GALERIA' && (
                     <span
                       className="ml-1 inline-block px-1 rounded text-[8.5px] font-bold border bg-indigo-50 text-indigo-800 border-indigo-200"
                       title={`Do Registro Fotográfico de ${formatDateBR(ph.source_taken_at)}${ph.source_author_name ? `, por ${ph.source_author_name}` : ''}`}
@@ -3300,6 +3361,7 @@ export default function OccurrencesView({
                     </label>
                     <p className="text-[11px] text-slate-500">
                       Anexe fotos do registro inicial, da tratativa em andamento ou da conclusão do serviço.
+                      As fotos ficam guardadas no Registro Fotográfico da obra.
                     </p>
                   </div>
 
@@ -3381,12 +3443,77 @@ export default function OccurrencesView({
                               }
                               className="w-full px-2 py-1 rounded border border-slate-200 text-xs"
                             />
+                            {ph.source_photo_id && (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingGalleryPhotoId(ph.source_photo_id)}
+                                  className="inline-flex items-center gap-1 font-bold text-indigo-600 hover:underline"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                  Editar foto
+                                </button>
+                                {hasGps(ph) ? (
+                                  <span className="inline-flex items-center gap-1 text-slate-500">
+                                    <MapPin className="w-3 h-3 text-emerald-600" />
+                                    {GPS_SOURCE_LABELS[ph.gps_source] || 'Com localização'}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-amber-700">
+                                    <MapPin className="w-3 h-3" />
+                                    Sem localização
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {ph.source_photo_id && canEditGalleryPhoto && (
+                              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Number(ph.source_in_report) === 1}
+                                  onChange={() => toggleGalleryReport(ph)}
+                                  className="w-3.5 h-3.5 accent-indigo-600"
+                                />
+                                <Star className="w-3 h-3 text-indigo-600" />
+                                Também no relatório fotográfico
+                              </label>
+                            )}
+                            {removingPhoto === ph.id && (
+                              <div className="p-2 rounded-md bg-rose-50 border border-rose-200 space-y-1.5">
+                                <div className="text-[11px] text-rose-800 font-semibold">Tirar esta foto da ocorrência?</div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteExistingPhoto(ph.id)}
+                                    className="px-2 py-1 rounded bg-white border border-rose-300 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                                  >
+                                    {ph.source_photo_id ? 'Tirar (fica na galeria)' : 'Tirar'}
+                                  </button>
+                                  {canDropFromGallery(ph) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteExistingPhoto(ph.id, true)}
+                                      className="px-2 py-1 rounded bg-rose-600 text-[11px] font-bold text-white hover:bg-rose-700"
+                                    >
+                                      Excluir também da galeria
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setRemovingPhoto(null)}
+                                    className="px-2 py-1 rounded text-[11px] font-bold text-slate-600 hover:text-slate-900"
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                              </div>
+                            )}
                           </div>
                           <button
                             type="button"
-                            onClick={() => handleDeleteExistingPhoto(ph.id)}
+                            onClick={() => setRemovingPhoto(ph.id)}
                             className="p-1 text-slate-400 hover:text-rose-600"
-                            title="Remover foto"
+                            title="Tirar foto da ocorrência"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -3394,6 +3521,10 @@ export default function OccurrencesView({
                       ))}
                     </div>
                   </div>
+                )}
+
+                {photoMsg && (
+                  <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">{photoMsg}</div>
                 )}
 
                 {/* Novas fotos selecionadas para envio */}
@@ -3727,7 +3858,7 @@ export default function OccurrencesView({
                       {currentPhoto?.caption || 'Sem legenda descritiva'}
                     </div>
                     <div className="text-slate-400">
-                      {currentPhoto?.source_photo_id
+                      {currentPhoto?.source_photo_id && currentPhoto.source_origin === 'GALERIA'
                         ? `Do Registro Fotográfico de ${formatDateBR(currentPhoto.source_taken_at)}${
                             currentPhoto.source_author_name ? ` · por ${currentPhoto.source_author_name}` : ''
                           }`
@@ -3773,6 +3904,15 @@ export default function OccurrencesView({
             })()}
           </div>
         </div>
+      )}
+
+      {editingGalleryPhotoId && (
+        <GalleryPhotoEditModal
+          photoId={editingGalleryPhotoId}
+          canEdit={canEditGalleryPhoto}
+          onClose={() => setEditingGalleryPhotoId(null)}
+          onSaved={handleGalleryPhotoSaved}
+        />
       )}
     </div>
   );

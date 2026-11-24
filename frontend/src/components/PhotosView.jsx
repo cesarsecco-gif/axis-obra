@@ -35,8 +35,12 @@ import {
   Map as MapIcon,
   LayoutGrid,
   Crosshair,
-  ExternalLink
+  ExternalLink,
+  Star,
+  ClipboardList
 } from 'lucide-react';
+import PhotoUsageFields from './PhotoUsageFields';
+import { USAGE_FILTERS, matchesUsage, usageCounts, isInReport, isServicePhoto, phaseTag } from '../lib/photoUsage';
 import { apiRequest, formatDateBR, can } from '../api';
 import { compressPhoto, formatBytes, isTouchDevice, PHOTO_MAX_DIMENSION } from '../imageUtils';
 import PhotoReportModal from './PhotoReportModal';
@@ -140,6 +144,8 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
   const [groupBy, setGroupBy] = useState('MONTH_YEAR'); // 'MONTH_YEAR' | 'YEAR' | 'DATE' | 'STAGE' | 'NONE'
   const [sortOrder, setSortOrder] = useState('DESC'); // 'DESC' (Mais recentes) | 'ASC' (Mais antigas / Cronológica)
   const [searchQuery, setSearchQuery] = useState('');
+  const [usageFilter, setUsageFilter] = useState('ALL'); // finalidade: ALL | REPORT | EVIDENCE | UNUSED
+  const [flagMsg, setFlagMsg] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState({});
   // Grade de fotos ou mapa com as fotos que têm localização
   const [viewMode, setViewMode] = useState('GRID'); // 'GRID' | 'MAP'
@@ -180,7 +186,12 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     // Localização no mapa da foto em edição
     latitude: null,
     longitude: null,
-    gps_source: ''
+    gps_source: '',
+    // Finalidades da foto em edição (galeria única)
+    in_report: 1,
+    is_service: 1,
+    occurrences: [],
+    origin: ''
   };
 
   const [form, setForm] = useState(initialCommonForm);
@@ -289,7 +300,11 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
       weather_condition: photo.weather_condition || 'SOL',
       latitude: hasGps(photo) ? Number(photo.latitude) : null,
       longitude: hasGps(photo) ? Number(photo.longitude) : null,
-      gps_source: hasGps(photo) ? photo.gps_source || 'MANUAL' : ''
+      gps_source: hasGps(photo) ? photo.gps_source || 'MANUAL' : '',
+      in_report: isInReport(photo) ? 1 : 0,
+      is_service: isServicePhoto(photo) ? 1 : 0,
+      occurrences: Array.isArray(photo.occurrences) ? photo.occurrences : [],
+      origin: photo.origin || 'GALERIA'
     });
     setLocationMsg('');
     setSelectedFile(null);
@@ -587,6 +602,8 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
           fd.append('latitude', hasGps(form) ? form.latitude : '');
           fd.append('longitude', hasGps(form) ? form.longitude : '');
           fd.append('gps_source', hasGps(form) ? form.gps_source : '');
+          fd.append('in_report', form.in_report ? '1' : '0');
+          fd.append('is_service', form.is_service ? '1' : '0');
           fd.append('image', selectedFile);
 
           await apiRequest(url, { method: 'PUT', body: fd });
@@ -604,6 +621,8 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
               latitude: hasGps(form) ? form.latitude : '',
               longitude: hasGps(form) ? form.longitude : '',
               gps_source: hasGps(form) ? form.gps_source : '',
+              in_report: form.in_report ? 1 : 0,
+              is_service: form.is_service ? 1 : 0,
               ...(generatedBase64 ? { image_base64: generatedBase64 } : {})
             })
           });
@@ -726,8 +745,8 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     return Array.from(yearsSet).sort((a, b) => b.localeCompare(a));
   }, [photos]);
 
-  // Filter and sort photos by search, year, month, and sortOrder
-  const filteredPhotos = useMemo(() => {
+  // Filter and sort photos by search, year, month, and sortOrder (sem o filtro de finalidade)
+  const periodPhotos = useMemo(() => {
     const filtered = photos.filter((p) => {
       const dateStr = String(p.taken_at || '').slice(0, 10);
       const [year, month] = dateStr.split('-');
@@ -759,6 +778,35 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     });
   }, [photos, yearFilter, monthFilter, searchQuery, sortOrder]);
 
+  // Finalidade (Todas / No relatório / Evidências / Sem uso) por cima do período
+  const usageTotals = useMemo(() => usageCounts(periodPhotos), [periodPhotos]);
+  const filteredPhotos = useMemo(
+    () => (usageFilter === 'ALL' ? periodPhotos : periodPhotos.filter((p) => matchesUsage(p, usageFilter))),
+    [periodPhotos, usageFilter]
+  );
+  // O relatório fotográfico leva só as fotos com ★ do período filtrado
+  const reportPhotos = useMemo(() => periodPhotos.filter(isInReport), [periodPhotos]);
+
+  // Liga/desliga fotos no relatório do mês (★)
+  const setReportFlag = async (ids, inReport) => {
+    if (!ids.length) return;
+    setFlagMsg('');
+    try {
+      await apiRequest('/api/photos/report-flags', {
+        method: 'POST',
+        body: JSON.stringify({ photo_ids: ids, in_report: inReport })
+      });
+      const set = new Set(ids);
+      setPhotos((prev) => prev.map((p) => (set.has(p.id) ? { ...p, in_report: inReport ? 1 : 0 } : p)));
+      setLightboxPhoto((prev) => (prev && set.has(prev.id) ? { ...prev, in_report: inReport ? 1 : 0 } : prev));
+      if (ids.length > 1) {
+        setFlagMsg(`${ids.length} fotos ${inReport ? 'colocadas no' : 'tiradas do'} relatório.`);
+      }
+    } catch (err) {
+      setFlagMsg(err.message);
+    }
+  };
+
   // Soma do tamanho dos arquivos (para acompanhar o armazenamento)
   const filteredStorageBytes = useMemo(
     () => filteredPhotos.reduce((sum, p) => sum + (Number(p.file_size) || 0), 0),
@@ -775,7 +823,9 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
         longitude: Number(p.longitude),
         title: p.title,
         subtitle: `${formatDateBR(p.taken_at)}${p.location_area ? ` • ${p.location_area}` : ''} • ${p.project_code || ''}`,
-        thumb: p.image_url
+        thumb: p.image_url,
+        // Evidência de ocorrência: moldura vermelha no mapa
+        color: Array.isArray(p.occurrences) && p.occurrences.length ? '#e11d48' : undefined
       })),
     [mappedPhotos]
   );
@@ -989,6 +1039,31 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
             </span>
           )}
           <div className={`absolute top-3 right-3 flex items-center gap-1.5 ${selectMode ? 'hidden' : ''}`}>
+            {canEditPhoto ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setReportFlag([photo.id], !isInReport(photo));
+                }}
+                className={`p-2 rounded-lg shadow-sm transition border ${
+                  isInReport(photo)
+                    ? 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-500'
+                    : 'bg-white/85 border-white text-slate-500 hover:text-indigo-600'
+                }`}
+                title={isInReport(photo) ? 'No relatório do mês (toque para tirar)' : 'Fora do relatório do mês (toque para incluir)'}
+                aria-label={isInReport(photo) ? 'Tirar do relatório do mês' : 'Pôr no relatório do mês'}
+                aria-pressed={isInReport(photo)}
+              >
+                <Star className={`w-4 h-4 ${isInReport(photo) ? 'fill-current' : ''}`} />
+              </button>
+            ) : (
+              isInReport(photo) && (
+                <span className="p-2 rounded-lg bg-indigo-600 text-white" title="No relatório do mês">
+                  <Star className="w-4 h-4 fill-current" />
+                </span>
+              )
+            )}
             {canUseInOcc && (
               <button
                 type="button"
@@ -1062,22 +1137,39 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
           <div>
             <h3 className="font-bold text-slate-900 text-base line-clamp-1">{photo.title}</h3>
             <p className="text-xs font-medium text-amber-700 mt-0.5">{photo.project_name}</p>
-            {linkedOccs.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mt-2">
-                {linkedOccs.map((o) => (
-                  <button
-                    key={o.id}
-                    type="button"
-                    onClick={() => onOpenOccurrence?.(o.id, photo.project_id)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100 transition"
-                    title={`Abrir ocorrência: ${o.title}`}
-                  >
-                    <AlertTriangle className="w-3 h-3" />
-                    Ocorrência #{o.id}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {isInReport(photo) ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  <Star className="w-3 h-3 fill-current" />
+                  Relatório
+                </span>
+              ) : (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold text-slate-500 border border-slate-200">
+                  Fora do relatório
+                </span>
+              )}
+              {isServicePhoto(photo) && (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 text-sky-800 border border-sky-200"
+                  title="O título vira serviço no RDO do dia"
+                >
+                  <ClipboardList className="w-3 h-3" />
+                  RDO
+                </span>
+              )}
+              {linkedOccs.map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => onOpenOccurrence?.(o.id, photo.project_id)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border hover:brightness-95 transition ${phaseTag(o.phase).cls}`}
+                  title={`Abrir ocorrência: ${o.title}`}
+                >
+                  <AlertTriangle className="w-3 h-3" />
+                  Oc. #{o.id} · {phaseTag(o.phase).label}
+                </button>
+              ))}
+            </div>
             {photo.description && (
               <p className="text-xs text-slate-600 mt-2 line-clamp-2 leading-relaxed">
                 {photo.description}
@@ -1144,7 +1236,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {canUseInOcc && (
+          {(canUseInOcc || canEditPhoto) && (
             <button
               type="button"
               onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
@@ -1153,7 +1245,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                   ? 'bg-amber-50 border-amber-400 text-amber-900'
                   : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
               }`}
-              title="Marcar várias fotos para usar em uma ocorrência"
+              title="Marcar várias fotos para pôr no relatório ou usar em uma ocorrência"
             >
               <CheckSquare className="w-4 h-4" />
               {selectMode ? 'Sair da seleção' : 'Selecionar fotos'}
@@ -1258,6 +1350,30 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
               ))}
             </select>
           </div>
+        </div>
+
+        {/* Finalidade da foto (galeria única) */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600">
+            <Star className="w-4 h-4 text-indigo-600" />
+            Finalidade:
+          </span>
+          {USAGE_FILTERS.filter((f) => f.id !== 'EVIDENCE' || canSeeOcc).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setUsageFilter(f.id)}
+              aria-pressed={usageFilter === f.id}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
+                usageFilter === f.id
+                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {f.label} ({usageTotals[f.id]})
+            </button>
+          ))}
+          {flagMsg && <span className="text-xs text-slate-600">{flagMsg}</span>}
         </div>
 
         {/* Grouping & Sorting Selector Row */}
@@ -1399,15 +1515,44 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
           <button type="button" onClick={exitSelectMode} className="px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-white text-xs font-bold">
             Cancelar
           </button>
-          <button
-            type="button"
-            disabled={selectedIds.length === 0}
-            onClick={() => setOccPhotos(selectedPhotos)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold hover:bg-amber-400 disabled:opacity-40"
-          >
-            <AlertTriangle className="w-4 h-4" />
-            Usar em ocorrência
-          </button>
+          {canEditPhoto && (
+            <>
+              <button
+                type="button"
+                disabled={selectedIds.length === 0}
+                onClick={async () => {
+                  await setReportFlag(selectedIds, true);
+                  exitSelectMode();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-500 disabled:opacity-40"
+              >
+                <Star className="w-4 h-4" />
+                Pôr no relatório
+              </button>
+              <button
+                type="button"
+                disabled={selectedIds.length === 0}
+                onClick={async () => {
+                  await setReportFlag(selectedIds, false);
+                  exitSelectMode();
+                }}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-600 text-slate-200 text-xs font-bold hover:text-white disabled:opacity-40"
+              >
+                Tirar do relatório
+              </button>
+            </>
+          )}
+          {canUseInOcc && (
+            <button
+              type="button"
+              disabled={selectedIds.length === 0}
+              onClick={() => setOccPhotos(selectedPhotos)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold hover:bg-amber-400 disabled:opacity-40"
+            >
+              <AlertTriangle className="w-4 h-4" />
+              Usar em ocorrência
+            </button>
+          )}
         </div>
       )}
 
@@ -1642,6 +1787,16 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                     />
                     <FieldHint>{FIELD_DESTINATIONS.description}</FieldHint>
                   </div>
+
+                  <PhotoUsageFields
+                    inReport={form.in_report}
+                    isService={form.is_service}
+                    takenAt={form.taken_at}
+                    occurrences={canSeeOcc ? form.occurrences : []}
+                    origin={form.origin}
+                    onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
+                    onOpenOccurrence={onOpenOccurrence ? (id) => onOpenOccurrence(id, form.project_id) : undefined}
+                  />
 
                   <div className="space-y-1">
                     <label className="block text-xs font-semibold text-slate-700">Localização no Mapa</label>
@@ -2362,7 +2517,8 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
       <PhotoReportModal
         isOpen={showReportModal}
         onClose={() => setShowReportModal(false)}
-        photos={filteredPhotos}
+        photos={reportPhotos}
+        totalInPeriod={periodPhotos.length}
         projects={projects}
         selectedProjectId={selectedProjectId}
         yearFilter={yearFilter}

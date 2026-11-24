@@ -1104,7 +1104,8 @@ test('excluir obra: somente ADMIN, exige o código e apaga registros e arquivos'
 
   const sum = await api(`/api/projects/${pid}/delete-summary`, { token: admin });
   assert.equal(sum.status, 200);
-  assert.equal(sum.data.summary.photos, 1);
+  // A foto enviada na ocorrência também mora no Registro Fotográfico (galeria única).
+  assert.equal(sum.data.summary.photos, 2);
   assert.equal(sum.data.summary.occurrences, 1);
   assert.equal(sum.data.summary.occurrence_photos, 1);
   assert.equal(sum.data.summary.files, 2);
@@ -1385,18 +1386,21 @@ test('fotos do Registro Fotográfico usadas em ocorrência nova e existente', as
   const gallery = (await api('/api/photos?projectId=1', { token: admin })).data;
   assert.deepEqual(gallery.find((p) => p.id === p1.id).occurrences.map((o) => o.id), [occ.id]);
 
-  // Excluir a foto do módulo 1 não apaga o arquivo usado na ocorrência
+  // Foto que é evidência de ocorrência não pode ser excluída da galeria
   const filePath = path.join(tmpDir, 'uploads', path.basename(p1.image_url));
-  assert.equal((await api(`/api/photos/${p1.id}`, { method: 'DELETE', token: admin })).status, 200);
-  assert.ok(fs.existsSync(filePath), 'arquivo ainda usado pela ocorrência');
-  const after1 = (await api('/api/occurrences?projectId=1', { token: dono })).data.find((o) => o.id === occ.id);
-  assert.equal(after1.photos[0].source_photo_id, null);
+  const blocked = await api(`/api/photos/${p1.id}`, { method: 'DELETE', token: admin });
+  assert.equal(blocked.status, 409);
+  assert.deepEqual(blocked.data.occurrences.map((o) => o.id), [occ.id]);
+  assert.ok(fs.existsSync(filePath));
 
-  // Excluir a ocorrência não apaga a foto que continua no módulo 1, e apaga a que ninguém mais usa
+  // Excluir a ocorrência mantém as fotos enviadas pela galeria
   const file2 = path.join(tmpDir, 'uploads', path.basename(p2.image_url));
   assert.equal((await api(`/api/occurrences/${occ.id}`, { method: 'DELETE', token: admin })).status, 200);
-  assert.ok(!fs.existsSync(filePath), 'arquivo sem uso deveria ser removido');
+  assert.ok(fs.existsSync(filePath), 'foto da galeria continua');
   assert.ok(fs.existsSync(file2), 'foto do Registro Fotográfico continua');
+  // Sem a ocorrência, a foto pode ser excluída
+  assert.equal((await api(`/api/photos/${p1.id}`, { method: 'DELETE', token: admin })).status, 200);
+  assert.ok(!fs.existsSync(filePath), 'arquivo sem uso deveria ser removido');
 });
 
 test('backup completo em ZIP (banco + uploads) disponível somente para quem tem permissão', async () => {
@@ -1673,4 +1677,72 @@ test('bases pluviométricas: importa uma vez e as obras vinculadas recebem; ajus
 test('bases pluviométricas: perfil sem pluviometria não importa', async () => {
   const tst = await login('rafael@exemplo.com', 'tecnico123');
   assert.equal((await api('/api/rain-stations/1/import', { method: 'POST', token: tst, body: { records: [{ record_date: '2031-02-01', rainfall_mm: 1 }] } })).status, 403);
+});
+
+test('galeria única: foto enviada na ocorrência vai para o Registro Fotográfico como evidência', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const date = '2029-03-14';
+
+  // Fotos antigas das ocorrências já foram levadas para a galeria (todas com origem)
+  const all = (await api('/api/occurrences?projectId=1', { token: admin })).data;
+  assert.ok(all.every((o) => (o.photos || []).every((p) => p.source_photo_id)), 'toda foto de ocorrência tem foto na galeria');
+
+  await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: date, services_developed: ['LIMPEZA'] } });
+  const occ = (
+    await api('/api/occurrences', {
+      method: 'POST',
+      token: admin,
+      body: {
+        project_id: 1, title: 'Marcação NS marginal', type: 'SEGURANCA', severity: 'BAIXA', description: 'Teste', occurrence_date: date,
+        photos: [{ base64: `data:image/png;base64,${png}`, caption: '208116', phase: 'REGISTRO', latitude: -23.41, longitude: -51.93, gps_source: 'DEVICE' }]
+      }
+    })
+  ).data;
+  const link = occ.photos[0];
+  assert.ok(link.source_photo_id);
+  assert.equal(link.source_in_report, 0);
+
+  // Na galeria: evidência, fora do relatório, sem serviço no RDO, com a fase no selo
+  const photo = (await api(`/api/photos/${link.source_photo_id}`, { token: admin })).data;
+  assert.equal(photo.origin, 'OCORRENCIA');
+  assert.equal(photo.in_report, 0);
+  assert.equal(photo.is_service, 0);
+  assert.equal(photo.taken_at, date);
+  assert.equal(photo.title, '208116');
+  assert.equal(Number(photo.latitude), -23.41);
+  assert.deepEqual(photo.occurrences.map((o) => [o.id, o.phase]), [[occ.id, 'REGISTRO']]);
+  const rdo = (await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token: admin })).data;
+  assert.ok(!JSON.parse(rdo.services_developed).includes('208116'), 'evidência não vira serviço no RDO');
+
+  // ★ relatório em lote
+  const flags = await api('/api/photos/report-flags', { method: 'POST', token: admin, body: { photo_ids: [photo.id], in_report: true } });
+  assert.equal(flags.status, 200);
+  assert.equal((await api(`/api/photos/${photo.id}`, { token: admin })).data.in_report, 1);
+
+  // Marcar como serviço executado: o título entra no RDO
+  await api(`/api/photos/${photo.id}`, { method: 'PUT', token: admin, body: { is_service: true } });
+  const rdo2 = (await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token: admin })).data;
+  assert.ok(JSON.parse(rdo2.services_developed).includes('208116'));
+  await api(`/api/photos/${photo.id}`, { method: 'PUT', token: admin, body: { is_service: false, in_report: false } });
+
+  // Ajustar a localização pela galeria vale na ocorrência e fica no histórico dela
+  await api(`/api/photos/${photo.id}`, { method: 'PUT', token: admin, body: { latitude: -23.5, longitude: -51.8, gps_source: 'MANUAL' } });
+  const occ2 = (await api('/api/occurrences?projectId=1', { token: admin })).data.find((o) => o.id === occ.id);
+  assert.equal(Number(occ2.photos[0].latitude), -23.5);
+  const hist = (await api(`/api/occurrences/${occ.id}/history`, { token: admin })).data;
+  assert.ok((Array.isArray(hist) ? hist : hist.history || []).some((h) => /ajustou a localização/.test(h.note)), 'histórico registra a localização');
+
+  // Não pode excluir pela galeria; tirar da ocorrência com "excluir também da galeria" apaga a foto
+  assert.equal((await api(`/api/photos/${photo.id}`, { method: 'DELETE', token: admin })).status, 409);
+  const del = await api(`/api/occurrence-photos/${link.id}?alsoGallery=1`, { method: 'DELETE', token: admin });
+  assert.equal(del.data.gallery_removed, true);
+  assert.equal((await api(`/api/photos/${photo.id}`, { token: admin })).status, 404);
+
+  // Excluir a ocorrência leva junto a evidência que não tem outro uso
+  const ph2 = await api(`/api/occurrences/${occ.id}/photos`, { method: 'POST', token: admin, body: { photos: [{ base64: `data:image/png;base64,${png}`, phase: 'CONCLUSAO' }] } });
+  const ev2 = ph2.data.photos.find((p) => p.phase === 'CONCLUSAO').source_photo_id;
+  assert.equal((await api(`/api/photos/${ev2}`, { token: admin })).data.taken_at.length, 10);
+  await api(`/api/occurrences/${occ.id}`, { method: 'DELETE', token: admin });
+  assert.equal((await api(`/api/photos/${ev2}`, { token: admin })).status, 404);
 });
