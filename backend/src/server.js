@@ -599,6 +599,15 @@ app.get('/api/dashboard', authenticate, (req, res) => {
       criticalOccurrencesCount: 0,
       totalRainfallMm: 0,
       totalHoursLostRain: 0,
+      rdoStats: {
+        total: 0,
+        finalCount: 0,
+        draftCount: 0,
+        currentMonth: new Date().toISOString().slice(0, 7),
+        currentMonthFinalCount: 0,
+        currentMonthDraftCount: 0
+      },
+      alerts: { expiringAso: [], dueMaintenances: [], overdueOccurrences: [], myPendingOccurrencesCount: 0 },
       recentPhotos: [],
       recentOccurrences: [],
       recentPluviometry: [],
@@ -4571,29 +4580,29 @@ app.get('/api/rdo/:id/history', authenticate, (req, res) => {
   res.json(db.prepare('SELECT * FROM rdo_history WHERE rdo_id = ? ORDER BY changed_at ASC, id ASC').all(rdoId));
 });
 
-// Batch generation matching Relatorio-DER-PR 1.9.1 createRdoBatch behavior
-app.post('/api/rdo/batch', authenticate, (req, res) => {
-  const { project_id, defaults = {}, include_empty = false, fromDate, toDate } = req.body;
-  if (!project_id) return res.status(400).json({ error: 'Informe a obra.' });
-
-  const pid = Number(project_id);
-  if (!canUserAccessProject(req.user, pid)) {
-    return res.status(403).json({ error: 'Sem permissão nesta obra.' });
+// Planejamento da geração em lote. Usado pela prévia (somente leitura) e pela geração, para que
+// a tela de confirmação mostre exatamente as mesmas datas que serão gravadas.
+// Regra das folhas que já existem: são IGNORADAS (nunca alteradas, finalizadas ou duplicadas).
+// Dias de meses fechados também são ignorados.
+function planRdoBatch(pid, { include_empty = false, fromDate, toDate } = {}) {
+  if (!validIsoDate(fromDate) || !validIsoDate(toDate)) {
+    return { status: 400, error: 'Informe datas válidas no formato AAAA-MM-DD.' };
   }
-
   const photos = db
     .prepare('SELECT id, taken_at, title FROM photos WHERE project_id = ? ORDER BY taken_at ASC')
     .all(pid);
   const photoDates = [...new Set(photos.map((p) => p.taken_at).filter(Boolean))].sort();
 
   let targetDates = [];
+  let startStr = fromDate || null;
+  let endStr = toDate || null;
 
   if (include_empty) {
-    let startStr = fromDate || (photoDates.length > 0 ? photoDates[0] : null);
-    let endStr = toDate || (photoDates.length > 0 ? photoDates[photoDates.length - 1] : null);
+    startStr = startStr || (photoDates.length > 0 ? photoDates[0] : null);
+    endStr = endStr || (photoDates.length > 0 ? photoDates[photoDates.length - 1] : null);
 
     if (!startStr || !endStr) {
-      return res.status(400).json({ error: 'Informe a data inicial e final do período.' });
+      return { status: 400, error: 'Informe a data inicial e final do período.' };
     }
     if (startStr > endStr) {
       [startStr, endStr] = [endStr, startStr];
@@ -4601,30 +4610,134 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
     const start = new Date(startStr + 'T12:00:00Z');
     const end = new Date(endStr + 'T12:00:00Z');
     if ((+end - +start) / 86400000 > 366) {
-      return res.status(400).json({ error: 'O intervalo selecionado ultrapassa 366 dias.' });
+      return { status: 400, error: 'O intervalo selecionado ultrapassa 366 dias.' };
     }
     for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
       targetDates.push(d.toISOString().slice(0, 10));
     }
   } else {
     if (photoDates.length === 0) {
-      return res.status(400).json({ error: 'Esta obra não tem fotos registradas com data válida.' });
+      return { status: 400, error: 'Esta obra não tem fotos registradas com data válida.' };
     }
     targetDates = photoDates.filter((d) => (!fromDate || d >= fromDate) && (!toDate || d <= toDate));
     if (targetDates.length === 0) {
-      return res.status(400).json({ error: 'Nenhuma data com foto encontrada no período selecionado.' });
+      return { status: 400, error: 'Nenhuma data com foto encontrada no período selecionado.' };
     }
   }
 
-  const existingRdos = db.prepare('SELECT rdo_date, folio_number FROM rdo_records WHERE project_id = ?').all(pid);
-  const existingSet = new Set(existingRdos.map((r) => r.rdo_date));
+  const existingRdos = db.prepare('SELECT rdo_date, folio_number, status FROM rdo_records WHERE project_id = ?').all(pid);
+  const existingMap = new Map(existingRdos.map((r) => [r.rdo_date, r]));
+  const closedMonths = new Map();
+  const isClosed = (date) => {
+    const month = monthOf(date);
+    if (!closedMonths.has(month)) closedMonths.set(month, Boolean(getActiveClosure(pid, month)));
+    return closedMonths.get(month);
+  };
 
+  const toCreate = [];
+  const skippedExisting = [];
+  const skippedClosed = [];
+  for (const date of targetDates) {
+    if (existingMap.has(date)) skippedExisting.push(date);
+    else if (isClosed(date)) skippedClosed.push(date);
+    else toCreate.push(date);
+  }
+
+  return {
+    photos,
+    photoDates,
+    existingMap,
+    targetDates,
+    toCreate,
+    skippedExisting,
+    skippedClosed,
+    fromDate: include_empty ? startStr : fromDate || targetDates[0],
+    toDate: include_empty ? endStr : toDate || targetDates[targetDates.length - 1]
+  };
+}
+
+const isRainyPluviometry = (pluv) =>
+  Boolean(
+    pluv &&
+      (Number(pluv.rainfall_mm) > 0 ||
+        String(pluv.morning_weather || '').includes('CHUVA') ||
+        String(pluv.afternoon_weather || '').includes('CHUVA'))
+  );
+
+// Prévia da geração em lote: não grava nada. Mostra o que será criado e o que será ignorado.
+app.post('/api/rdo/batch/preview', authenticate, (req, res) => {
+  const { project_id, include_empty = false, fromDate, toDate } = req.body || {};
+  if (!project_id) return res.status(400).json({ error: 'Informe a obra.' });
+  const pid = Number(project_id);
+  if (!canUserAccessProject(req.user, pid)) {
+    return res.status(403).json({ error: 'Sem permissão nesta obra.' });
+  }
+  const project = db.prepare('SELECT id, code, name FROM projects WHERE id = ?').get(pid);
+  if (!project) return res.status(404).json({ error: 'Obra não encontrada.' });
+
+  const plan = planRdoBatch(pid, { include_empty: Boolean(include_empty), fromDate, toDate });
+  if (plan.error) return res.status(plan.status).json({ error: plan.error });
+
+  const photoDateSet = new Set(plan.photoDates);
+  const withPhotos = plan.toCreate.filter((d) => photoDateSet.has(d));
+  const sundays = plan.toCreate.filter((d) => new Date(d + 'T12:00:00Z').getUTCDay() === 0);
+  const holidays = plan.toCreate
+    .map((d) => ({ date: d, name: nationalHoliday(d) }))
+    .filter((h) => h.name);
+  const rainDays = plan.toCreate.filter((d) => isRainyPluviometry(getDayPluviometry(pid, d)));
+  const existingFinal = plan.skippedExisting.filter((d) => plan.existingMap.get(d)?.status === 'final');
+
+  res.json({
+    project,
+    mode: include_empty ? 'all_days' : 'photo_days',
+    from_date: plan.fromDate,
+    to_date: plan.toDate,
+    days_in_scope: plan.targetDates.length,
+    to_create: { count: plan.toCreate.length, dates: plan.toCreate },
+    with_photos: withPhotos.length,
+    without_photos: plan.toCreate.length - withPhotos.length,
+    sundays: { count: sundays.length, dates: sundays },
+    holidays: { count: holidays.length, items: holidays },
+    rain_days: { count: rainDays.length, dates: rainDays },
+    existing: {
+      count: plan.skippedExisting.length,
+      final_count: existingFinal.length,
+      draft_count: plan.skippedExisting.length - existingFinal.length,
+      dates: plan.skippedExisting
+    },
+    closed_month: { count: plan.skippedClosed.length, dates: plan.skippedClosed },
+    existing_rule: 'ignore'
+  });
+});
+
+// Batch generation matching Relatorio-DER-PR 1.9.1 createRdoBatch behavior
+app.post('/api/rdo/batch', authenticate, (req, res) => {
+  const { project_id, defaults = {}, include_empty = false, fromDate, toDate, expected_create_count } = req.body;
+  if (!project_id) return res.status(400).json({ error: 'Informe a obra.' });
+
+  const pid = Number(project_id);
+  if (!canUserAccessProject(req.user, pid)) {
+    return res.status(403).json({ error: 'Sem permissão nesta obra.' });
+  }
+
+  const plan = planRdoBatch(pid, { include_empty: Boolean(include_empty), fromDate, toDate });
+  if (plan.error) return res.status(plan.status).json({ error: plan.error });
+  const { photos } = plan;
+
+  // A tela de confirmação manda quantas folhas o usuário aprovou. Se outra pessoa criou ou
+  // excluiu folhas nesse meio tempo, a geração não roda e a prévia precisa ser refeita.
+  if (expected_create_count !== undefined && expected_create_count !== null && Number(expected_create_count) !== plan.toCreate.length) {
+    return res.status(409).json({
+      error: `A prévia mudou: agora seriam criadas ${plan.toCreate.length} folha(s), e não ${Number(expected_create_count)}. Nada foi gravado. Revise a prévia e confirme de novo.`,
+      to_create_count: plan.toCreate.length
+    });
+  }
 
   const settings = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
   const project = db.prepare('SELECT id, code, name FROM projects WHERE id = ?').get(pid);
 
   const created = [];
-  const skipped = [];
+  const skipped = [...plan.skippedExisting, ...plan.skippedClosed].sort();
 
   const insertStmt = db.prepare(`
     INSERT INTO rdo_records (
@@ -4638,13 +4751,8 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
   // Lote inteiro em uma transação: ou cria todas as folhas, ou nenhuma.
   db.exec('BEGIN');
   try {
-    for (const date of targetDates) {
-      // Dia que já tem folha ou que pertence a um mês fechado não é gerado.
-      if (existingSet.has(date) || getActiveClosure(pid, monthOf(date))) {
-        skipped.push(date);
-        continue;
-      }
-
+    // Dia que já tem folha ou que pertence a um mês fechado não é gerado (planRdoBatch).
+    for (const date of plan.toCreate) {
       const dayPhotos = photos.filter((p) => p.taken_at === date);
       const serviceSet = new Set();
       dayPhotos.forEach((p) => {
@@ -4691,10 +4799,20 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
-    return res.status(500).json({ error: `Falha ao gerar o lote de RDOs: ${err.message}` });
+    return res.status(500).json({
+      error: `Falha ao gerar o lote de RDOs: ${err.message}. Nenhuma folha foi criada.`,
+      created: [],
+      failed_count: plan.toCreate.length
+    });
   }
 
-  res.json({ created, skipped });
+  res.json({
+    created,
+    skipped,
+    skipped_existing: plan.skippedExisting,
+    skipped_closed: plan.skippedClosed,
+    failed_count: 0
+  });
 });
 
 // Photo dates summary for batch preview

@@ -26,6 +26,11 @@ import {
   Layers
 } from 'lucide-react';
 import { apiRequest, formatDateBR, can } from '../api';
+import { useLoadState } from '../lib/useLoadState';
+import { isFirstLoad, isRefreshing } from '../lib/loadState';
+import { countRdos, finalOfTotalLabel, draftLabel, isFinalRdo, inPeriod } from '../lib/rdoCounts';
+import { SkeletonBlock, LoadError, RefreshingBadge, EmptyState } from './LoadStates';
+import RdoBatchConfirmModal from './RdoBatchConfirmModal';
 import MonthClosingModal from './MonthClosingModal';
 import RecurringRdoActivitiesModal from './RecurringRdoActivitiesModal';
 
@@ -329,11 +334,15 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   const [errorMessage, setErrorMessage] = useState('');
   const [validationIssues, setValidationIssues] = useState([]);
 
-  // Existing RDOs list in current project
-  const [existingRdos, setExistingRdos] = useState([]);
-
-  // Summary of photos per date for this project
-  const [photoDatesSummary, setPhotoDatesSummary] = useState([]);
+  // Lista de RDOs e resumo de fotos por data da obra: carregando / pronto / erro, sempre da obra
+  // selecionada (dados de outra obra nunca aparecem enquanto a nova carrega).
+  const [rdoListState, runRdoListLoad] = useLoadState();
+  const rdoListMatches = rdoListState.key === String(targetProjectId) && rdoListState.data;
+  const existingRdos = useMemo(() => (rdoListMatches ? rdoListState.data.list : []), [rdoListMatches, rdoListState.data]);
+  const photoDatesSummary = useMemo(
+    () => (rdoListMatches ? rdoListState.data.photoDates : []),
+    [rdoListMatches, rdoListState.data]
+  );
 
   // State of the selected day's RDO
   const [dayExists, setDayExists] = useState(false);
@@ -389,7 +398,6 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     weather: 'BOM'
   });
   const [includeEmptyBatch, setIncludeEmptyBatch] = useState(false);
-  const [batchLoading, setBatchLoading] = useState(false);
   const [recurringActivitiesOpen, setRecurringActivitiesOpen] = useState(false);
 
   // Export Modal State
@@ -445,18 +453,19 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   }, [photoDatesSummary]);
 
   // Load existing RDO records and photo dates summary for the project
-  const loadExistingRdos = useCallback(async (pid) => {
-    if (!pid) return;
-    try {
-      const list = await apiRequest(`/api/rdo?projectId=${pid}&order=ASC`);
-      setExistingRdos(list || []);
-
-      const pDates = await apiRequest(`/api/rdo/photo-dates?projectId=${pid}`);
-      setPhotoDatesSummary(pDates.dates || []);
-    } catch (err) {
-      console.error('Falha ao carregar lista de RDOs:', err);
-    }
-  }, []);
+  const loadExistingRdos = useCallback(
+    (pid) => {
+      if (!pid) return Promise.resolve();
+      return runRdoListLoad(String(pid), async () => {
+        const [list, pDates] = await Promise.all([
+          apiRequest(`/api/rdo?projectId=${pid}&order=ASC`),
+          apiRequest(`/api/rdo/photo-dates?projectId=${pid}`)
+        ]);
+        return { list: list || [], photoDates: pDates.dates || [] };
+      });
+    },
+    [runRdoListLoad]
+  );
 
   // Load RDO detail for current date
   const loadRdoForDate = useCallback(async (date, pid) => {
@@ -588,12 +597,11 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
 
   // Filtered RDO pills within interval
   const filteredRdos = useMemo(() => {
-    return existingRdos.filter((r) => {
-      if (fromDate && r.rdo_date < fromDate) return false;
-      if (toDate && r.rdo_date > toDate) return false;
-      return true;
-    });
+    return existingRdos.filter((r) => inPeriod(r.rdo_date, fromDate, toDate));
   }, [existingRdos, fromDate, toDate]);
+
+  // Contagem do intervalo: mesma regra do painel (lib/rdoCounts), mesmo escopo da lista acima.
+  const periodCounts = useMemo(() => countRdos(existingRdos, { fromDate, toDate }), [existingRdos, fromDate, toDate]);
 
   // Count how many photo dates exist in current selected period
   const photoDatesInPeriod = useMemo(() => {
@@ -713,92 +721,40 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   };
 
   // ============================================================================
-  // ACTION B: GENERATE RDOS FOR ALL DAYS WITH PHOTOS IN SELECTED PERIOD
+  // GERAÇÃO EM LOTE: as três entradas (dias com fotos, todos os dias, modal com padrões)
+  // abrem a mesma confirmação com prévia. Nada é gravado antes do "Confirmar geração".
   // ============================================================================
-  const handleGenerateRdoForPhotoDaysInPeriod = async () => {
-    setBatchActionLoading(true);
+  const STANDARD_BATCH_DEFAULTS = { weather: 'BOM', sufficient: 'SIM', present: 'SIM', contractorNotes: '' };
+  const [batchConfirm, setBatchConfirm] = useState(null);
+
+  const openBatchConfirm = (includeEmpty, defaults = STANDARD_BATCH_DEFAULTS) => {
     setErrorMessage('');
-    try {
-      const res = await apiRequest('/api/rdo/batch', {
-        method: 'POST',
-        body: JSON.stringify({
-          project_id: targetProjectId,
-          fromDate,
-          toDate,
-          include_empty: false,
-          defaults: {
-            weather: 'BOM',
-            sufficient: 'SIM',
-            present: 'SIM',
-            contractorNotes: ''
-          }
-        })
-      });
-
-      const { created, skipped } = res;
-      setSuccessMessage(
-        `${created.length} RDO(s) gerado(s) para os dias com registro fotográfico do período! ${skipped.length} já existente(s) preservado(s).`
-      );
-      setTimeout(() => setSuccessMessage(''), 5000);
-      await loadExistingRdos(targetProjectId);
-
-      if (created.length > 0) {
-        setCurrentDate(created[0]);
-      } else {
-        await loadRdoForDate(currentDate, targetProjectId);
-      }
-    } catch (err) {
-      alert(err.message || 'Erro ao gerar RDOs para os dias com fotos.');
-    } finally {
-      setBatchActionLoading(false);
-    }
+    setBatchConfirm({
+      project_id: targetProjectId,
+      fromDate,
+      toDate,
+      include_empty: includeEmpty,
+      defaults
+    });
   };
 
-  // ============================================================================
-  // ACTION C: GENERATE RDOS FOR ALL DAYS IN PERIOD (COMPLETE MONTH SUBMISSION)
-  // ============================================================================
-  const handleGenerateCompleteRdoForEveryDayInPeriod = async () => {
-    if (
-      !confirm(
-        `Deseja gerar as folhas de RDO para TODOS os ${totalDaysInPeriod} dias do período selecionado (${brDate(fromDate)} até ${brDate(toDate)})?\n\nDias com fotos receberão as atividades automaticamente; dias sem fotos (finais de semana, chuva, etc.) serão gerados em branco como rascunho para envio mensal completo.`
-      )
-    ) {
-      return;
-    }
+  // ACTION B: dias com fotos do período
+  const handleGenerateRdoForPhotoDaysInPeriod = () => openBatchConfirm(false);
 
+  // ACTION C: todos os dias do período (envio mensal completo)
+  const handleGenerateCompleteRdoForEveryDayInPeriod = () => openBatchConfirm(true);
+
+  // Depois da geração (com sucesso ou não), recarrega a lista. A folha aberta só muda se houve criação.
+  const handleBatchFinished = async (result) => {
     setBatchActionLoading(true);
-    setErrorMessage('');
     try {
-      const res = await apiRequest('/api/rdo/batch', {
-        method: 'POST',
-        body: JSON.stringify({
-          project_id: targetProjectId,
-          fromDate,
-          toDate,
-          include_empty: true,
-          defaults: {
-            weather: 'BOM',
-            sufficient: 'SIM',
-            present: 'SIM',
-            contractorNotes: ''
-          }
-        })
-      });
-
-      const { created, skipped } = res;
-      setSuccessMessage(
-        `${created.length} RDO(s) gerado(s) cobrindo todos os dias do período! ${skipped.length} já existente(s) preservado(s).`
-      );
-      setTimeout(() => setSuccessMessage(''), 5000);
       await loadExistingRdos(targetProjectId);
-
+      const created = result?.created || [];
       if (created.length > 0) {
         setCurrentDate(created[0]);
       } else {
         await loadRdoForDate(currentDate, targetProjectId);
       }
-    } catch (err) {
-      alert(err.message || 'Erro ao gerar lote completo.');
     } finally {
       setBatchActionLoading(false);
     }
@@ -949,38 +905,10 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     setBatchModalOpen(true);
   };
 
-  // Execute Batch Creation from Modal
-  const handleExecuteBatchModal = async () => {
-    setBatchLoading(true);
-    setErrorMessage('');
-    try {
-      const res = await apiRequest('/api/rdo/batch', {
-        method: 'POST',
-        body: JSON.stringify({
-          project_id: targetProjectId,
-          fromDate,
-          toDate,
-          defaults: batchDefaults,
-          include_empty: includeEmptyBatch
-        })
-      });
-
-      const { created, skipped } = res;
-      setSuccessMessage(
-        `${created.length} RDO(s) criado(s) em lote com sucesso! ${skipped.length} já existente(s) preservado(s).`
-      );
-      setTimeout(() => setSuccessMessage(''), 5000);
-      setBatchModalOpen(false);
-      await loadExistingRdos(targetProjectId);
-
-      if (created.length > 0) {
-        setCurrentDate(created[0]);
-      }
-    } catch (err) {
-      alert(err.message || 'Erro na geração de lote.');
-    } finally {
-      setBatchLoading(false);
-    }
+  // Modal de padrões do lote: segue para a confirmação com prévia (não grava nada aqui).
+  const handleExecuteBatchModal = () => {
+    setBatchModalOpen(false);
+    openBatchConfirm(includeEmptyBatch, batchDefaults);
   };
 
   // Line changes
@@ -2169,24 +2097,59 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         {/* Existing RDO Pills Bar */}
         <div className="pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center justify-between gap-1 mb-2">
-            <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-              <CalendarDays className="w-3.5 h-3.5 text-emerald-600" />
-              RDOs cadastrados no intervalo ({filteredRdos.length}):
-            </span>
+            <div className="text-xs text-slate-700 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+              <CalendarDays className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+              <span className="font-bold">RDOs no intervalo:</span>
+              {rdoListMatches && rdoListState.status !== 'error' ? (
+                <span data-testid="rdo-period-counts">
+                  {periodCounts.total === 0
+                    ? 'nenhuma folha'
+                    : `${finalOfTotalLabel(periodCounts)} • ${draftLabel(periodCounts)}`}
+                </span>
+              ) : rdoListState.status === 'error' ? (
+                <span className="text-rose-700 font-semibold">contagem indisponível</span>
+              ) : (
+                <SkeletonBlock className="inline-block h-3 w-40 align-middle" />
+              )}
+              {isRefreshing(rdoListState) && <RefreshingBadge />}
+            </div>
             <span className="text-[11px] text-slate-400">
               Toque em um dia para abrir e editar
             </span>
           </div>
+          <p data-testid="rdo-period-scope" className="text-[11px] text-slate-500 mb-2">
+            Escopo da contagem: obra <strong>{currentProject.code || '—'}</strong> • de <strong>{brDate(fromDate)}</strong> até <strong>{brDate(toDate)}</strong> • status: rascunho e finalizado
+          </p>
 
-          {filteredRdos.length === 0 ? (
-            <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-500">
-              Nenhum RDO cadastrado neste período. Utilize as opções de criação abaixo.
+          {rdoListState.status === 'error' ? (
+            <LoadError
+              compact
+              title={
+                rdoListMatches
+                  ? 'Não foi possível atualizar a lista de RDOs. A lista abaixo é da última carga.'
+                  : 'Não foi possível carregar os RDOs desta obra.'
+              }
+              message={rdoListState.error}
+              onRetry={() => loadExistingRdos(targetProjectId)}
+            />
+          ) : null}
+
+          {!rdoListMatches && isFirstLoad(rdoListState) ? (
+            <div role="status" aria-live="polite" className="flex flex-wrap gap-2 p-1">
+              <span className="sr-only">Carregando RDOs da obra...</span>
+              {Array.from({ length: 6 }).map((_, i) => (
+                <SkeletonBlock key={i} className="h-7 w-36 rounded-lg" />
+              ))}
             </div>
+          ) : !rdoListMatches ? null : (
+          <>
+          {filteredRdos.length === 0 ? (
+            <EmptyState>Nenhum RDO cadastrado nesta obra entre {brDate(fromDate)} e {brDate(toDate)}. Utilize as opções de criação abaixo.</EmptyState>
           ) : (
             <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-1">
               {filteredRdos.map((rec) => {
                 const isActive = rec.rdo_date === currentDate;
-                const isFinal = rec.status === 'final';
+                const isFinal = isFinalRdo(rec);
                 return (
                   <button
                     key={rec.id}
@@ -2213,6 +2176,8 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                 );
               })}
             </div>
+          )}
+          </>
           )}
         </div>
       </div>
@@ -2537,7 +2502,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                 <span>Opção B: Dias com Fotos</span>
               </div>
               <p className="text-[11px] font-normal text-sky-800">
-                Gera RDOs para todos os {photoDatesInPeriod.length} dias do período que possuem fotos registradas.
+                Gera RDOs para os {photoDatesInPeriod.length} dias do período que possuem fotos registradas. Mostra a prévia antes de gravar.
               </p>
               <span className="mt-1 px-3 py-1 rounded-lg bg-sky-700 text-white text-[11px] font-bold group-hover:bg-sky-800">
                 Gerar RDOs com Fotos
@@ -2556,7 +2521,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                 <span>Opção C: Período Completo</span>
               </div>
               <p className="text-[11px] font-normal text-amber-900">
-                Gera todas as folhas ({totalDaysInPeriod} dias), incluindo domingos e chuvas, para envio mensal completo.
+                Gera todas as folhas ({totalDaysInPeriod} dias), incluindo domingos e chuvas, para envio mensal completo. Mostra a prévia antes de gravar.
               </p>
               <span className="mt-1 px-3 py-1 rounded-lg bg-amber-600 text-slate-950 text-[11px] font-bold group-hover:bg-amber-700 group-hover:text-white">
                 Gerar Período Completo
@@ -3167,7 +3132,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             </div>
 
             <p className="text-xs text-slate-600">
-              Cria automaticamente rascunhos de RDO para o período filtrado ({brDate(fromDate)} até {brDate(toDate)}). RDOs já existentes são preservados integralmente.
+              Cria rascunhos de RDO para o período filtrado ({brDate(fromDate)} até {brDate(toDate)}). Antes de gravar, você confere a prévia com a quantidade de folhas. RDOs já existentes são ignorados: não são alterados, finalizados nem duplicados.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -3259,14 +3224,22 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
               <button
                 type="button"
                 onClick={handleExecuteBatchModal}
-                disabled={batchLoading}
-                className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition disabled:opacity-50"
+                className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
               >
-                {batchLoading ? 'Gerando Lote...' : 'Criar Rascunhos do Período'}
+                Revisar prévia do lote
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {batchConfirm && (
+        <RdoBatchConfirmModal
+          request={batchConfirm}
+          projectLabel={`${currentProject.code || ''}${currentProject.name ? ` — ${currentProject.name}` : ''}`}
+          onClose={() => setBatchConfirm(null)}
+          onFinished={handleBatchFinished}
+        />
       )}
 
       {/* =========================================================================

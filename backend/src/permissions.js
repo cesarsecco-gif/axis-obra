@@ -208,6 +208,7 @@ const ROUTE_RULES = [
   { re: /^\/api\/photos/, module: 'PHOTOS' },
 
   { method: 'POST', re: /^\/api\/rdo\/batch$/, module: 'RDO', action: 'batch' },
+  { method: 'POST', re: /^\/api\/rdo\/batch\/preview$/, module: 'RDO', action: 'batch' },
   { method: 'POST', re: /^\/api\/rdo\/sync-services$/, module: 'RDO', action: 'view' },
   { method: 'POST', re: /^\/api\/rdo$/, module: 'RDO', action: null },
   { re: /^\/api\/rdo/, module: 'RDO' },

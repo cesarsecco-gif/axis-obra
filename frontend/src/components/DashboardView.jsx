@@ -17,21 +17,63 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { can, formatDateBR } from '../api';
+import { finalOfTotalLabel, draftLabel, monthLabel } from '../lib/rdoCounts';
+import { isFirstLoad, isRefreshing } from '../lib/loadState';
+import { SkeletonBlock, LoadError, RefreshingBadge, EmptyState } from './LoadStates';
+
+const KPI_SKELETON_COUNT = 6;
+
+function DashboardSkeleton() {
+  return (
+    <div className="space-y-6" role="status" aria-live="polite" aria-busy="true">
+      <span className="sr-only">Carregando indicadores do painel...</span>
+      <div className="rounded-2xl p-6 bg-slate-800 space-y-3">
+        <SkeletonBlock className="h-4 w-48 bg-slate-600" />
+        <SkeletonBlock className="h-6 w-72 bg-slate-600" />
+        <SkeletonBlock className="h-3 w-96 max-w-full bg-slate-600" />
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {Array.from({ length: KPI_SKELETON_COUNT }).map((_, i) => (
+          <div key={i} data-testid="kpi-skeleton" className="bg-white p-5 rounded-xl border border-slate-200 space-y-2">
+            <SkeletonBlock className="h-3 w-40" />
+            <SkeletonBlock className="h-7 w-24" />
+            <SkeletonBlock className="h-3 w-32" />
+          </div>
+        ))}
+      </div>
+      <p className="text-xs text-slate-500 text-center">Carregando indicadores do painel...</p>
+    </div>
+  );
+}
 
 export default function DashboardView({
-  dashboard,
+  dashboardState,
   currentUser,
+  selectedProjectId = 'ALL',
+  onRetry,
   onNavigate,
   onSelectProject,
   onOpenOccurrence
 }) {
+  const state = dashboardState || { status: 'loading', data: null, error: '' };
+  const dashboard = state.data;
+
+  // Primeira carga: skeleton, nunca zero.
+  if (!dashboard && isFirstLoad(state)) return <DashboardSkeleton />;
+
+  // Falha sem dados anteriores: explica e oferece nova tentativa (não é "sem registros").
   if (!dashboard) {
     return (
-      <div className="bg-white rounded-xl border border-slate-200 p-12 text-center text-slate-500">
-        Carregando indicadores gerenciais da obra...
-      </div>
+      <LoadError
+        title="Não foi possível carregar os indicadores do painel."
+        message={state.error}
+        onRetry={onRetry}
+      />
     );
   }
+
+  const refreshing = isRefreshing(state);
+  const refreshFailed = state.status === 'error';
 
   const rdoStats = dashboard.rdoStats || {
     total: 0,
@@ -41,6 +83,14 @@ export default function DashboardView({
     currentMonthFinalCount: 0,
     currentMonthDraftCount: 0
   };
+  const projectsSummary = dashboard.projectsSummary || [];
+  const singleProject = selectedProjectId !== 'ALL' && projectsSummary.length === 1 ? projectsSummary[0] : null;
+  const scopeLabel = singleProject
+    ? `obra ${singleProject.code}`
+    : projectsSummary.length === 1
+    ? `sua obra ${projectsSummary[0].code}`
+    : `todas as suas ${projectsSummary.length} obras`;
+  const currentMonthText = monthLabel(rdoStats.currentMonth);
   const alerts = dashboard.alerts || {
     expiringAso: [],
     dueMaintenances: [],
@@ -52,21 +102,27 @@ export default function DashboardView({
     {
       title: '1. Registros Fotográficos',
       value: dashboard.photosCount,
-      subtitle: 'Fotos técnicas de evolução',
+      subtitle: dashboard.photosCount === 0 ? `Nenhuma foto registrada em ${scopeLabel}` : 'Fotos técnicas de evolução',
       icon: Camera,
       color: 'bg-amber-500/10 text-amber-600',
       nav: 'PHOTOS'
     },
     {
       title: '2. Diário de Obras (RDO)',
-      value: `${rdoStats.finalCount} / ${rdoStats.total}`,
+      // Escopo: todas as folhas (todas as datas) das obras do painel. Mesma regra do módulo RDO:
+      // status 'final' = finalizada; qualquer outro = rascunho.
+      value: rdoStats.total === 0 ? 'Nenhuma folha' : finalOfTotalLabel(rdoStats),
+      valueClass: 'text-lg',
       subtitle:
-        rdoStats.draftCount > 0
-          ? `${rdoStats.draftCount} folha(s) em rascunho`
-          : 'Todas as folhas finalizadas',
+        rdoStats.total === 0
+          ? `Nenhum RDO cadastrado em ${scopeLabel}`
+          : rdoStats.draftCount > 0
+          ? `${draftLabel(rdoStats)} • todas as datas, ${scopeLabel}`
+          : `Todas finalizadas • todas as datas, ${scopeLabel}`,
       icon: ClipboardList,
       color: 'bg-emerald-500/10 text-emerald-600',
-      nav: 'RDO'
+      nav: 'RDO',
+      testId: 'kpi-rdo'
     },
     {
       title: '3. Ocorrências Abertas',
@@ -170,30 +226,53 @@ export default function DashboardView({
         </div>
       </div>
 
+      {(refreshing || refreshFailed) && (
+        <div className="space-y-2">
+          {refreshing && (
+            <div className="flex justify-end">
+              <RefreshingBadge label="Atualizando indicadores..." />
+            </div>
+          )}
+          {refreshFailed && (
+            <LoadError
+              compact
+              title="Não foi possível atualizar o painel. Os números abaixo são da última carga."
+              message={state.error}
+              onRetry={onRetry}
+            />
+          )}
+        </div>
+      )}
+
+      {projectsSummary.length === 0 && (
+        <EmptyState>Nenhuma obra vinculada ao seu usuário. Os indicadores aparecem quando houver obra vinculada.</EmptyState>
+      )}
+
       {/* Modules KPI Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {kpis.map((kpi) => {
           const Icon = kpi.icon;
           return (
-            <div
+            <button
+              type="button"
               key={kpi.title}
               onClick={() => onNavigate(kpi.nav)}
-              className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm hover:shadow-md hover:border-amber-400 transition cursor-pointer group flex items-start justify-between"
+              className="text-left w-full bg-white p-5 rounded-xl border border-slate-200 shadow-sm hover:shadow-md hover:border-amber-400 transition cursor-pointer group flex items-start justify-between focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2"
             >
               <div>
                 <p className="text-xs font-bold uppercase tracking-wider text-slate-500 group-hover:text-amber-600 transition">
                   {kpi.title}
                 </p>
-                <p className="text-2xl font-extrabold text-slate-900 mt-1">{kpi.value}</p>
+                <p data-testid={kpi.testId} className={`${kpi.valueClass || 'text-2xl'} font-extrabold text-slate-900 mt-1`}>{kpi.value}</p>
                 <p className="text-xs text-slate-500 mt-1 flex items-center gap-1">
                   {kpi.subtitle}
                   <ArrowRight className="w-3 h-3 opacity-0 group-hover:opacity-100 translate-x-0 group-hover:translate-x-1 transition text-amber-600" />
                 </p>
               </div>
               <div className={`p-3 rounded-xl ${kpi.color}`}>
-                <Icon className="w-6 h-6" />
+                <Icon className="w-6 h-6" aria-hidden="true" />
               </div>
-            </div>
+            </button>
           );
         })}
       </div>
@@ -227,7 +306,7 @@ export default function DashboardView({
                   onClick={() => onNavigate('RDO')}
                   className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-bold hover:bg-amber-100 transition"
                 >
-                  {draftRdosThisMonth} RDO(s) em rascunho neste mês
+                  {draftRdosThisMonth} RDO(s) em rascunho neste mês ({currentMonthText})
                 </button>
               )}
             </div>
@@ -457,6 +536,9 @@ export default function DashboardView({
               </button>
             </div>
 
+            {(dashboard.recentPhotos || []).length === 0 && (
+              <EmptyState>Nenhuma foto registrada em {scopeLabel}.</EmptyState>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {(dashboard.recentPhotos || []).map((photo) => (
                 <div
@@ -504,6 +586,9 @@ export default function DashboardView({
                 </button>
               </div>
 
+              {(dashboard.recentOccurrences || []).length === 0 && (
+                <EmptyState>Nenhuma ocorrência registrada em {scopeLabel}.</EmptyState>
+              )}
               <div className="divide-y divide-slate-100">
                 {(dashboard.recentOccurrences || []).slice(0, 3).map((occ) => (
                   <div
@@ -560,6 +645,9 @@ export default function DashboardView({
                 </button>
               </div>
 
+              {(dashboard.recentPluviometry || []).length === 0 && (
+                <EmptyState>Nenhum lançamento de pluviometria em {scopeLabel}.</EmptyState>
+              )}
               <div className="divide-y divide-slate-100">
                 {(dashboard.recentPluviometry || []).slice(0, 3).map((pl) => (
                   <div key={pl.id} className="py-2 flex items-center justify-between text-xs">
