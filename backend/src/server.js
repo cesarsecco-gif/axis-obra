@@ -1002,6 +1002,7 @@ function uploadUrlsInUse() {
   add(db.prepare('SELECT avatar_url AS url FROM users UNION SELECT signature_url FROM users').all());
   const rs = db.prepare('SELECT * FROM report_settings WHERE id = 1').get();
   if (rs) ['banner_image_url', 'banner_logo_left_url', 'banner_logo_right_url'].forEach((k) => rs[k] && urls.add(rs[k]));
+  if (rs) Object.values(parseResourceBanners(rs)).forEach((b) => b?.image_url && urls.add(b.image_url));
   return urls;
 }
 
@@ -2109,7 +2110,94 @@ app.delete('/api/equipments/:id', authenticate, (req, res) => {
 
 app.get('/api/report-settings', authenticate, (_req, res) => {
   const row = db.prepare('SELECT * FROM report_settings WHERE id = 1').get();
-  res.json(row || {});
+  res.json(row ? { ...row, resource_report_banners: parseResourceBanners(row) } : {});
+});
+
+// ----------------------------------------------------------------------------
+// Banner dos relatórios mensais de Equipamentos e de Funcionários
+// Cada relatório pode usar o banner padrão (o mesmo do RDO e do fotográfico) ou um banner próprio.
+// ----------------------------------------------------------------------------
+const RESOURCE_BANNER_KINDS = ['EQUIPMENT', 'EMPLOYEE'];
+
+function parseResourceBanners(rs) {
+  try {
+    const obj = JSON.parse(rs?.resource_report_banners || '{}');
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+  } catch {
+    return {};
+  }
+}
+
+const bannerFromDefault = (rs = {}) => ({
+  source: 'DEFAULT',
+  mode: rs.banner_mode || 'TEXT',
+  image_url: rs.banner_image_url || '',
+  text: rs.banner_text || '',
+  text_align: rs.banner_text_align || 'CENTER',
+  font_size: rs.banner_font_size || 'MEDIUM',
+  bold: rs.banner_bold === undefined || rs.banner_bold === null ? 1 : Number(rs.banner_bold) ? 1 : 0,
+  italic: Number(rs.banner_italic) ? 1 : 0,
+  underline: Number(rs.banner_underline) ? 1 : 0,
+  color: rs.banner_color || '#0f172a'
+});
+
+// Banner efetivo de um relatório: o próprio (se configurado e ativo) ou o padrão.
+function resolveResourceBanner(rs, kind) {
+  const own = parseResourceBanners(rs)[kind];
+  if (!own || own.use_default !== false) return bannerFromDefault(rs || {});
+  return {
+    source: 'CUSTOM',
+    mode: own.mode || 'TEXT',
+    image_url: own.image_url || '',
+    text: own.text ?? '',
+    text_align: own.text_align || 'CENTER',
+    font_size: own.font_size || 'MEDIUM',
+    bold: own.bold ? 1 : 0,
+    italic: own.italic ? 1 : 0,
+    underline: own.underline ? 1 : 0,
+    color: own.color || '#0f172a'
+  };
+}
+
+app.put('/api/report-settings/resource-banner/:kind', authenticate, (req, res) => {
+  const kind = String(req.params.kind || '').toUpperCase();
+  if (!RESOURCE_BANNER_KINDS.includes(kind)) return res.status(400).json({ error: 'Relatório inválido (use EQUIPMENT ou EMPLOYEE).' });
+  const b = req.body || {};
+  const pick = (v, allowed, def) => (allowed.includes(v) ? v : def);
+  const rs = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
+  const all = parseResourceBanners(rs);
+  const prev = all[kind] || {};
+  let imageUrl = b.image_url !== undefined ? String(b.image_url || '').trim() : prev.image_url || '';
+  if (b.image_base64) {
+    const saved = String(b.image_base64).startsWith('data:image/') ? saveBase64Image(b.image_base64, `banner-${kind.toLowerCase()}`) : null;
+    if (!saved) return res.status(400).json({ error: 'Imagem do banner inválida. Use JPG, PNG, WEBP ou GIF de até 10 MB.' });
+    imageUrl = saved;
+  }
+  if (imageUrl && !/^(\/uploads\/|https?:\/\/)/.test(imageUrl)) {
+    return res.status(400).json({ error: 'Informe a imagem por upload, por um caminho /uploads/... ou por um endereço http(s).' });
+  }
+  const text = b.text !== undefined ? String(b.text ?? '').slice(0, 1000) : prev.text ?? '';
+  const color = /^#[0-9a-fA-F]{6}$/.test(String(b.color || '')) ? b.color : prev.color || '#0f172a';
+  all[kind] = {
+    use_default: b.use_default === undefined ? prev.use_default !== false : Boolean(b.use_default) && b.use_default !== 'false',
+    mode: pick(b.mode, ['TEXT', 'IMAGE', 'BOTH'], prev.mode || 'TEXT'),
+    image_url: imageUrl,
+    text,
+    text_align: pick(b.text_align, ['LEFT', 'CENTER', 'RIGHT'], prev.text_align || 'CENTER'),
+    font_size: pick(b.font_size, ['SMALL', 'MEDIUM', 'LARGE'], prev.font_size || 'MEDIUM'),
+    bold: b.bold !== undefined ? (b.bold ? 1 : 0) : prev.bold ?? 1,
+    italic: b.italic !== undefined ? (b.italic ? 1 : 0) : prev.italic ?? 0,
+    underline: b.underline !== undefined ? (b.underline ? 1 : 0) : prev.underline ?? 0,
+    color,
+    updated_at: new Date().toISOString(),
+    updated_by: req.user?.name || ''
+  };
+  if (all[kind].mode !== 'TEXT' && !all[kind].image_url && !all[kind].use_default) {
+    return res.status(400).json({ error: 'Envie a imagem do banner ou escolha o modo Texto.' });
+  }
+  db.prepare('UPDATE report_settings SET resource_report_banners = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1').run(JSON.stringify(all));
+  const updated = db.prepare('SELECT * FROM report_settings WHERE id = 1').get();
+  res.json({ resource_report_banners: parseResourceBanners(updated), banner: resolveResourceBanner(updated, kind) });
 });
 
 app.put('/api/report-settings', authenticate, upload.single('banner_file'), (req, res) => {
@@ -4470,7 +4558,12 @@ function moduleReportRoute(resourceType) {
     const settings = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
     const project = db.prepare('SELECT id, code, name, address, city, state FROM projects WHERE id = ?').get(pid);
     if (!project) return res.status(404).json({ error: 'Obra não encontrada.' });
-    res.json({ report: resMov.resourceMonthReport(db, resourceType, pid, month), settings, project });
+    res.json({
+      report: resMov.resourceMonthReport(db, resourceType, pid, month),
+      settings: { ...settings, resource_report_banners: undefined },
+      banner: resolveResourceBanner(settings, resourceType),
+      project
+    });
   };
 }
 app.get('/api/equipments/report', authenticate, moduleReportRoute('EQUIPMENT'));

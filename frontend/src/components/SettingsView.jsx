@@ -30,6 +30,7 @@ import { apiRequest, getStoredToken, can } from '../api';
 import RolesSettings from './RolesSettings';
 import SignatoriesSettings from './SignatoriesSettings';
 import EquipmentParamsSettings from './EquipmentParamsSettings';
+import ResourceReportBannerSettings from './ResourceReportBannerSettings';
 
 const PARAM_GROUPS = [
   { key: 'TYPE', label: '1. Categoria / Tipo de Ocorrência' },
@@ -832,6 +833,16 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
             </button>
           </div>
         </form>
+      )}
+
+      {activeTab === 'REPORT_BANNER' && (
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm mt-4">
+          <ResourceReportBannerSettings
+            settings={settingsForm}
+            canEdit={canEditSettings}
+            onSaved={(banners) => setSettingsForm((prev) => ({ ...prev, resource_report_banners: banners }))}
+          />
+        </div>
       )}
 
       {/* =========================================================================
