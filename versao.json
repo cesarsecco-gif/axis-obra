@@ -2,6 +2,22 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 44,
+      "data": "2026-11-24",
+      "modulos": [
+        "rdo",
+        "cadastros",
+        "geral"
+      ],
+      "novidades": [
+        "Responsáveis que assinam: sub-obra nova usa os da obra principal; trocar o fiscal ou o preposto na principal vale para todas essas sub-obras. Em Configurações, a sub-obra pode passar a ter responsáveis próprios (começa com uma cópia dos da principal)",
+        "Base de chuva: a base pluviométrica ligada à obra principal vale para todas as sub-obras sem base própria; a chuva importada chega em cada sub-obra, e impacto, horas perdidas e observações continuam por sub-obra",
+        "Relatórios mensais de Funcionários e de Equipamentos e Máquinas podem ser emitidos para a obra principal (consolidado), com a coluna SUB-OBRA",
+        "No consolidado, a troca de um funcionário ou equipamento entre sub-obras da mesma principal aparece como transferência interna na observação e não conta como mobilização ou desmobilização",
+        "Listas de obra em Configurações, Bases pluviométricas e Relatório mensal mostram a principal seguida das sub-obras"
+      ]
+    },
+    {
       "pr": 43,
       "data": "2026-11-24",
       "modulos": [

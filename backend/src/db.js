@@ -409,6 +409,8 @@ function ensureProjectHierarchyColumns() {
   if (!cols.includes('parent_id')) db.exec('ALTER TABLE projects ADD COLUMN parent_id INTEGER DEFAULT NULL;');
   if (!cols.includes('is_group')) db.exec('ALTER TABLE projects ADD COLUMN is_group INTEGER DEFAULT 0;');
   if (!cols.includes('inherit_info')) db.exec('ALTER TABLE projects ADD COLUMN inherit_info INTEGER DEFAULT 0;');
+  // Sub-obra que usa os responsáveis (assinaturas) da obra principal
+  if (!cols.includes('inherit_signatories')) db.exec('ALTER TABLE projects ADD COLUMN inherit_signatories INTEGER DEFAULT 0;');
   db.exec('CREATE INDEX IF NOT EXISTS idx_projects_parent ON projects(parent_id);');
 }
 

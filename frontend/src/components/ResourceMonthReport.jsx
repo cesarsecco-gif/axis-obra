@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { FileText, X, Printer, AlertTriangle } from 'lucide-react';
 import { apiRequest } from '../api';
+import { projectOptionLabel, isGroup } from '../lib/projectTree';
 import { resourceReportHtml, REPORT_KINDS, monthTitle } from '../lib/resourceReports';
 
 // Relatório mensal do módulo (Funcionários ou Equipamentos), independente do RDO: escolhe obra e mês,
@@ -97,7 +98,7 @@ export default function ResourceMonthReport({ kind, projects = [], selectedProje
                     <option value="">Selecione…</option>
                     {projects.map((p) => (
                       <option key={p.id} value={String(p.id)}>
-                        {[p.code, p.name].filter(Boolean).join(' - ')}
+                        {isGroup(p) ? `${projectOptionLabel(p)} · consolidado` : projectOptionLabel(p)}
                       </option>
                     ))}
                   </select>
@@ -128,6 +129,12 @@ export default function ResourceMonthReport({ kind, projects = [], selectedProje
                     Período anterior: {count('anterior')} · Período atual: {count('atual')} · Mobilizados: {count('mobilizado')} · Desmobilizados:{' '}
                     {count('desmobilizado')}
                   </div>
+                  {data.report.consolidated && (
+                    <p className="text-slate-600">
+                      Consolidado das sub-obras {data.report.sub_obras.join(', ')}. Troca entre sub-obras aparece como transferência
+                      interna na observação e não conta como mobilização.
+                    </p>
+                  )}
                   {incomplete.length > 0 && (
                     <p className="text-amber-800 flex gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />

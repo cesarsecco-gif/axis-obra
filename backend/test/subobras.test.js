@@ -196,3 +196,90 @@ test('principal com sub-obras não pode ser excluída nem ficar dentro de outra'
   assert.equal(out.status, 200);
   assert.equal(out.data.parent_id, null);
 });
+
+test('sub-obra nova usa os responsáveis da principal; pode passar a ter os próprios', async () => {
+  const sub = await api('/api/projects', { method: 'POST', token: adminToken, body: { code: 'SUB-SIG', name: 'Sub assinaturas', parent_id: groupId } });
+  assert.equal(sub.status, 201, JSON.stringify(sub.data));
+  const sid = sub.data.id;
+  const trocaPrincipal = await api('/api/signatories', {
+    method: 'POST',
+    token: adminToken,
+    body: { project_id: groupId, role_key: 'CONTRACT_MANAGER', name: 'Fiscal da Principal', valid_from: '2026-10-01' }
+  });
+  assert.equal(trocaPrincipal.status, 201, JSON.stringify(trocaPrincipal.data));
+  const g = await api(`/api/signatories?projectId=${sid}`, { token: adminToken });
+  assert.equal(g.data.inherited_from.code, 'PR-317');
+  assert.ok(g.data.items.some((i) => i.name === 'Fiscal da Principal'));
+  const blocked = await api('/api/signatories', {
+    method: 'POST',
+    token: adminToken,
+    body: { project_id: sid, role_key: 'CONTRACT_MANAGER', name: 'Outro', valid_from: '2026-11-01' }
+  });
+  assert.equal(blocked.status, 409);
+  const own = await api('/api/signatories/inherit', { method: 'PUT', token: adminToken, body: { project_id: sid, inherit: false } });
+  assert.equal(own.status, 200, JSON.stringify(own.data));
+  const g2 = await api(`/api/signatories?projectId=${sid}`, { token: adminToken });
+  assert.equal(g2.data.inherited_from, null);
+  assert.ok(g2.data.items.some((i) => i.name === 'Fiscal da Principal'), 'começa com a cópia da principal');
+  const ok = await api('/api/signatories', {
+    method: 'POST',
+    token: adminToken,
+    body: { project_id: sid, role_key: 'CONTRACT_MANAGER', name: 'Fiscal Próprio', valid_from: '2026-11-01' }
+  });
+  assert.equal(ok.status, 201, JSON.stringify(ok.data));
+});
+
+test('base de chuva da principal vale para a sub-obra sem base própria', async () => {
+  const sub = await api('/api/projects', { method: 'POST', token: adminToken, body: { code: 'SUB-RAIN', name: 'Sub chuva', parent_id: groupId } });
+  const sid = sub.data.id;
+  const st = await api('/api/rain-stations', { method: 'POST', token: adminToken, body: { name: 'Estação Teste', code: 'T999', kind: 'INMET' } });
+  assert.equal(st.status, 201, JSON.stringify(st.data));
+  const link = await api(`/api/rain-stations/project/${groupId}`, { method: 'POST', token: adminToken, body: { station_id: st.data.id } });
+  assert.equal(link.status, 201, JSON.stringify(link.data));
+  const links = await api(`/api/rain-stations/project/${sid}`, { token: adminToken });
+  assert.equal(links.data.length, 1);
+  assert.equal(links.data[0].from_parent, true);
+  const imp = await api(`/api/rain-stations/${st.data.id}/import`, {
+    method: 'POST',
+    token: adminToken,
+    body: { records: [{ record_date: '2026-11-03', rainfall_mm: 12.4 }], mode: 'UPDATE' }
+  });
+  assert.equal(imp.status, 201, JSON.stringify(imp.data));
+  const rain = await api(`/api/pluviometry?projectId=${sid}`, { token: adminToken });
+  const day = rain.data.find((r) => r.record_date === '2026-11-03');
+  assert.ok(day, 'chuva chegou na sub-obra');
+  assert.equal(day.rainfall_mm, 12.4);
+  const onGroup = await api(`/api/pluviometry`, { token: adminToken });
+  assert.ok(!onGroup.data.some((r) => r.project_id === groupId), 'a principal não guarda chuva');
+});
+
+test('relatório consolidado: troca entre sub-obras é transferência interna', async () => {
+  const mk = async (code) => (await api('/api/projects', { method: 'POST', token: adminToken, body: { code, name: code, parent_id: groupId } })).data.id;
+  const A = await mk('SUB-EQ-A');
+  const B = await mk('SUB-EQ-B');
+  const eq = await api('/api/equipments', {
+    method: 'POST',
+    token: adminToken,
+    body: { code: 'EQ-SUB-1', name: 'Escavadeira', category: 'PESADO', status: 'OPERACIONAL', project_id: A, mobilized_at: '2026-02-10' }
+  });
+  assert.equal(eq.status, 201, JSON.stringify(eq.data));
+  const t = await api(`/api/equipments/${eq.data.id}/movements`, {
+    method: 'POST',
+    token: adminToken,
+    body: { movement_type: 'TRANSFERENCIA', effective_date: '2026-03-16', to_project_id: B }
+  });
+  assert.equal(t.status, 201, JSON.stringify(t.data));
+  const row = (rep) => rep.data.report.rows.find((r) => r.equipment_id === eq.data.id);
+  const repA = await api(`/api/equipments/report?projectId=${A}&month=2026-03`, { token: adminToken });
+  assert.equal(row(repA).desmobilizado, true);
+  const repG = await api(`/api/equipments/report?projectId=${groupId}&month=2026-03`, { token: adminToken });
+  assert.equal(repG.status, 200, JSON.stringify(repG.data));
+  assert.equal(repG.data.report.consolidated, true);
+  const r = row(repG);
+  assert.equal(r.mobilizado, false);
+  assert.equal(r.desmobilizado, false);
+  assert.equal(r.anterior, true);
+  assert.equal(r.atual, true);
+  assert.ok(r.notes.some((n) => n.includes('Transferência interna')));
+  assert.match(r.sub_obra, /SUB-EQ-B/);
+});

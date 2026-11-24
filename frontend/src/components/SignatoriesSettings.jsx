@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Shield, RefreshCw, Edit2, Undo2, Check, X } from 'lucide-react';
 import { apiRequest } from '../api';
+import { projectOptionLabel } from '../lib/projectTree';
 
 // Responsáveis que assinam os relatórios de cada obra, com período de vigência.
 // Cada folha do RDO usa quem estava valendo na data dela, então trocar o fiscal
@@ -34,6 +35,8 @@ export default function SignatoriesSettings({ projects, selectedProjectId, canEd
   const [notice, setNotice] = useState('');
   const [form, setForm] = useState(null); // { role_key, name, valid_from }
   const [editing, setEditing] = useState(null); // { id, name }
+  const [inheritedFrom, setInheritedFrom] = useState(null); // obra principal de onde vêm os nomes
+  const [canInherit, setCanInherit] = useState(false);
 
   useEffect(() => {
     if (!projectId && projects[0]) setProjectId(String(projects[0].id));
@@ -47,6 +50,8 @@ export default function SignatoriesSettings({ projects, selectedProjectId, canEd
       const data = await apiRequest(`/api/signatories?projectId=${projectId}`);
       setRoles(data.roles || []);
       setItems(data.items || []);
+      setInheritedFrom(data.inherited_from || null);
+      setCanInherit(Boolean(data.can_inherit));
     } catch (err) {
       setError(err.message || 'Erro ao carregar os responsáveis.');
     } finally {
@@ -116,6 +121,24 @@ export default function SignatoriesSettings({ projects, selectedProjectId, canEd
     }
   };
 
+  // Sub-obra que usa os da principal: troca de nomes é feita na principal
+  const editable = canEdit && !inheritedFrom;
+  const setInherit = async (inherit) => {
+    setError('');
+    try {
+      await apiRequest('/api/signatories/inherit', {
+        method: 'PUT',
+        body: JSON.stringify({ project_id: Number(projectId), inherit })
+      });
+      setForm(null);
+      setEditing(null);
+      await load();
+      flash(inherit ? 'Esta sub-obra passou a usar os responsáveis da obra principal.' : 'Esta sub-obra passou a ter responsáveis próprios (começa com os da principal).');
+    } catch (err) {
+      setError(err.message || 'Erro ao mudar a origem dos responsáveis.');
+    }
+  };
+
   const currentOf = (key) => (byRole[key] || []).find((r) => !r.valid_to);
 
   return (
@@ -137,11 +160,35 @@ export default function SignatoriesSettings({ projects, selectedProjectId, canEd
         >
           {projects.map((p) => (
             <option key={p.id} value={p.id}>
-              {p.code} — {p.name}
+              {projectOptionLabel(p)}
             </option>
           ))}
         </select>
       </div>
+
+      {canInherit && (
+        <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            {inheritedFrom ? (
+              <>
+                Esta sub-obra usa os responsáveis da obra principal <strong>{inheritedFrom.code}</strong>. Para trocar um nome,
+                escolha {inheritedFrom.code} acima: a troca vale para todas as sub-obras que usam os da principal.
+              </>
+            ) : (
+              <>Esta sub-obra tem responsáveis próprios, diferentes dos da obra principal.</>
+            )}
+          </span>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setInherit(!inheritedFrom)}
+              className="px-2.5 py-1 rounded-lg border border-amber-400 bg-white font-semibold hover:bg-amber-100"
+            >
+              {inheritedFrom ? 'Usar responsáveis próprios' : 'Usar os da obra principal'}
+            </button>
+          )}
+        </div>
+      )}
 
       <p className="text-[11px] text-slate-500 leading-snug">
         Cada folha do RDO usa os nomes que valiam na data dela. Para trocar alguém, informe a partir de quando o novo
@@ -166,7 +213,7 @@ export default function SignatoriesSettings({ projects, selectedProjectId, canEd
               <div key={role.key} className="rounded-lg border border-slate-200 bg-white">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-100">
                   <span className="text-[11px] font-bold uppercase text-slate-600">{role.label}</span>
-                  {canEdit && (
+                  {editable && (
                     <button
                       type="button"
                       onClick={() => {
@@ -211,7 +258,7 @@ export default function SignatoriesSettings({ projects, selectedProjectId, canEd
                       {isCurrent && (
                         <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">atual</span>
                       )}
-                      {canEdit && isEditing && (
+                      {editable && isEditing && (
                         <span className="flex items-center gap-1">
                           <button type="button" onClick={submitRename} className="p-1 rounded text-emerald-700 hover:bg-emerald-50" aria-label="Salvar nome">
                             <Check className="w-4 h-4" />
@@ -221,7 +268,7 @@ export default function SignatoriesSettings({ projects, selectedProjectId, canEd
                           </button>
                         </span>
                       )}
-                      {canEdit && !isEditing && (
+                      {editable && !isEditing && (
                         <span className="flex items-center gap-1">
                           <button
                             type="button"

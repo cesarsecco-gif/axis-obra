@@ -67,3 +67,21 @@ export function groupTotals(children = []) {
 
 // Rótulo de uma obra nas listas: "CO 141/2025 — Duplicação"
 export const projectLabel = (p) => (p ? `${p.code} — ${p.name}` : '');
+
+// Lista em ordem de árvore (principal seguida das sub-obras) para telas que aceitam a principal:
+// responsáveis que assinam, base pluviométrica e relatórios consolidados de recursos.
+// Com o filtro numa principal, só ela e as sub-obras dela.
+export function treeOrderedProjects(projects = [], scopeGroupId = null) {
+  const { groups, standalone } = buildProjectTree(projects);
+  const out = [];
+  for (const { group, children, accessible } of groups) {
+    if (scopeGroupId && Number(group.id) !== Number(scopeGroupId)) continue;
+    if (accessible) out.push(group);
+    out.push(...children);
+  }
+  if (!scopeGroupId) out.push(...standalone);
+  return out;
+}
+
+export const projectOptionLabel = (p) =>
+  isGroup(p) ? `${p.code} — ${p.name} (obra principal)` : p.parent_id ? `  └ ${p.code} — ${p.name}` : `${p.code} — ${p.name}`;

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Database, X, Trash2, Link2, Plus } from 'lucide-react';
+import { projectOptionLabel, isGroup } from '../lib/projectTree';
 import { apiRequest, formatDateBR } from '../api';
 import { stationLabel } from './InmetImportModal';
 
@@ -161,10 +162,22 @@ export default function RainStationsModal({ projects, selectedProjectId, canMana
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.code} — {p.name}
+                  {projectOptionLabel(p)}
                 </option>
               ))}
             </select>
+            {isGroup(project) && (
+              <p className="text-xs text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
+                A base da obra principal vale para todas as sub-obras que não têm base própria. Impacto na obra, horas perdidas
+                e observações continuam sendo lançados em cada sub-obra.
+              </p>
+            )}
+            {links.length > 0 && links[0].from_parent && (
+              <p className="text-xs text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
+                Esta sub-obra usa a base da obra principal. Para trocar a base de todas as sub-obras, escolha a principal acima;
+                para usar outra base só nesta sub-obra, escolha a base abaixo.
+              </p>
+            )}
             {links.length === 0 ? (
               <p className="text-xs text-slate-500">
                 {project?.code || 'Esta obra'} ainda não usa nenhuma base. No primeiro lançamento manual, o sistema cria o pluviômetro da obra.
@@ -180,7 +193,7 @@ export default function RainStationsModal({ projects, selectedProjectId, canMana
                         {l.valid_to ? ` até ${formatDateBR(l.valid_to)} (exclusive)` : ''} · {KIND_LABEL[l.station_kind] || l.station_kind}
                       </div>
                     </div>
-                    {canLink && (
+                    {canLink && !l.from_parent && (
                       <button
                         type="button"
                         disabled={busy}
@@ -200,7 +213,7 @@ export default function RainStationsModal({ projects, selectedProjectId, canMana
               <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2 items-end">
                 <div>
                   <label htmlFor="link-station" className="block text-[11px] font-bold text-slate-600 mb-1">
-                    {links.length ? 'Trocar para a base' : 'Usar a base'}
+                    {links.length && links[0].from_parent ? 'Usar base própria nesta sub-obra' : links.length ? 'Trocar para a base' : 'Usar a base'}
                   </label>
                   <select
                     id="link-station"

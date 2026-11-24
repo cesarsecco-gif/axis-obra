@@ -80,7 +80,7 @@ function getWeekdayShort(dateStr) {
   return WEEKDAYS_PT[dt.getDay()] || '—';
 }
 
-export default function PluviometryView({ projects, selectedProjectId, currentUser, onRefreshDashboard }) {
+export default function PluviometryView({ projects, treeProjects, selectedProjectId, currentUser, onRefreshDashboard }) {
   const canCreate = can(currentUser, 'PLUVIOMETRY', 'create');
   const canEdit = can(currentUser, 'PLUVIOMETRY', 'edit');
   const canDelete = can(currentUser, 'PLUVIOMETRY', 'delete');
@@ -1686,7 +1686,7 @@ export default function PluviometryView({ projects, selectedProjectId, currentUs
       {/* Bases pluviométricas e base de chuva da obra */}
       {showStationsModal && (
         <RainStationsModal
-          projects={projects}
+          projects={treeProjects || projects}
           selectedProjectId={selectedProjectId}
           canManage={canImportInmet}
           canLink={canEdit}
