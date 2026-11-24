@@ -2,6 +2,22 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 36,
+      "data": "2026-11-24",
+      "modulos": [
+        "rdo"
+      ],
+      "novidades": [
+        "Pluviometria: a importação do INMET agora é só pelo arquivo CSV; o modo Escolher Mês / Período Automático, que gerava chuva simulada, foi removido",
+        "Bases pluviométricas: a chuva fica gravada uma vez numa base (estação do INMET ou pluviômetro do canteiro) e todas as obras ligadas a ela recebem os dias",
+        "Cada obra escolhe sua base em Bases, com data de início; trocar de base não muda meses já emitidos",
+        "Antes de gravar, a conferência mostra estação, período, chuva acumulada, obras que recebem e cada dia como novo, diferente, igual ou sem dado; você escolhe manter o que já está gravado ou atualizar pelo INMET",
+        "Dia em que a estação do INMET falhou (-9999) não vira mais 0 mm: fica em branco para lançar à mão",
+        "Valor medido no canteiro diferente da base vira ajuste local da obra e não é sobrescrito por importações",
+        "A chuva que já estava nas obras foi levada para as bases sem mudar nenhum número"
+      ]
+    },
+    {
       "pr": 35,
       "data": "2026-11-24",
       "modulos": [

@@ -223,7 +223,10 @@ const ROUTE_RULES = [
   { re: /^\/api\/(occurrences|occurrence-photos)/, module: 'OCCURRENCES' },
   { re: /^\/api\/employees/, module: 'EMPLOYEES' },
   { re: /^\/api\/equipments/, module: 'EQUIPMENTS' },
-  { method: 'POST', re: /^\/api\/pluviometry\/batch$/, module: 'PLUVIOMETRY', action: 'import_inmet' },
+  // Bases pluviométricas: ver = ver o módulo; vincular base à obra = alterar; cadastrar bases e importar = Importar INMET
+  { method: 'GET', re: /^\/api\/rain-stations/, module: 'PLUVIOMETRY', action: 'view' },
+  { re: /^\/api\/rain-stations\/project\/\d+/, module: 'PLUVIOMETRY', action: 'edit' },
+  { re: /^\/api\/rain-stations/, module: 'PLUVIOMETRY', action: 'import_inmet' },
   { re: /^\/api\/pluviometry/, module: 'PLUVIOMETRY' }
 ];
 
