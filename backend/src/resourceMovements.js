@@ -442,16 +442,27 @@ const resourcesSignature = (r) =>
   ]);
 
 // ----------------------------------------------------------------------------
-// Relatório mensal EQUIPAMENTOS E MÁQUINAS
+// Relatórios mensais por módulo: EQUIPAMENTOS E MÁQUINAS (Equipamentos) e FUNCIONÁRIOS (Funcionários)
 // ----------------------------------------------------------------------------
-// PERÍODO ANTERIOR = SIM se o equipamento estava alocado na obra no último dia do mês anterior
-//                    (veio do período anterior).
-// PERÍODO ATUAL    = SIM se está alocado E disponível no último dia do mês.
-// MOBILIZADO       = X se houve entrada na obra (mobilização, transferência/empréstimo/devolução recebidos) no mês.
-// DESMOBILIZADO    = X se houve saída da obra (desmobilização, transferência/empréstimo/devolução enviados) no mês.
-// Linhas: todo equipamento alocado na obra em algum dia entre o último dia do mês anterior e o fim do mês.
-// Equipamento sem data de entrada registrada fica marcado como histórico incompleto (sem SIM/NÃO presumido).
-function equipmentMonthReport(db, projectId, month) {
+// Calculados a partir do histórico de movimentações (não dependem do RDO nem do fechamento do mês).
+// PERÍODO ANTERIOR = SIM se o recurso estava alocado na obra no último dia do mês anterior.
+// PERÍODO ATUAL    = SIM se está alocado no último dia do mês (equipamento: alocado E disponível).
+// MOBILIZADO       = X se houve entrada na obra (entrada, transferência/empréstimo/devolução recebidos) no mês.
+// DESMOBILIZADO    = X se houve saída da obra (saída, transferência/empréstimo/devolução enviados) no mês.
+// Linhas: todo recurso alocado na obra em algum dia entre o último dia do mês anterior e o fim do mês.
+// Recurso sem data de entrada registrada fica marcado como histórico incompleto (sem SIM/NÃO presumido).
+const REPORT_RULE = {
+  EQUIPMENT:
+    'PERÍODO ANTERIOR: alocado na obra no último dia do mês anterior. PERÍODO ATUAL: alocado e disponível no último dia do mês. ' +
+    'MOBILIZADO / DESMOBILIZADO: entrada ou saída da obra com data efetiva dentro do mês (a data de saída é o primeiro dia fora da obra).',
+  EMPLOYEE:
+    'PERÍODO ANTERIOR: alocado na obra no último dia do mês anterior. PERÍODO ATUAL: alocado na obra no último dia do mês. ' +
+    'MOBILIZADO / DESMOBILIZADO: entrada ou saída da obra com data efetiva dentro do mês (a data de saída é o primeiro dia fora da obra).'
+};
+const MISSING_ENTRY = { EQUIPMENT: 'Sem data de mobilização registrada: histórico incompleto.', EMPLOYEE: 'Sem data de entrada registrada: histórico incompleto.' };
+
+function resourceMonthReport(db, resourceType, projectId, month) {
+  const isEq = resourceType === 'EQUIPMENT';
   const pid = Number(projectId);
   const ctx = makeContext(db);
   const start = `${month}-01`;
@@ -460,25 +471,32 @@ function equipmentMonthReport(db, projectId, month) {
   const project = ctx.projects.get(pid) || null;
   const rows = [];
 
-  for (const item of loadResources(db, 'EQUIPMENT', pid, ctx)) {
+  for (const item of loadResources(db, resourceType, pid, ctx)) {
     const { row, timeline } = item;
-    const description = [row.name, [row.brand, row.model].filter(Boolean).join(' '), ctx.categoryLabel(row.category)].filter(Boolean).join(' – ');
-    const base = { equipment_id: row.id, code: row.code, description, category_label: ctx.categoryLabel(row.category) };
+    const base = isEq
+      ? {
+          equipment_id: row.id,
+          code: row.code,
+          description: [row.name, [row.brand, row.model].filter(Boolean).join(' '), ctx.categoryLabel(row.category)].filter(Boolean).join(' – '),
+          category_label: ctx.categoryLabel(row.category)
+        }
+      : { employee_id: row.id, code: row.registration_number || '', name: row.name, role: row.role || '', company: row.company || '' };
     if (!timeline.hasAlloc) {
-      if (!legacyEquipmentIn(row, pid, ctx, timeline)) continue;
-      rows.push({ ...base, anterior: null, atual: null, mobilizado: false, desmobilizado: false, incomplete: true, notes: ['Sem data de mobilização registrada: histórico incompleto.'] });
+      const legacyIn = isEq ? legacyEquipmentIn(row, pid, ctx, timeline) : legacyEmployeeIn(row, pid);
+      if (!legacyIn) continue;
+      rows.push({ ...base, anterior: null, atual: null, mobilizado: false, desmobilizado: false, incomplete: true, notes: [MISSING_ENTRY[resourceType]] });
       continue;
     }
     const ivs = timeline.intervals.filter((iv) => iv.project_id === pid && (!iv.from || iv.from <= end) && (!iv.to || iv.to > prevDay));
     if (!ivs.length) continue;
     const prevIv = ivs.find((iv) => covers(iv, prevDay));
     const endIv = ivs.find((iv) => covers(iv, end));
-    const sitEnd = endIv ? equipmentSituation(item, end, ctx) : null;
+    const sitEnd = isEq && endIv ? equipmentSituation(item, end, ctx) : null;
     const notes = [];
     let mob = false;
     let desmob = false;
     for (const m of sortMovements(item.movements.filter((x) => !x.cancelled_at && x.effective_date >= start && x.effective_date <= end))) {
-      if (isAllocType('EQUIPMENT', m.movement_type)) {
+      if (isAllocType(resourceType, m.movement_type)) {
         if (Number(m.to_project_id) === pid) mob = true;
         else if (Number(m.from_project_id) === pid) desmob = true;
         else continue;
@@ -486,35 +504,41 @@ function equipmentMonthReport(db, projectId, month) {
         const iv = allocationAt(timeline, m.effective_date);
         if (!iv || iv.project_id !== pid) continue;
       }
-      notes.push(`${brDate(m.effective_date)}: ${describeMovement('EQUIPMENT', m, pid, ctx).text}${m.notes ? ` – ${m.notes}` : ''}`);
+      notes.push(`${brDate(m.effective_date)}: ${describeMovement(resourceType, m, pid, ctx).text}${m.notes ? ` – ${m.notes}` : ''}`);
     }
-    if (endIv && sitEnd && !sitEnd.available) notes.push(`Indisponível em ${brDate(end)} (${sitEnd.status_label}).`);
+    if (sitEnd && !sitEnd.available) notes.push(`Indisponível em ${brDate(end)} (${sitEnd.status_label}).`);
     const incomplete = Boolean(prevIv?.unknown_start);
-    if (incomplete) notes.push('Data de mobilização não registrada: histórico incompleto.');
+    if (incomplete) notes.push(isEq ? 'Data de mobilização não registrada: histórico incompleto.' : 'Data de entrada não registrada: histórico incompleto.');
     rows.push({
       ...base,
       anterior: incomplete ? null : Boolean(prevIv),
-      atual: Boolean(endIv && sitEnd?.available),
+      atual: Boolean(endIv && (!isEq || sitEnd?.available)),
       mobilizado: mob,
       desmobilizado: desmob,
       incomplete,
       notes
     });
   }
-  rows.sort((a, b) => String(a.code).localeCompare(String(b.code), 'pt-BR', { numeric: true }));
+  rows.sort((a, b) =>
+    isEq
+      ? String(a.code).localeCompare(String(b.code), 'pt-BR', { numeric: true })
+      : String(a.name).localeCompare(String(b.name), 'pt-BR')
+  );
   return {
     version: 1,
+    resource_type: resourceType,
     month,
     period: { start, end, previous_day: prevDay },
     project: project ? { id: project.id, code: project.code, name: project.name } : null,
     generated_at: new Date().toISOString(),
     rows,
     incomplete_count: rows.filter((r) => r.incomplete).length,
-    rule:
-      'PERÍODO ANTERIOR: alocado na obra no último dia do mês anterior. PERÍODO ATUAL: alocado e disponível no último dia do mês. ' +
-      'MOBILIZADO / DESMOBILIZADO: entrada ou saída da obra com data efetiva dentro do mês (a data de saída é o primeiro dia fora da obra).'
+    rule: REPORT_RULE[resourceType]
   };
 }
+
+const equipmentMonthReport = (db, projectId, month) => resourceMonthReport(db, 'EQUIPMENT', projectId, month);
+const employeeMonthReport = (db, projectId, month) => resourceMonthReport(db, 'EMPLOYEE', projectId, month);
 
 // ----------------------------------------------------------------------------
 // Espelho no cadastro: obra, datas e status atuais seguem as movimentações
@@ -750,6 +774,8 @@ module.exports = {
   resourcesAt,
   resourcesSignature,
   equipmentMonthReport,
+  employeeMonthReport,
+  resourceMonthReport,
   addMovement,
   cancelMovement,
   planCadastroChange,

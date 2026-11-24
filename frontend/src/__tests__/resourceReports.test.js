@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { equipmentReportHtml, rdoResourcesAnnexHtml, paginateRows, ROWS_PER_PAGE, resourcesStatusText } from '../lib/resourceReports';
+import { equipmentReportHtml, employeeReportHtml, paginateRows, ROWS_PER_PAGE } from '../lib/resourceReports';
 import { createLatestGate } from '../lib/latestGate';
 
 const row = (over = {}) => ({
@@ -15,11 +15,9 @@ const row = (over = {}) => ({
   ...over
 });
 const reportData = (rows, extra = {}) => ({
-  report: { month: '2026-11', rows, rule: 'PERÍODO ANTERIOR: alocado no último dia do mês anterior.' },
+  report: { month: '2026-11', generated_at: '2026-12-01T10:00:00Z', rows, rule: 'PERÍODO ANTERIOR: alocado no último dia do mês anterior.' },
   settings: { contract_number: 'CO141/2025 - DT', contractor_company: 'Consórcio X', banner_text: 'AXIS', banner_mode: 'TEXT' },
   project: { id: 1, code: 'PR-317', name: 'Rodovia' },
-  closure: { id: 9, revision: 2, status: 'CLOSED', month: '2026-11' },
-  preview: false,
   ...extra
 });
 const bodyCells = (html) => {
@@ -34,7 +32,7 @@ describe('relatório EQUIPAMENTOS E MÁQUINAS', () => {
     for (const h of ['CÓDIGO', 'DESCRIÇÃO', 'QUANTIDADES', 'PERÍODO ANTERIOR', 'PERÍODO ATUAL', 'MOBILIZADO', 'DESMOBILIZADO']) expect(html).toContain(h);
     expect(html).toContain('NOVEMBRO/2026');
     expect(html).toContain('PR-317 - Rodovia');
-    expect(html).toContain('EMISSÃO REV. 02');
+    expect(html).toContain('GERADO EM 01/12/2026');
     expect(html).toContain('PÁGINA 1 DE 1');
     expect(html).not.toMatch(/R\$|custo/i);
   });
@@ -71,66 +69,41 @@ describe('relatório EQUIPAMENTOS E MÁQUINAS', () => {
     expect(html).toContain('PÁGINA 2 DE 2');
   });
 
-  it('prévia de mês aberto sai marcada como PRÉVIA', () => {
-    const html = equipmentReportHtml(reportData([row()], { closure: null, preview: true }));
-    expect(html).toContain('PRÉVIA');
-    expect(html).not.toContain('EMISSÃO REV.');
-  });
 });
 
-const resources = (over = {}) => ({
-  date: '2026-11-10',
-  frozen: true,
-  frozen_at: '2026-11-10T20:00:00Z',
-  employees: [{ id: 1, name: 'Ana <Silva>', role: 'Pedreiro', company: 'Axis', history_incomplete: false }],
-  equipments: [{ id: 5, code: 'ROL-01', name: 'Rolo', model: 'CAT', category_label: 'Rolos', status_label: 'Em Manutenção', available: false, history_incomplete: true }],
-  movements: [{ id: 3, resource_type: 'EMPLOYEE', resource_label: 'Ana', text: 'Entrou na obra', notes: 'Admissão', direction: 'IN' }],
-  totals: {
-    employees: 1,
-    employees_by_role: [{ label: 'Pedreiro', count: 1 }],
-    equipments: 1,
-    equipments_available: 0,
-    equipments_unavailable: 1,
-    equipments_by_category: [{ label: 'Rolos', count: 1 }]
-  },
-  history_incomplete_count: 1,
-  ...over
-});
-
-describe('anexo da folha do RDO (relação de recursos)', () => {
-  it('lista funcionários, equipamentos, totais e movimentações do dia, com escape de HTML', () => {
-    const html = rdoResourcesAnnexHtml({ rdo: { folio_number: 7, resources: resources() }, date: '2026-11-10', projectLabel: 'PR-317 - Rodovia' });
-    expect(html).toContain('ANEXO DA FOLHA Nº 7');
-    expect(html).toContain('10/11/2026');
-    expect(html).toContain('Ana &lt;Silva&gt;');
-    expect(html).toContain('Total geral: 1');
-    expect(html).toContain('Pedreiro: 1');
-    expect(html).toContain('Rolos: 1');
-    expect(html).toContain('Em Manutenção (indisponível)');
-    expect(html).toContain('Entrou na obra');
-    expect(html).toContain('ROL-01 *');
-    expect(html).toContain('Relação congelada na finalização');
+describe('relatório FUNCIONÁRIOS (módulo Funcionários)', () => {
+  const emp = (over = {}) => ({
+    employee_id: 1,
+    code: '0042',
+    name: 'Ana <Silva>',
+    role: 'Pedreiro',
+    company: 'Axis',
+    anterior: true,
+    atual: true,
+    mobilizado: false,
+    desmobilizado: false,
+    incomplete: false,
+    notes: [],
+    ...over
   });
 
-  it('mostra mensagem clara quando não há recursos na data', () => {
-    const html = rdoResourcesAnnexHtml({
-      rdo: { folio_number: 1, resources: resources({ employees: [], equipments: [], movements: [], totals: { employees: 0, equipments: 0 }, history_incomplete_count: 0 }) },
-      date: '2026-11-10'
-    });
-    expect(html).toContain('Nenhum funcionário alocado na obra nesta data.');
-    expect(html).toContain('Nenhum equipamento alocado na obra nesta data.');
-    expect(html).toContain('Nenhuma movimentação registrada neste dia.');
+  it('usa MATRÍCULA, NOME, FUNÇÃO, EMPRESA e as mesmas quatro colunas de quantidades', () => {
+    const html = employeeReportHtml(
+      reportData([emp(), emp({ employee_id: 2, code: '', name: 'Bruno', anterior: false, atual: false, mobilizado: true, desmobilizado: true })])
+    );
+    expect(html).toContain('<div class="eqr-title">FUNCIONÁRIOS</div>');
+    for (const h of ['MATRÍCULA', 'NOME', 'FUNÇÃO', 'EMPRESA', 'PERÍODO ANTERIOR', 'PERÍODO ATUAL', 'MOBILIZADO', 'DESMOBILIZADO']) expect(html).toContain(h);
+    const cells = bodyCells(html);
+    expect(cells[0]).toEqual(['0042', 'Ana &lt;Silva&gt;', 'Pedreiro', 'Axis', 'SIM', 'SIM', '', '']);
+    expect(cells[1]).toEqual(['—', 'Bruno', 'Pedreiro', 'Axis', '', '', 'X', 'X']);
+    expect(html).not.toMatch(/R\$|diária/i);
   });
 
-  it('emissão antiga sem relação não inventa lista', () => {
-    const html = rdoResourcesAnnexHtml({ rdo: { folio_number: 2 }, date: '2026-09-01' });
-    expect(html).toContain('não registrada nesta emissão');
-    expect(html).not.toContain('<table');
-  });
-
-  it('rascunho e folha finalizada sem cópia são identificados', () => {
-    expect(resourcesStatusText({ frozen: false })).toMatch(/RASCUNHO/);
-    expect(resourcesStatusText({ frozen: false, snapshot_missing: true })).toMatch(/Reabra e finalize/);
+  it('histórico incompleto e mês sem ninguém', () => {
+    const html = employeeReportHtml(reportData([emp({ anterior: null, atual: null, incomplete: true, notes: ['Sem data de entrada registrada'] })]));
+    expect(bodyCells(html)[0].slice(1, 6)).toEqual(['Ana &lt;Silva&gt; *', 'Pedreiro', 'Axis', '—', '—']);
+    expect(html).toContain('funcionário sem data de entrada');
+    expect(employeeReportHtml(reportData([]))).toContain('Nenhum funcionário alocado na obra neste mês.');
   });
 });
 

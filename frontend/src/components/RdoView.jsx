@@ -33,8 +33,6 @@ import { SkeletonBlock, LoadError, RefreshingBadge, EmptyState } from './LoadSta
 import RdoBatchConfirmModal from './RdoBatchConfirmModal';
 import MonthClosingModal from './MonthClosingModal';
 import RecurringRdoActivitiesModal from './RecurringRdoActivitiesModal';
-import RdoResourcesPanel from './RdoResourcesPanel';
-import { rdoResourcesAnnexHtml, ANNEX_CSS } from '../lib/resourceReports';
 import { createLatestGate } from '../lib/latestGate';
 
 const WEEKDAYS = [
@@ -408,8 +406,6 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   // Export Modal State
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportScope, setExportScope] = useState('period'); // 'month' | 'period' | 'current'
-  // Anexo com a relação de recursos de cada folha: sai junto por padrão.
-  const [exportAnnex, setExportAnnex] = useState(true);
 
   // Sync calMonth/calYear when currentDate changes
   useEffect(() => {
@@ -1210,7 +1206,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   // ============================================================================
   // PRINT / EXPORT A4 SHEET (FAITHFUL OFFICIAL DER/PR APPROVED LAYOUT)
   // ============================================================================
-  const handlePrintA4Rdo = (customRecords = null, { includeAnnex = true } = {}) => {
+  const handlePrintA4Rdo = (customRecords = null) => {
     const printWin = window.open('', '_blank', 'width=1120,height=880');
     if (!printWin) {
       alert('Habilite pop-ups para gerar a impressão do Diário de Obras.');
@@ -1484,23 +1480,10 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             </div>
 
             <div class="page-footer-note">
-              ${isFinal ? '' : 'RASCUNHO - '}FOLHA ${rdo.folio_number || 1} - ${emissionTag}PÁGINA ${pIdx + 1} DE ${pCount}${
-                includeAnnex ? ' + ANEXO (RELAÇÃO DE RECURSOS)' : ''
-              }
+              ${isFinal ? '' : 'RASCUNHO - '}FOLHA ${rdo.folio_number || 1} - ${emissionTag}PÁGINA ${pIdx + 1} DE ${pCount}
             </div>
           </div>
         `;
-      }
-
-      // Anexo da folha: relação de funcionários, equipamentos e movimentações do dia (sai junto por padrão).
-      if (includeAnnex) {
-        fullHtmlPages += rdoResourcesAnnexHtml({
-          rdo,
-          date,
-          projectLabel: [rdo.project_code || currentProject.code, rdo.project_name || currentProject.name].filter(Boolean).join(' - '),
-          contractNumber,
-          emissionTag: [rdo.status === 'final' ? '' : 'RASCUNHO', emissionTag.replace(/ - $/, '')].filter(Boolean).join(' - ')
-        });
       }
     });
 
@@ -1894,16 +1877,13 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
               margin-top: 1px;
               font-style: italic;
             }
-            ${ANNEX_CSS}
           </style>
         </head>
         <body>
           <div class="toolbar no-print">
             <div>
               <strong>AXIS OBRA • Diário de Obras Oficial (Padrão DER/PR)</strong>
-              <span style="margin-left: 12px; font-size: 11px; opacity: 0.8;">${recordsToPrint.length} folha(s) gerada(s)${
-                includeAnnex ? ' + anexo com a relação de recursos de cada folha' : ' (sem o anexo de recursos)'
-              }</span>
+              <span style="margin-left: 12px; font-size: 11px; opacity: 0.8;">${recordsToPrint.length} folha(s) gerada(s)</span>
             </div>
             <button onclick="window.print()">Imprimir / Salvar em PDF</button>
           </div>
@@ -1967,7 +1947,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     }
 
     if (fmt === 'pdf') {
-      handlePrintA4Rdo(records, { includeAnnex: exportAnnex });
+      handlePrintA4Rdo(records);
       setExportModalOpen(false);
     } else if (fmt === 'xlsx') {
       let csv = '\uFEFF';
@@ -2795,10 +2775,6 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         />
       )}
 
-      {rdoData.resources && String(rdoData.project_id) === String(targetProjectId) && rdoData.rdo_date === currentDate && (
-        <RdoResourcesPanel resources={rdoData.resources} dayStatus={rdoData.day_status} />
-      )}
-
       {dayExists && (
         <div className="bg-slate-100 p-2 sm:p-6 rounded-2xl border border-slate-300 flex justify-center">
           <div className="bg-white w-full max-w-[850px] p-3 sm:p-8 rounded-xl shadow-md border border-slate-300 space-y-3 font-sans text-xs">
@@ -3443,16 +3419,6 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                   No formato PDF, cada folha segue o modelo oficial padrão DER/PR em formato A4.
                 </div>
               </div>
-              <label className="flex items-start gap-2 p-3 rounded-xl border border-slate-200 cursor-pointer">
-                <input type="checkbox" checked={exportAnnex} onChange={(e) => setExportAnnex(e.target.checked)} className="mt-0.5" />
-                <span>
-                  <span className="font-bold text-slate-800">Incluir anexo com a relação de recursos</span>
-                  <span className="block text-slate-500">
-                    Funcionários, equipamentos e movimentações de cada dia, numa página logo após a folha. Sem o anexo, o rodapé da folha não
-                    menciona a relação.
-                  </span>
-                </span>
-              </label>
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">

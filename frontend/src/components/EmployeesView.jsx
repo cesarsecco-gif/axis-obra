@@ -16,6 +16,7 @@ import {
 import { apiRequest, can, formatCurrency, formatDateBR } from '../api';
 import SpreadsheetActions from './SpreadsheetImport';
 import ResourceMovementsModal from './ResourceMovementsModal';
+import ResourceMonthReport from './ResourceMonthReport';
 
 const COMMON_ROLES = [
   'Mestre de Obras',
@@ -211,6 +212,7 @@ export default function EmployeesView({ projects, selectedProjectId, currentUser
         </div>
 
         <div className="flex flex-wrap items-center md:justify-end gap-2 md:max-w-[620px]">
+          <ResourceMonthReport kind="EMPLOYEE" projects={projects} selectedProjectId={selectedProjectId} />
           <SpreadsheetActions
             resource="employees"
             projects={projects}
