@@ -283,3 +283,26 @@ test('relatório consolidado: troca entre sub-obras é transferência interna', 
   assert.ok(r.notes.some((n) => n.includes('Transferência interna')));
   assert.match(r.sub_obra, /SUB-EQ-B/);
 });
+
+test('ocorrência pode ser movida para outra sub-obra da mesma principal', async () => {
+  const mk = async (code) => (await api('/api/projects', { method: 'POST', token: adminToken, body: { code, name: code, parent_id: groupId } })).data.id;
+  const A = await mk('SUB-OC-A');
+  const B = await mk('SUB-OC-B');
+  const occ = await api('/api/occurrences', {
+    method: 'POST',
+    token: adminToken,
+    body: { project_id: A, title: 'Lançada errado', type: 'SEGURANCA', severity: 'BAIXA', description: 'd' }
+  });
+  assert.equal(occ.status, 201, JSON.stringify(occ.data));
+  const id = occ.data.id;
+  const fora = await api(`/api/occurrences/${id}/move`, { method: 'POST', token: adminToken, body: { to_project_id: 3 } });
+  assert.equal(fora.status, 400, 'obra fora da principal não aceita');
+  const mv = await api(`/api/occurrences/${id}/move`, { method: 'POST', token: adminToken, body: { to_project_id: B } });
+  assert.equal(mv.status, 200, JSON.stringify(mv.data));
+  const listB = await api(`/api/occurrences?projectId=${B}`, { token: adminToken });
+  assert.ok(listB.data.some((o) => o.id === id));
+  const listA = await api(`/api/occurrences?projectId=${A}`, { token: adminToken });
+  assert.ok(!listA.data.some((o) => o.id === id));
+  const hist = await api(`/api/occurrences/${id}/history`, { token: adminToken });
+  if (hist.status === 200) assert.ok(JSON.stringify(hist.data).includes('Movida de SUB-OC-A'));
+});

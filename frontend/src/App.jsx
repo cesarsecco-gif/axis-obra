@@ -569,6 +569,7 @@ export default function App() {
           {currentNav === 'OCCURRENCES' && (
             <OccurrencesView
               projects={scopeProjects}
+              treeProjects={treeProjects}
               selectedProjectId={viewProjectId}
               currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}

@@ -194,6 +194,7 @@ async function readFileAsDataURL(file) {
 export default function OccurrencesView({
   projects,
   selectedProjectId,
+  treeProjects = [],
   currentUser,
   onRefreshDashboard,
   focusOccurrenceId,
@@ -752,7 +753,41 @@ export default function OccurrencesView({
     setShowModal(true);
   };
 
+  // Mover para outra sub-obra da mesma obra principal (só quem abriu a ocorrência ou o administrador)
+  const [moveTarget, setMoveTarget] = useState('');
+  const [moving, setMoving] = useState(false);
+  const moveSiblings = (item) => {
+    const cur = treeProjects.find((p) => String(p.id) === String(item?.project_id));
+    if (!cur?.parent_id) return [];
+    return treeProjects.filter((p) => !Number(p.is_group) && String(p.parent_id) === String(cur.parent_id) && String(p.id) !== String(cur.id));
+  };
+  const canMoveOccurrence = (item) =>
+    Boolean(item) && (currentUser?.permissions === 'ALL' || Number(item.user_id) === Number(currentUser?.id));
+  const handleMoveOccurrence = async () => {
+    if (!editingItem || !moveTarget) return;
+    setMoving(true);
+    setError('');
+    try {
+      const r = await apiRequest(`/api/occurrences/${editingItem.id}/move`, {
+        method: 'POST',
+        body: JSON.stringify({ to_project_id: Number(moveTarget) })
+      });
+      setShowModal(false);
+      setEditingItem(null);
+      setMoveTarget('');
+      setPhotoMsg('');
+      await loadOccurrences();
+      if (onRefreshDashboard) onRefreshDashboard();
+      window.alert(`Ocorrência movida para ${r.project.code} — ${r.project.name}.${r.photos_moved ? ` ${r.photos_moved} foto(s) foram junto.` : ''}`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setMoving(false);
+    }
+  };
+
   const openEditModal = (item) => {
+    setMoveTarget('');
     setEditingItem(item);
     setError('');
     setPendingPhotos([]);
@@ -3180,7 +3215,44 @@ export default function OccurrencesView({
                         {p.code} — {p.name}
                       </option>
                     ))}
+                    {editingItem && !projects.some((p) => String(p.id) === String(form.project_id)) && (
+                      <option value={form.project_id}>{editingItem.project_code} — {editingItem.project_name}</option>
+                    )}
                   </select>
+                  {editingItem && canMoveOccurrence(editingItem) && moveSiblings(editingItem).length > 0 && (
+                    <div className="mt-2 p-2.5 rounded-lg border border-amber-200 bg-amber-50 space-y-2">
+                      <label className="block text-[11px] font-semibold text-amber-900">Mover para outra sub-obra</label>
+                      <div className="flex gap-2">
+                        <select
+                          value={moveTarget}
+                          onChange={(e) => setMoveTarget(e.target.value)}
+                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-amber-300 text-xs bg-white"
+                        >
+                          <option value="">Escolha a sub-obra...</option>
+                          {moveSiblings(editingItem).map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.code} — {p.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!moveTarget || moving}
+                          onClick={handleMoveOccurrence}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-semibold disabled:opacity-40"
+                        >
+                          {moving ? 'Movendo…' : 'Mover'}
+                        </button>
+                      </div>
+                      {moveTarget && (
+                        <p className="text-[11px] text-amber-900">
+                          Vão junto o histórico, o atendimento e as fotos enviadas pela ocorrência. Fotos escolhidas do
+                          Registro Fotográfico continuam na galeria da sub-obra atual. Alterações não salvas neste formulário
+                          são descartadas.
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div>

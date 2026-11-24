@@ -3446,6 +3446,72 @@ app.put('/api/occurrences/:id', authenticate, (req, res) => {
   res.json(getOccurrenceFull(occId));
 });
 
+// Mover a ocorrência para outra sub-obra da mesma obra principal (lançada na sub-obra errada).
+// Vai junto: histórico, atendimento, alertas e as fotos enviadas pela própria ocorrência.
+// Fotos que vieram do Registro Fotográfico continuam na galeria da obra onde foram tiradas.
+app.post('/api/occurrences/:id/move', authenticate, (req, res) => {
+  const occId = Number(req.params.id);
+  const occ = db.prepare('SELECT * FROM occurrences WHERE id = ?').get(occId);
+  if (!occ) return res.status(404).json({ error: 'Ocorrência não encontrada.' });
+  if (!canUserAccessProject(req.user, occ.project_id)) return res.status(403).json({ error: 'Sem permissão.' });
+  if (!canManageOccurrence(req, occ)) return res.status(403).json({ error: OCC_OWNER_ONLY });
+
+  const toPid = Number(req.body?.to_project_id);
+  const from = db.prepare('SELECT id, code, name, parent_id FROM projects WHERE id = ?').get(Number(occ.project_id));
+  const to = toPid ? db.prepare('SELECT id, code, name, parent_id, COALESCE(is_group, 0) AS is_group FROM projects WHERE id = ?').get(toPid) : null;
+  if (!to) return res.status(400).json({ error: 'Escolha a sub-obra de destino.' });
+  if (to.id === from.id) return res.status(400).json({ error: 'A ocorrência já está nesta sub-obra.' });
+  if (to.is_group || !from.parent_id || Number(to.parent_id) !== Number(from.parent_id)) {
+    return res.status(400).json({ error: 'A ocorrência só pode ser movida para outra sub-obra da mesma obra principal.' });
+  }
+  if (!canUserAccessProject(req.user, to.id)) return res.status(403).json({ error: 'Sem acesso à sub-obra de destino.' });
+  if (occ.assigned_to) {
+    const assignee = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(occ.assigned_to));
+    if (assignee && !canUserAccessProject(assignee, to.id)) {
+      return res.status(409).json({
+        error: `${assignee.name} está atendendo esta ocorrência e não tem acesso a ${to.code}. Dê acesso a ele(a) na sub-obra ou na principal antes de mover.`
+      });
+    }
+  }
+
+  // Fotos enviadas pela ocorrência (não pela galeria) e que não são evidência em outra obra
+  const ownPhotos = db
+    .prepare(
+      `SELECT DISTINCT ph.* FROM occurrence_photos op JOIN photos ph ON ph.id = op.source_photo_id
+       WHERE op.occurrence_id = ? AND ph.project_id = ? AND COALESCE(ph.origin, 'GALERIA') <> 'GALERIA'`
+    )
+    .all(occId, from.id)
+    .filter(
+      (ph) =>
+        !db
+          .prepare(
+            `SELECT 1 FROM occurrence_photos op JOIN occurrences o ON o.id = op.occurrence_id
+             WHERE op.source_photo_id = ? AND o.id <> ? LIMIT 1`
+          )
+          .get(ph.id, occId)
+    );
+
+  db.exec('BEGIN');
+  try {
+    db.prepare('UPDATE occurrences SET project_id = ?, updated_at = ? WHERE id = ?').run(to.id, new Date().toISOString(), occId);
+    db.prepare('UPDATE notifications SET project_id = ? WHERE occurrence_id = ?').run(to.id, occId);
+    for (const ph of ownPhotos) db.prepare('UPDATE photos SET project_id = ? WHERE id = ?').run(to.id, ph.id);
+    logOccurrenceHistory(occId, req.user, occ.status, occ.status, `Movida de ${from.code} — ${from.name} para ${to.code} — ${to.name}${req.body?.reason ? `. Motivo: ${String(req.body.reason).slice(0, 300)}` : ''}`);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: `Falha ao mover a ocorrência: ${err.message}` });
+  }
+  // Foto marcada como serviço executado muda o RDO das duas sub-obras naquele dia
+  for (const ph of ownPhotos.filter((p) => Number(p.is_service))) {
+    const day = String(ph.taken_at || '').slice(0, 10);
+    if (!day) continue;
+    syncRdoFromPhotos(from.id, day);
+    syncRdoFromPhotos(to.id, day);
+  }
+  res.json({ success: true, project: { id: to.id, code: to.code, name: to.name }, photos_moved: ownPhotos.length });
+});
+
 app.delete('/api/occurrences/:id', authenticate, (req, res) => {
   const occId = Number(req.params.id);
   const existing = db.prepare('SELECT * FROM occurrences WHERE id = ?').get(occId);
