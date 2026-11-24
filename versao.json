@@ -2,6 +2,20 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 46,
+      "data": "2026-11-24",
+      "modulos": [
+        "ocorrencias",
+        "geral"
+      ],
+      "novidades": [
+        "Celular e tablet: o fim de cada tela não fica mais escondido atrás da barra inferior (Painel, Fotos, RDO, Chuvas, Módulos), em todos os módulos; a barra também respeita a área dos gestos do Android e do iPhone",
+        "Ocorrências no celular e no tablet: cards mais compactos (foto, espaçamentos e rodapé menores), mantendo título, descrição, etiquetas, setor, responsável e prazo legíveis",
+        "Indicadores do topo das Ocorrências em duas colunas no celular e no tablet, ocupando menos tela antes da lista",
+        "No celular, a ordenação e os botões Lista / Cards / Mapa cabem na mesma linha sem cortar o Mapa"
+      ]
+    },
+    {
       "pr": 45,
       "data": "2026-11-24",
       "modulos": [

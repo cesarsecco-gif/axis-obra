@@ -524,7 +524,7 @@ export default function App() {
         )}
 
         {/* Page Body */}
-        <main className="flex-1 p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-7xl w-full mx-auto min-w-0">
+        <main className="flex-1 px-3 pt-3 sm:px-5 sm:pt-5 lg:p-8 pb-mobile-nav lg:pb-8 max-w-7xl w-full mx-auto min-w-0">
           {isOffline && (
             <div className="mb-4 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold flex items-center gap-2.5 shadow-2xs">
               <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />
@@ -648,7 +648,7 @@ export default function App() {
         )}
 
         {/* Mobile & Tablet Fixed Bottom Quick-Access Bar */}
-        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 px-2 py-1.5 flex items-center justify-around shadow-2xl">
+        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 px-2 pt-1.5 pb-safe-nav flex items-center justify-around shadow-2xl">
           {[
             { id: 'DASHBOARD', label: 'Painel', icon: LayoutDashboard },
             { id: 'PHOTOS', label: 'Fotos', icon: Camera },
