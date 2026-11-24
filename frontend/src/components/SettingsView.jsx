@@ -40,7 +40,7 @@ const PARAM_GROUPS = [
   { key: 'PHOTO_STAGE', label: '5. Etapa Construtiva' }
 ];
 
-export default function SettingsView({ projects, selectedProjectId, currentUser }) {
+export default function SettingsView({ projects, treeProjects, selectedProjectId, currentUser }) {
   const [activeTab, setActiveTab] = useState('CONTRACT');
   const canEditSettings = can(currentUser, 'SETTINGS', 'edit');
   const canManageRoles = can(currentUser, 'SETTINGS', 'manage_roles');
@@ -542,7 +542,7 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
             </div>
           </div>
 
-          <SignatoriesSettings projects={projects} selectedProjectId={selectedProjectId} canEdit={canEditSettings} />
+          <SignatoriesSettings projects={treeProjects || projects} selectedProjectId={selectedProjectId} canEdit={canEditSettings} />
 
           <div className="flex justify-end pt-4 border-t border-slate-200">
             <button

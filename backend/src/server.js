@@ -966,6 +966,7 @@ app.post('/api/projects', authenticate, (req, res) => {
   const isGroup = req.body.is_group ? 1 : 0;
   const parentId = !isGroup && req.body.parent_id ? Number(req.body.parent_id) : null;
   const inheritInfo = parentId && req.body.inherit_info !== false && req.body.inherit_info !== 0 ? 1 : 0;
+  const inheritSignatories = parentId && req.body.inherit_signatories !== false && req.body.inherit_signatories !== 0 ? 1 : 0;
 
   const parentError = validateParent(req, null, parentId);
   if (parentError) return res.status(400).json({ error: parentError });
@@ -981,8 +982,8 @@ app.post('/api/projects', authenticate, (req, res) => {
   try {
     const info = db
       .prepare(`
-        INSERT INTO projects (code, name, client, address, city, state, start_date, expected_end_date, status, progress, budget, area_m2, description, is_group, parent_id, inherit_info)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO projects (code, name, client, address, city, state, start_date, expected_end_date, status, progress, budget, area_m2, description, is_group, parent_id, inherit_info, inherit_signatories)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         code.trim().toUpperCase(),
@@ -1000,7 +1001,8 @@ app.post('/api/projects', authenticate, (req, res) => {
         description || '',
         isGroup,
         parentId,
-        inheritInfo
+        inheritInfo,
+        inheritSignatories
       );
 
     const projectId = Number(info.lastInsertRowid);
@@ -4068,9 +4070,16 @@ const listProjectSignatories = (projectId) => {
     .all(Number(projectId));
 };
 
+// Sub-obra que usa os responsáveis da principal: as assinaturas vêm da principal
+function signatorySourceId(projectId) {
+  const p = db.prepare('SELECT id, parent_id, COALESCE(inherit_signatories, 0) AS inh FROM projects WHERE id = ?').get(Number(projectId));
+  if (!p || !p.inh || !p.parent_id) return Number(projectId);
+  return isGroupProject(p.parent_id) ? Number(p.parent_id) : Number(projectId);
+}
+
 // Nome de cada função vigente na data: { CONTRACT_MANAGER: 'Fulano', ... }
 function signatoriesAt(projectId, date) {
-  const rows = listProjectSignatories(projectId);
+  const rows = listProjectSignatories(signatorySourceId(projectId));
   const out = {};
   for (const r of SIGNATORY_ROLES) {
     const hit = rows.find(
@@ -4088,7 +4097,41 @@ app.get('/api/signatories', authenticate, (req, res) => {
   const pid = Number(req.query.projectId);
   if (!pid) return res.status(400).json({ error: 'Informe a obra.' });
   if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
-  res.json({ roles: SIGNATORY_ROLES.map(({ key, label }) => ({ key, label })), items: listProjectSignatories(pid) });
+  const sourceId = signatorySourceId(pid);
+  const source = sourceId !== pid ? db.prepare('SELECT id, code, name FROM projects WHERE id = ?').get(sourceId) : null;
+  const self = db.prepare('SELECT parent_id FROM projects WHERE id = ?').get(pid);
+  res.json({
+    roles: SIGNATORY_ROLES.map(({ key, label }) => ({ key, label })),
+    items: listProjectSignatories(sourceId),
+    inherited_from: source,
+    can_inherit: Boolean(self?.parent_id && isGroupProject(self.parent_id))
+  });
+});
+
+// Sub-obra: usar os responsáveis da principal (liga) ou ter os próprios (desliga).
+// Ao desligar, a sub-obra começa com uma cópia do histórico da principal, que pode ser trocada depois.
+app.put('/api/signatories/inherit', authenticate, (req, res) => {
+  const pid = Number(req.body?.project_id);
+  if (!pid || !canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const p = db.prepare('SELECT id, parent_id FROM projects WHERE id = ?').get(pid);
+  if (!p?.parent_id || !isGroupProject(p.parent_id)) return res.status(400).json({ error: 'Esta obra não está dentro de uma obra principal.' });
+  const inherit = Boolean(req.body?.inherit);
+  db.exec('BEGIN');
+  try {
+    if (!inherit && !db.prepare('SELECT 1 FROM project_signatories WHERE project_id = ? LIMIT 1').get(pid)) {
+      for (const r of listProjectSignatories(p.parent_id)) {
+        db.prepare(
+          'INSERT INTO project_signatories (project_id, role_key, name, valid_from, valid_to, created_by) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run(pid, r.role_key, r.name, r.valid_from, r.valid_to, 'Cópia da obra principal');
+      }
+    }
+    db.prepare('UPDATE projects SET inherit_signatories = ? WHERE id = ?').run(inherit ? 1 : 0, pid);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: err.message });
+  }
+  res.json({ success: true });
 });
 
 // Troca de responsável: o novo nome vale a partir da data; o anterior fica até o dia anterior.
@@ -4101,6 +4144,11 @@ app.post('/api/signatories', authenticate, (req, res) => {
   if (!name) return res.status(400).json({ error: 'Informe o nome do novo responsável.' });
   if (!isIsoDate(validFrom)) return res.status(400).json({ error: 'Informe a data a partir da qual o novo responsável vale.' });
   if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  if (signatorySourceId(pid) !== pid) {
+    return res.status(409).json({
+      error: 'Esta sub-obra usa os responsáveis da obra principal. Troque o responsável na principal ou passe a usar responsáveis próprios.'
+    });
+  }
 
   const rows = listProjectSignatories(pid).filter((r) => r.role_key === roleKey);
   const later = rows.find((r) => r.valid_from && r.valid_from >= validFrom);

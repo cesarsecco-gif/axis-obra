@@ -30,7 +30,7 @@ import {
   can,
   setObraScope
 } from './api';
-import { buildProjectTree, operationalProjects, resolveProjectScope } from './lib/projectTree';
+import { buildProjectTree, operationalProjects, resolveProjectScope, treeOrderedProjects } from './lib/projectTree';
 import LoginView from './components/LoginView';
 import ChangePasswordModal from './components/ChangePasswordModal';
 import DashboardView from './components/DashboardView';
@@ -199,6 +199,8 @@ export default function App() {
   const { viewProjectId, scopeProjects, scopeGroupId } = resolveProjectScope(selectedProjectId, projects);
   setObraScope(scopeGroupId);
   const projectTree = buildProjectTree(projects);
+  // Telas que aceitam a obra principal (responsáveis, base de chuva, relatórios consolidados)
+  const treeProjects = treeOrderedProjects(projects, scopeGroupId);
   const nbsp = '\u00a0';
 
   // Alerta clicado: abre o módulo de ocorrências já na ocorrência (troca a obra do filtro se preciso).
@@ -578,6 +580,7 @@ export default function App() {
           {currentNav === 'EMPLOYEES' && (
             <EmployeesView
               projects={scopeProjects}
+              treeProjects={treeProjects}
               selectedProjectId={viewProjectId}
               currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}
@@ -587,6 +590,7 @@ export default function App() {
           {currentNav === 'EQUIPMENTS' && (
             <EquipmentsView
               projects={scopeProjects}
+              treeProjects={treeProjects}
               selectedProjectId={viewProjectId}
               currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}
@@ -609,6 +613,7 @@ export default function App() {
           {currentNav === 'PLUVIOMETRY' && (
             <PluviometryView
               projects={scopeProjects}
+              treeProjects={treeProjects}
               selectedProjectId={viewProjectId}
               currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}
@@ -618,6 +623,7 @@ export default function App() {
           {currentNav === 'SETTINGS' && (
             <SettingsView
               projects={scopeProjects}
+              treeProjects={treeProjects}
               selectedProjectId={viewProjectId}
               currentUser={currentUser}
             />

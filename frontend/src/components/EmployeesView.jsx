@@ -41,7 +41,7 @@ const STATUS_BADGES = {
   INATIVO: 'bg-slate-100 text-slate-600 border-slate-300'
 };
 
-export default function EmployeesView({ projects, selectedProjectId, currentUser, onRefreshDashboard }) {
+export default function EmployeesView({ projects, treeProjects, selectedProjectId, currentUser, onRefreshDashboard }) {
   const canCreate = can(currentUser, 'EMPLOYEES', 'create');
   const canEdit = can(currentUser, 'EMPLOYEES', 'edit');
   const canDelete = can(currentUser, 'EMPLOYEES', 'delete');
@@ -212,7 +212,7 @@ export default function EmployeesView({ projects, selectedProjectId, currentUser
         </div>
 
         <div className="flex flex-wrap items-center md:justify-end gap-2 md:max-w-[620px]">
-          <ResourceMonthReport kind="EMPLOYEE" projects={projects} selectedProjectId={selectedProjectId} />
+          <ResourceMonthReport kind="EMPLOYEE" projects={treeProjects || projects} selectedProjectId={selectedProjectId} />
           <SpreadsheetActions
             resource="employees"
             projects={projects}

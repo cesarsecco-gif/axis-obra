@@ -461,6 +461,8 @@ const REPORT_RULE = {
 };
 const MISSING_ENTRY = { EQUIPMENT: 'Sem data de mobilização registrada: histórico incompleto.', EMPLOYEE: 'Sem data de entrada registrada: histórico incompleto.' };
 
+// Obra principal: o relatório consolidado junta as sub-obras. Troca entre sub-obras da mesma
+// principal é transferência interna: aparece na observação, mas não conta como MOB/DESMOB.
 function resourceMonthReport(db, resourceType, projectId, month) {
   const isEq = resourceType === 'EQUIPMENT';
   const pid = Number(projectId);
@@ -469,9 +471,22 @@ function resourceMonthReport(db, resourceType, projectId, month) {
   const end = monthLastDay(month);
   const prevDay = addDays(start, -1);
   const project = ctx.projects.get(pid) || null;
+  const projectRow = db.prepare('SELECT id, COALESCE(is_group, 0) AS is_group FROM projects WHERE id = ?').get(pid);
+  const memberIds = projectRow?.is_group
+    ? db.prepare('SELECT id FROM projects WHERE parent_id = ? ORDER BY id').all(pid).map((r) => Number(r.id))
+    : [pid];
+  const members = new Set(memberIds);
+  const consolidated = Boolean(projectRow?.is_group);
   const rows = [];
 
-  for (const item of loadResources(db, resourceType, pid, ctx)) {
+  const items = new Map();
+  for (const mid of memberIds) {
+    for (const item of loadResources(db, resourceType, mid, ctx)) {
+      if (!items.has(Number(item.row.id))) items.set(Number(item.row.id), item);
+    }
+  }
+
+  for (const item of items.values()) {
     const { row, timeline } = item;
     const base = isEq
       ? {
@@ -481,13 +496,15 @@ function resourceMonthReport(db, resourceType, projectId, month) {
           category_label: ctx.categoryLabel(row.category)
         }
       : { employee_id: row.id, code: row.registration_number || '', name: row.name, role: row.role || '', company: row.company || '' };
+    const inSub = Number(row.project_id) || pid;
+    if (consolidated) base.sub_obra = ctx.projectName(inSub);
     if (!timeline.hasAlloc) {
-      const legacyIn = isEq ? legacyEquipmentIn(row, pid, ctx, timeline) : legacyEmployeeIn(row, pid);
+      const legacyIn = memberIds.some((mid) => (isEq ? legacyEquipmentIn(row, mid, ctx, timeline) : legacyEmployeeIn(row, mid)));
       if (!legacyIn) continue;
       rows.push({ ...base, anterior: null, atual: null, mobilizado: false, desmobilizado: false, incomplete: true, notes: [MISSING_ENTRY[resourceType]] });
       continue;
     }
-    const ivs = timeline.intervals.filter((iv) => iv.project_id === pid && (!iv.from || iv.from <= end) && (!iv.to || iv.to > prevDay));
+    const ivs = timeline.intervals.filter((iv) => members.has(iv.project_id) && (!iv.from || iv.from <= end) && (!iv.to || iv.to > prevDay));
     if (!ivs.length) continue;
     const prevIv = ivs.find((iv) => covers(iv, prevDay));
     const endIv = ivs.find((iv) => covers(iv, end));
@@ -496,16 +513,24 @@ function resourceMonthReport(db, resourceType, projectId, month) {
     let mob = false;
     let desmob = false;
     for (const m of sortMovements(item.movements.filter((x) => !x.cancelled_at && x.effective_date >= start && x.effective_date <= end))) {
+      const toIn = members.has(Number(m.to_project_id));
+      const fromIn = members.has(Number(m.from_project_id));
       if (isAllocType(resourceType, m.movement_type)) {
-        if (Number(m.to_project_id) === pid) mob = true;
-        else if (Number(m.from_project_id) === pid) desmob = true;
+        if (toIn && fromIn) {
+          notes.push(`${brDate(m.effective_date)}: Transferência interna de ${ctx.projectName(Number(m.from_project_id))} para ${ctx.projectName(Number(m.to_project_id))}${m.notes ? ` – ${m.notes}` : ''}`);
+          continue;
+        }
+        if (toIn) mob = true;
+        else if (fromIn) desmob = true;
         else continue;
       } else {
         const iv = allocationAt(timeline, m.effective_date);
-        if (!iv || iv.project_id !== pid) continue;
+        if (!iv || !members.has(iv.project_id)) continue;
       }
-      notes.push(`${brDate(m.effective_date)}: ${describeMovement(resourceType, m, pid, ctx).text}${m.notes ? ` – ${m.notes}` : ''}`);
+      const viewPid = toIn ? Number(m.to_project_id) : fromIn ? Number(m.from_project_id) : pid;
+      notes.push(`${brDate(m.effective_date)}: ${describeMovement(resourceType, m, viewPid, ctx).text}${m.notes ? ` – ${m.notes}` : ''}`);
     }
+    if (consolidated && endIv) base.sub_obra = ctx.projectName(endIv.project_id);
     if (sitEnd && !sitEnd.available) notes.push(`Indisponível em ${brDate(end)} (${sitEnd.status_label}).`);
     const incomplete = Boolean(prevIv?.unknown_start);
     if (incomplete) notes.push(isEq ? 'Data de mobilização não registrada: histórico incompleto.' : 'Data de entrada não registrada: histórico incompleto.');
@@ -530,6 +555,8 @@ function resourceMonthReport(db, resourceType, projectId, month) {
     month,
     period: { start, end, previous_day: prevDay },
     project: project ? { id: project.id, code: project.code, name: project.name } : null,
+    consolidated,
+    sub_obras: consolidated ? memberIds.map((id) => ctx.projectName(id)) : [],
     generated_at: new Date().toISOString(),
     rows,
     incomplete_count: rows.filter((r) => r.incomplete).length,

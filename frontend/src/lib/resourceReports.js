@@ -110,7 +110,11 @@ export function resourceReportHtml(data, { kind = 'EQUIPMENT', origin = '' } = {
   const pages = paginateRows(report.rows || []);
   const notes = (report.rows || []).filter((r) => (r.notes || []).length);
   const incomplete = (report.rows || []).some((r) => r.incomplete);
-  const totalCols = cfg.cols.length + 4;
+  // Relatório consolidado da obra principal: coluna com a sub-obra de cada recurso
+  const cols = report.consolidated
+    ? [...cfg.cols, { label: 'SUB-OBRA', cell: (r) => escapeHtml(r.sub_obra || '') }]
+    : cfg.cols;
+  const totalCols = cols.length + 4;
   let n = 0;
   const body = pages
     .map((rows, pIdx) => {
@@ -119,7 +123,7 @@ export function resourceReportHtml(data, { kind = 'EQUIPMENT', origin = '' } = {
         .map((r) => {
           n++;
           return `<tr>
-            ${cfg.cols.map((c) => `<td${c.cls ? ` class="${c.cls}"` : ''}>${c.cell(r)}</td>`).join('')}
+            ${cols.map((c) => `<td${c.cls ? ` class="${c.cls}"` : ''}>${c.cell(r)}</td>`).join('')}
             <td class="c">${cellYes(r.anterior, 'SIM')}</td>
             <td class="c">${cellYes(r.atual, 'SIM')}</td>
             <td class="c">${r.mobilizado ? 'X' : ''}</td>
@@ -132,7 +136,9 @@ export function resourceReportHtml(data, { kind = 'EQUIPMENT', origin = '' } = {
       <div class="eqr-sheet">
         <div class="eqr-banner">${bannerHtml(normalizeBanner(data.banner, settings), origin)}</div>
         <div class="eqr-ident">
-          <div><span>OBRA</span>${escapeHtml([project.code, project.name].filter(Boolean).join(' - '))}</div>
+          <div><span>OBRA</span>${escapeHtml([project.code, project.name].filter(Boolean).join(' - '))}${
+            report.consolidated ? escapeHtml(` (consolidado: ${(report.sub_obras || []).join(', ')})`) : ''
+          }</div>
           <div><span>CONTRATO Nº</span>${escapeHtml(settings.contract_number || '')}</div>
           <div><span>EMPRESA</span>${escapeHtml(settings.contractor_company || '')}</div>
           <div><span>MÊS DE REFERÊNCIA</span>${escapeHtml(monthTitle(report.month))}</div>
@@ -142,7 +148,7 @@ export function resourceReportHtml(data, { kind = 'EQUIPMENT', origin = '' } = {
         <table class="eqr-table">
           <thead>
             <tr>
-              ${cfg.cols.map((c) => `<th rowspan="2"${c.cls ? ` class="${c.cls}"` : ''}>${c.label}</th>`).join('')}
+              ${cols.map((c) => `<th rowspan="2"${c.cls ? ` class="${c.cls}"` : ''}>${c.label}</th>`).join('')}
               <th colspan="4">QUANTIDADES</th>
             </tr>
             <tr>

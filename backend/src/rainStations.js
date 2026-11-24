@@ -212,17 +212,41 @@ function createRainStationService(db, { getActiveClosure, syncRdoWeather, monthO
   };
 
   const isLocked = (pid, date) => Boolean(getActiveClosure(pid, monthOf(date)));
-  const stationForDate = (pid, date) => q.stationForDate.get(Number(pid), date) || null;
+  const projectRow = db.prepare('SELECT id, parent_id, COALESCE(is_group, 0) AS is_group FROM projects WHERE id = ?');
+  const isGroup = (pid) => Boolean(projectRow.get(Number(pid))?.is_group);
+  // Sub-obra sem vínculo próprio usa a base da obra principal
+  const linkSourcePid = (pid) => {
+    pid = Number(pid);
+    if (q.links.all(pid).length) return pid;
+    const p = projectRow.get(pid);
+    const parent = p?.parent_id ? projectRow.get(Number(p.parent_id)) : null;
+    return parent && parent.is_group ? Number(parent.id) : pid;
+  };
+  const stationForDate = (pid, date) => q.stationForDate.get(linkSourcePid(pid), date) || null;
 
-  // Período [início, fim) em que a obra usa cada vínculo
+  // Período [início, fim) em que a obra usa cada vínculo (from_parent = vem da obra principal)
   const linkRanges = (pid) => {
-    const links = q.links.all(Number(pid));
-    return links.map((l, i) => ({ ...l, valid_to: links[i + 1] ? links[i + 1].valid_from : null }));
+    const source = linkSourcePid(pid);
+    const links = q.links.all(source);
+    return links.map((l, i) => ({
+      ...l,
+      valid_to: links[i + 1] ? links[i + 1].valid_from : null,
+      from_parent: source !== Number(pid)
+    }));
   };
 
-  // Projetos que, naquela data, usam a base
+  // Sub-obras que acompanham a base da principal (não têm vínculo próprio)
+  const inheritingChildren = (groupId) =>
+    db
+      .prepare('SELECT id FROM projects WHERE parent_id = ?')
+      .all(Number(groupId))
+      .map((r) => Number(r.id))
+      .filter((cid) => q.links.all(cid).length === 0);
+
+  // Obras que, naquela data, usam a base (a principal não guarda chuva: passa às sub-obras)
   const projectsUsingOn = (stationId, date) => {
-    const pids = [...new Set(q.linksOfStation.all(Number(stationId)).map((l) => l.project_id))];
+    const linked = [...new Set(q.linksOfStation.all(Number(stationId)).map((l) => Number(l.project_id)))];
+    const pids = [...new Set(linked.flatMap((pid) => (isGroup(pid) ? inheritingChildren(pid) : [pid])))];
     return pids.filter((pid) => stationForDate(pid, date)?.id === Number(stationId));
   };
 
@@ -288,6 +312,14 @@ function createRainStationService(db, { getActiveClosure, syncRdoWeather, monthO
   const resyncProject = (pid, userId) => {
     pid = Number(pid);
     const counts = { created: 0, updated: 0, removed: 0, locked: 0 };
+    if (isGroup(pid)) {
+      // Vínculo da principal vale para as sub-obras sem base própria
+      for (const cid of inheritingChildren(pid)) {
+        const c = resyncProject(cid, userId);
+        for (const k of Object.keys(counts)) counts[k] += c[k];
+      }
+      return counts;
+    }
     // 1) Registros que vieram de uma base que não vale mais naquela data
     const fromBases = db.prepare('SELECT * FROM pluviometry WHERE project_id = ? AND station_id IS NOT NULL AND COALESCE(local_override, 0) = 0').all(pid);
     for (const row of fromBases) {
