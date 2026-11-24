@@ -766,7 +766,9 @@ function ensureReportSettingsColumns() {
     ['banner_logo_left_url', "TEXT DEFAULT ''"],
     ['banner_logo_right_url', "TEXT DEFAULT ''"],
     // Bloco "Profissionais/Equipamentos em atividade, Suficiente?, Presente?, Engenheiro preposto" na folha do RDO.
-    ['rdo_show_resources_block', 'INTEGER DEFAULT 0']
+    ['rdo_show_resources_block', 'INTEGER DEFAULT 0'],
+    // Banner próprio dos relatórios mensais de Equipamentos e de Funcionários (JSON por relatório; vazio = banner padrão)
+    ['resource_report_banners', "TEXT DEFAULT ''"]
   ];
   for (const [colName, colDef] of additions) {
     if (!cols.includes(colName)) {

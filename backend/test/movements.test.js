@@ -473,3 +473,53 @@ test('11. migração em banco legado é idempotente, não inventa datas e não a
   assert.equal(r1.employees.some((e) => e.id === 1), false, 'saiu: último dia 31/01');
   assert.equal(r1.equipments.find((e) => e.id === 2).history_incomplete, true);
 });
+
+test('12. banner próprio dos relatórios de Equipamentos e de Funcionários (padrão até ser configurado)', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const enc = await login('joao@axisobra.com.br');
+  const P = await newProject(admin, 'BANNER');
+  await newEquipment(admin, { project_id: P, mobilized_at: '2026-10-01' });
+
+  // Sem configuração: usa o banner padrão (RDO e fotográfico).
+  const before = await report(admin, P, '2026-10');
+  assert.equal(before.data.banner.source, 'DEFAULT');
+  const settings = await api('/api/report-settings', { token: admin });
+  assert.equal(before.data.banner.text, settings.data.banner_text);
+
+  // Só quem altera Configurações pode mudar o banner.
+  assert.equal((await api('/api/report-settings/resource-banner/EQUIPMENT', { method: 'PUT', token: enc, body: { use_default: false } })).status, 403);
+  assert.equal((await api('/api/report-settings/resource-banner/OUTRO', { method: 'PUT', token: admin, body: {} })).status, 400);
+  const semImagem = await api('/api/report-settings/resource-banner/EQUIPMENT', { method: 'PUT', token: admin, body: { use_default: false, mode: 'IMAGE', image_url: '' } });
+  assert.equal(semImagem.status, 400);
+
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const put = await api('/api/report-settings/resource-banner/EQUIPMENT', {
+    method: 'PUT',
+    token: admin,
+    body: { use_default: false, mode: 'BOTH', image_base64: png, text: 'CONSÓRCIO X\nEQUIPAMENTOS', text_align: 'LEFT', font_size: 'LARGE', bold: 0, italic: 1, color: '#123456' }
+  });
+  assert.equal(put.status, 200, JSON.stringify(put.data));
+  assert.match(put.data.banner.image_url, /^\/uploads\/banner-equipment-/);
+
+  const eq = await report(admin, P, '2026-10');
+  assert.deepEqual(
+    ['source', 'mode', 'text', 'text_align', 'font_size', 'bold', 'italic', 'color'].map((k) => eq.data.banner[k]),
+    ['CUSTOM', 'BOTH', 'CONSÓRCIO X\nEQUIPAMENTOS', 'LEFT', 'LARGE', 0, 1, '#123456']
+  );
+  assert.equal(eq.data.settings.resource_report_banners, undefined);
+  // O de funcionários continua no padrão até ter o próprio.
+  assert.equal((await empReport(admin, P, '2026-10')).data.banner.source, 'DEFAULT');
+  const emp = await api('/api/report-settings/resource-banner/EMPLOYEE', { method: 'PUT', token: admin, body: { use_default: false, mode: 'TEXT', text: 'FUNCIONÁRIOS DA OBRA' } });
+  assert.equal(emp.status, 200);
+  assert.equal((await empReport(admin, P, '2026-10')).data.banner.text, 'FUNCIONÁRIOS DA OBRA');
+
+  // Salvar o layout geral não apaga os banners próprios; voltar ao padrão mantém o que foi configurado guardado.
+  await api('/api/report-settings', { method: 'PUT', token: admin, body: { ...settings.data, banner_text: 'NOVO PADRÃO' } });
+  assert.equal((await report(admin, P, '2026-10')).data.banner.text, 'CONSÓRCIO X\nEQUIPAMENTOS');
+  await api('/api/report-settings/resource-banner/EQUIPMENT', { method: 'PUT', token: admin, body: { use_default: true } });
+  const back = await report(admin, P, '2026-10');
+  assert.equal(back.data.banner.source, 'DEFAULT');
+  assert.equal(back.data.banner.text, 'NOVO PADRÃO');
+  const all = await api('/api/report-settings', { token: admin });
+  assert.equal(all.data.resource_report_banners.EQUIPMENT.text, 'CONSÓRCIO X\nEQUIPAMENTOS');
+});

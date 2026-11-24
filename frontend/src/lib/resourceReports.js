@@ -30,14 +30,47 @@ export function paginateRows(rows, perPage = ROWS_PER_PAGE) {
   return pages.length ? pages : [[]];
 }
 
-function bannerHtml(settings = {}, origin = '') {
-  const mode = settings.banner_mode || 'TEXT';
-  const img = settings.banner_image_url || '';
+// Banner do relatório: o próprio do relatório (Configurações › Banner e Layout) ou o padrão.
+// Aceita o banner já resolvido pelo servidor ({ mode, image_url, text, text_align, font_size, bold,
+// italic, underline, color }) ou, sem ele, os campos banner_* das configurações gerais.
+export function normalizeBanner(banner, settings = {}) {
+  if (banner) return banner;
+  return {
+    mode: settings.banner_mode || 'TEXT',
+    image_url: settings.banner_image_url || '',
+    text: settings.banner_text || '',
+    text_align: settings.banner_text_align || 'CENTER',
+    font_size: settings.banner_font_size || 'MEDIUM',
+    bold: settings.banner_bold === undefined ? 1 : settings.banner_bold,
+    italic: settings.banner_italic || 0,
+    underline: settings.banner_underline || 0,
+    color: settings.banner_color || '#0f172a'
+  };
+}
+
+const FONT_PX = { SMALL: 10, MEDIUM: 12, LARGE: 15 };
+const ALIGN = { LEFT: 'left', CENTER: 'center', RIGHT: 'right' };
+
+export function bannerHtml(banner, origin = '') {
+  const b = banner || {};
+  const mode = b.mode || 'TEXT';
+  const img = b.image_url || '';
   const showImg = (mode === 'IMAGE' || mode === 'BOTH') && img;
   const showTxt = mode === 'TEXT' || mode === 'BOTH' || !img;
   const url = img && !img.startsWith('data:') && !img.startsWith('http') ? `${origin}${img.startsWith('/') ? '' : '/'}${img}` : img;
-  const text = escapeHtml(settings.banner_text || '').replace(/\n/g, '<br/>');
-  return `${showImg ? `<img src="${escapeHtml(url)}" class="eqr-banner-img" alt="Banner" />` : ''}${showTxt && text ? `<div class="eqr-banner-text">${text}</div>` : ''}`;
+  const text = escapeHtml(b.text || '').replace(/\n/g, '<br/>');
+  const color = /^#[0-9a-fA-F]{6}$/.test(String(b.color || '')) ? b.color : '#0f172a';
+  const style = [
+    `text-align:${ALIGN[b.text_align] || 'center'}`,
+    `font-size:${FONT_PX[b.font_size] || FONT_PX.MEDIUM}px`,
+    `font-weight:${Number(b.bold) ? 700 : 400}`,
+    `font-style:${Number(b.italic) ? 'italic' : 'normal'}`,
+    `text-decoration:${Number(b.underline) ? 'underline' : 'none'}`,
+    `color:${color}`
+  ].join(';');
+  return `${showImg ? `<img src="${escapeHtml(url)}" class="eqr-banner-img" alt="Banner" />` : ''}${
+    showTxt && text ? `<div class="eqr-banner-text" style="${style}">${text}</div>` : ''
+  }`;
 }
 
 // Configuração de cada relatório: título, colunas de identificação e textos.
@@ -97,7 +130,7 @@ export function resourceReportHtml(data, { kind = 'EQUIPMENT', origin = '' } = {
       const empty = !(report.rows || []).length ? `<tr><td colspan="${totalCols}" class="c empty">${cfg.empty}</td></tr>` : '';
       return `
       <div class="eqr-sheet">
-        <div class="eqr-banner">${bannerHtml(settings, origin)}</div>
+        <div class="eqr-banner">${bannerHtml(normalizeBanner(data.banner, settings), origin)}</div>
         <div class="eqr-ident">
           <div><span>OBRA</span>${escapeHtml([project.code, project.name].filter(Boolean).join(' - '))}</div>
           <div><span>CONTRATO Nº</span>${escapeHtml(settings.contract_number || '')}</div>
@@ -152,7 +185,7 @@ export function resourceReportHtml(data, { kind = 'EQUIPMENT', origin = '' } = {
   .eqr-sheet { width: 194mm; min-height: 277mm; margin: 12px auto; background: #fff; padding: 6mm; position: relative; display: flex; flex-direction: column; }
   .eqr-banner { text-align: center; margin-bottom: 4px; }
   .eqr-banner-img { max-height: 22mm; max-width: 100%; }
-  .eqr-banner-text { font-weight: bold; font-size: 11px; }
+  .eqr-banner-text { white-space: normal; line-height: 1.25; }
   .eqr-ident { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid #000; }
   .eqr-ident div { padding: 2px 5px; border: 0.5px solid #000; font-weight: bold; font-size: 9px; }
   .eqr-ident span { display: block; font-size: 7px; font-weight: normal; }

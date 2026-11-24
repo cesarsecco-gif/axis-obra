@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { equipmentReportHtml, employeeReportHtml, paginateRows, ROWS_PER_PAGE } from '../lib/resourceReports';
+import { equipmentReportHtml, employeeReportHtml, paginateRows, ROWS_PER_PAGE, bannerHtml } from '../lib/resourceReports';
 import { createLatestGate } from '../lib/latestGate';
 
 const row = (over = {}) => ({
@@ -104,6 +104,33 @@ describe('relatório FUNCIONÁRIOS (módulo Funcionários)', () => {
     expect(bodyCells(html)[0].slice(1, 6)).toEqual(['Ana &lt;Silva&gt; *', 'Pedreiro', 'Axis', '—', '—']);
     expect(html).toContain('funcionário sem data de entrada');
     expect(employeeReportHtml(reportData([]))).toContain('Nenhum funcionário alocado na obra neste mês.');
+  });
+});
+
+describe('banner dos relatórios', () => {
+  it('usa o banner próprio com a formatação escolhida e escapa o texto', () => {
+    const html = employeeReportHtml(
+      reportData([], {
+        banner: { mode: 'BOTH', image_url: '/uploads/b.png', text: 'CONSÓRCIO <X>\nFUNCIONÁRIOS', text_align: 'LEFT', font_size: 'LARGE', bold: 0, italic: 1, underline: 1, color: '#123456' }
+      }),
+      { origin: 'https://axis.test' }
+    );
+    expect(html).toContain('src="https://axis.test/uploads/b.png"');
+    expect(html).toContain('CONSÓRCIO &lt;X&gt;<br/>FUNCIONÁRIOS');
+    expect(html).toMatch(/text-align:left;font-size:15px;font-weight:400;font-style:italic;text-decoration:underline;color:#123456/);
+    expect(html).not.toContain('>AXIS<');
+  });
+
+  it('sem banner próprio cai no banner padrão das configurações', () => {
+    const html = equipmentReportHtml(reportData([]));
+    expect(html).toContain('>AXIS</div>');
+  });
+
+  it('modo imagem sem imagem mostra o texto; cor inválida não entra no estilo', () => {
+    const html = bannerHtml({ mode: 'IMAGE', image_url: '', text: 'T', color: 'red;background:url(x)' });
+    expect(html).toContain('>T</div>');
+    expect(html).toContain('color:#0f172a');
+    expect(html).not.toContain('<img');
   });
 });
 
