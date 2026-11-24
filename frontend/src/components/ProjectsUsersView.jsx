@@ -12,9 +12,13 @@ import {
   Lock,
   Briefcase,
   Trash2,
-  AlertTriangle
+  AlertTriangle,
+  FolderTree,
+  CornerDownRight
 } from 'lucide-react';
 import { apiRequest, formatCurrency, formatDateBR, can } from '../api';
+import { buildProjectTree, groupTotals, isGroup } from '../lib/projectTree';
+import GroupProjectsWizard from './GroupProjectsWizard';
 
 const PROJECT_STATUSES = {
   PLANEJAMENTO: { label: 'Em Planejamento', badge: 'bg-sky-100 text-sky-800 border-sky-300' },
@@ -104,10 +108,21 @@ export default function ProjectsUsersView({
     budget: 12000000,
     area_m2: 6500,
     description: '',
-    assignedUserIds: []
+    assignedUserIds: [],
+    is_group: 0,
+    parent_id: '',
+    inherit_info: true
   };
 
   const [projectForm, setProjectForm] = useState(initialProjectForm);
+  const [showWizard, setShowWizard] = useState(false);
+  const projectTree = buildProjectTree(projects);
+  const groupOptions = projects.filter(isGroup);
+  const formParent = projectForm.parent_id ? projects.find((p) => String(p.id) === String(projectForm.parent_id)) : null;
+  const inheritsInfo = Boolean(formParent) && Boolean(projectForm.inherit_info);
+  const infoValue = (k) => (inheritsInfo ? formParent[k] || '' : projectForm[k]);
+  // Assistente: obras comuns que ainda não estão numa principal
+  const groupableProjects = projects.filter((p) => !isGroup(p) && !p.parent_id);
 
 
   const loadData = async () => {
@@ -131,13 +146,26 @@ export default function ProjectsUsersView({
     loadData();
   }, [currentUser?.id]);
 
-  const openCreateProject = () => {
+  // kind: 'PROJECT' | 'GROUP' | 'SUB' (sub-obra já dentro de uma principal)
+  const openCreateProject = (kind = 'PROJECT', parent = null) => {
     setEditingProject(null);
     setError('');
-    setProjectForm({
-      ...initialProjectForm,
-      code: `OBR-2026-00${projects.length + 1}`
-    });
+    const base = { ...initialProjectForm, code: `OBR-2026-00${projects.length + 1}` };
+    if (kind === 'GROUP') Object.assign(base, { code: '', is_group: 1, progress: 0, budget: 0, area_m2: 0 });
+    if (kind === 'SUB' && parent) {
+      Object.assign(base, {
+        code: `${parent.code}-`,
+        name: `${parent.name} `,
+        parent_id: String(parent.id),
+        inherit_info: true,
+        start_date: parent.start_date || base.start_date,
+        expected_end_date: parent.expected_end_date || base.expected_end_date,
+        progress: 0,
+        budget: 0,
+        area_m2: 0
+      });
+    }
+    setProjectForm(base);
     setShowProjectModal(true);
   };
 
@@ -158,7 +186,10 @@ export default function ProjectsUsersView({
       budget: proj.budget || 0,
       area_m2: proj.area_m2 || 0,
       description: proj.description || '',
-      assignedUserIds: (proj.assignedUsers || []).map((u) => u.id)
+      assignedUserIds: (proj.assignedUsers || []).map((u) => u.id),
+      is_group: Number(proj.is_group) ? 1 : 0,
+      parent_id: proj.parent_id ? String(proj.parent_id) : '',
+      inherit_info: Boolean(Number(proj.inherit_info))
     });
     setShowProjectModal(true);
   };
@@ -166,16 +197,25 @@ export default function ProjectsUsersView({
   const handleSaveProject = async (e) => {
     e.preventDefault();
     setError('');
+    const payload = {
+      ...projectForm,
+      client: infoValue('client'),
+      address: infoValue('address'),
+      city: infoValue('city'),
+      state: infoValue('state'),
+      parent_id: projectForm.parent_id ? Number(projectForm.parent_id) : null,
+      inherit_info: inheritsInfo
+    };
     try {
       if (editingProject) {
         await apiRequest(`/api/projects/${editingProject.id}`, {
           method: 'PUT',
-          body: JSON.stringify(projectForm)
+          body: JSON.stringify(payload)
         });
       } else {
         await apiRequest('/api/projects', {
           method: 'POST',
-          body: JSON.stringify(projectForm)
+          body: JSON.stringify(payload)
         });
       }
       setShowProjectModal(false);
@@ -213,89 +253,160 @@ export default function ProjectsUsersView({
     }
   };
 
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-amber-500/10 text-amber-600">
-              <Building2 className="w-6 h-6" />
+  // Equipe por obra: principal seguida das sub-obras dela
+  const matrixProjects = [
+    ...projectTree.groups.flatMap(({ group, children, accessible }) => (accessible ? [group, ...children] : children)),
+    ...projectTree.standalone
+  ];
+
+  const renderGroupCard = ({ group, children }) => {
+    const st = PROJECT_STATUSES[group.status] || PROJECT_STATUSES.EM_ANDAMENTO;
+    const t = groupTotals(children);
+    return (
+      <div key={`g-${group.id}`} className="lg:col-span-2 bg-white rounded-xl border-2 border-amber-300 p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded bg-slate-900 text-amber-400 font-mono text-xs font-bold">{group.code}</span>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300 inline-flex items-center gap-1">
+                <FolderTree className="w-3.5 h-3.5" /> Obra principal
+              </span>
+              <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${st.badge}`}>{st.label}</span>
             </div>
-            <h2 className="text-xl font-bold text-slate-900">6. Gestão de Obras</h2>
+            <h3 className="text-lg font-bold text-slate-900 mt-1.5">{group.name}</h3>
+            <p className="text-xs text-slate-500">
+              Cliente: {group.client} · {group.address} — {group.city}/{group.state} · {formatDateBR(group.start_date)} a{' '}
+              {formatDateBR(group.expected_end_date)}
+            </p>
           </div>
-          <p className="text-sm text-slate-500 mt-1">
-            Cadastro das obras, avanço físico e equipe vinculada a cada obra. As contas de usuário ficam no Módulo 9 — Gestão de Contas.
-          </p>
+          <div className="flex items-center gap-1">
+            {canEditProject && (
+              <button
+                onClick={() => openEditProject(group)}
+                className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
+                title="Editar dados da obra principal (cliente e local valem para as sub-obras que usam os da principal)"
+              >
+                <Edit3 className="w-4 h-4" />
+              </button>
+            )}
+            {isAdmin && (
+              <button
+                onClick={() => openDeleteProject(group)}
+                disabled={children.length > 0}
+                className="p-2 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-400"
+                title={children.length > 0 ? 'Tire as sub-obras antes de excluir a obra principal' : 'Excluir obra principal'}
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg bg-slate-100 p-1 border border-slate-200">
-            <button
-              onClick={() => setActiveTab('PROJECTS')}
-              className={`px-3.5 py-1.5 rounded-md text-xs font-bold transition ${
-                activeTab === 'PROJECTS'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Obras ({projects.length})
-            </button>
-            <button
-              onClick={() => setActiveTab('USERS_MATRIX')}
-              className={`px-3.5 py-1.5 rounded-md text-xs font-bold transition ${
-                activeTab === 'USERS_MATRIX'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Equipe por Obra ({users.filter((u) => u.active !== 0).length})
-            </button>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
+            <span className="text-slate-400 block">Orçamento (soma)</span>
+            <strong className="text-slate-800">{formatCurrency(t.budget)}</strong>
           </div>
+          <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
+            <span className="text-slate-400 block">Efetivo / Equip.</span>
+            <strong className="text-slate-800">
+              {t.employees} func • {t.equipments} eqp
+            </strong>
+          </div>
+          <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
+            <span className="text-slate-400 block">Avanço físico (pelo orçamento)</span>
+            <strong className="text-slate-800">{t.progress}%</strong>
+          </div>
+          <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
+            <span className="text-slate-400 block">Sub-obras</span>
+            <strong className="text-slate-800">{children.length}</strong>
+          </div>
+        </div>
 
+        <div className="space-y-2">
+          {children.map((c) => {
+            const cst = PROJECT_STATUSES[c.status] || PROJECT_STATUSES.EM_ANDAMENTO;
+            return (
+              <div key={c.id} className="flex flex-wrap items-center gap-3 border border-slate-200 rounded-lg px-3 py-2.5">
+                <CornerDownRight className="w-4 h-4 text-slate-400 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-slate-900 text-amber-400 font-mono text-[11px] font-bold">{c.code}</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${cst.badge}`}>{cst.label}</span>
+                    <strong className="text-sm text-slate-900">{c.name}</strong>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Cliente {c.client}
+                    {Number(c.inherit_info) ? ' (da principal)' : ''} · {c.employeesCount || 0} func · {c.equipmentsCount || 0} eqp ·{' '}
+                    {(c.assignedUsers || []).length} usuário(s) com acesso direto
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="w-20 h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div className="h-full bg-amber-500" style={{ width: `${Math.min(100, Math.max(0, c.progress || 0))}%` }} />
+                  </div>
+                  <span className="text-xs font-bold text-amber-600 w-9">{c.progress || 0}%</span>
+                  {canEditProject && (
+                    <button
+                      onClick={() => openEditProject(c)}
+                      className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg"
+                      title="Editar sub-obra"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                  )}
+                  {isAdmin && (
+                    <button
+                      onClick={() => openDeleteProject(c)}
+                      className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg"
+                      title="Excluir sub-obra e todos os seus registros"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
           {canCreateProject && (
             <button
-              onClick={openCreateProject}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-xs shadow-sm transition"
+              type="button"
+              onClick={() => openCreateProject('SUB', group)}
+              className="w-full flex items-center gap-2 border border-dashed border-amber-400 rounded-lg px-3 py-2.5 text-sm font-semibold text-amber-800 hover:bg-amber-50"
             >
-              <Plus className="w-4 h-4" />
-              Nova Obra
+              <Plus className="w-4 h-4" /> Nova sub-obra em {group.code}
             </button>
           )}
         </div>
-      </div>
 
-      {/* Permission Banner for Non-Admin */}
-      {!allProjectsAccess && (
-        <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 flex items-start gap-3">
-          <Lock className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
-          <div className="text-xs text-indigo-900 leading-relaxed">
-            <strong>Modo de Acesso Restrito por Obra Ativo:</strong> Você está autenticado como{' '}
-            <strong>{currentUser.name}</strong> ({currentUser.role_info?.name || currentUser.role}). Você visualiza e opera
-            exclusivamente nas <strong>{projects.length} obra(s)</strong> às quais foi vinculado.
+        <div className="pt-3 border-t border-slate-200 space-y-2">
+          <span className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+            <Users className="w-3.5 h-3.5 text-amber-600" />
+            Acesso à obra principal e a todas as sub-obras ({(group.assignedUsers || []).length})
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {(group.assignedUsers || []).map((u) => (
+              <span
+                key={u.id}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs bg-slate-100 text-slate-800 border border-slate-200"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                <span className="font-semibold">{u.name}</span>
+                <span className="text-[11px] text-slate-500">({u.role_in_project || u.role})</span>
+              </span>
+            ))}
+            {(group.assignedUsers || []).length === 0 && (
+              <span className="text-xs text-slate-400">Ninguém com acesso pela principal. Vincule em Equipe por Obra.</span>
+            )}
           </div>
         </div>
-      )}
+      </div>
+    );
+  };
 
-      {deleteNotice && (
-        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center justify-between gap-2">
-          <span>{deleteNotice}</span>
-          <button onClick={() => setDeleteNotice('')} className="text-emerald-600 hover:text-emerald-900">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {loading ? (
-        <div className="text-center py-12 bg-white rounded-xl border border-slate-200 text-slate-500">
-          Carregando obras e vínculos de usuários...
-        </div>
-      ) : activeTab === 'PROJECTS' ? (
-        /* TAB 1: PROJECTS CARDS + LINKED USERS */
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {projects.map((proj) => {
-            const st = PROJECT_STATUSES[proj.status] || PROJECT_STATUSES.EM_ANDAMENTO;
-            return (
+  const renderProjectCard = (proj) => {
+    const st = PROJECT_STATUSES[proj.status] || PROJECT_STATUSES.EM_ANDAMENTO;
+    return (
               <div
                 key={proj.id}
                 className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-col justify-between space-y-4"
@@ -310,6 +421,11 @@ export default function ProjectsUsersView({
                         <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${st.badge}`}>
                           {st.label}
                         </span>
+                        {proj.parent_id && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-300">
+                            Sub-obra de {proj.parent_code}
+                          </span>
+                        )}
                       </div>
                       <h3 className="text-lg font-bold text-slate-900 mt-1.5">{proj.name}</h3>
                       <p className="text-xs font-medium text-slate-500">Cliente: {proj.client}</p>
@@ -415,8 +531,112 @@ export default function ProjectsUsersView({
                   </div>
                 </div>
               </div>
-            );
-          })}
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-lg bg-amber-500/10 text-amber-600">
+              <Building2 className="w-6 h-6" />
+            </div>
+            <h2 className="text-xl font-bold text-slate-900">6. Gestão de Obras</h2>
+          </div>
+          <p className="text-sm text-slate-500 mt-1">
+            Cadastro das obras, avanço físico e equipe vinculada a cada obra. As contas de usuário ficam no Módulo 9 — Gestão de Contas.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg bg-slate-100 p-1 border border-slate-200">
+            <button
+              onClick={() => setActiveTab('PROJECTS')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-bold transition ${
+                activeTab === 'PROJECTS'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Obras ({projects.filter((p) => !isGroup(p)).length})
+            </button>
+            <button
+              onClick={() => setActiveTab('USERS_MATRIX')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-bold transition ${
+                activeTab === 'USERS_MATRIX'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Equipe por Obra ({users.filter((u) => u.active !== 0).length})
+            </button>
+          </div>
+
+          {isAdmin && groupableProjects.length >= 1 && (
+            <button
+              onClick={() => setShowWizard(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold text-xs transition"
+              title="Criar uma obra principal e colocar obras existentes dentro dela"
+            >
+              <FolderTree className="w-4 h-4" />
+              Organizar em obra principal
+            </button>
+          )}
+          {canCreateProject && (
+            <button
+              onClick={() => openCreateProject('GROUP')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs transition"
+            >
+              <Plus className="w-4 h-4" />
+              Nova obra principal
+            </button>
+          )}
+          {canCreateProject && (
+            <button
+              onClick={() => openCreateProject('PROJECT')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-xs shadow-sm transition"
+            >
+              <Plus className="w-4 h-4" />
+              Nova Obra
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Permission Banner for Non-Admin */}
+      {!allProjectsAccess && (
+        <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 flex items-start gap-3">
+          <Lock className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
+          <div className="text-xs text-indigo-900 leading-relaxed">
+            <strong>Modo de Acesso Restrito por Obra Ativo:</strong> Você está autenticado como{' '}
+            <strong>{currentUser.name}</strong> ({currentUser.role_info?.name || currentUser.role}). Você visualiza e opera
+            exclusivamente nas <strong>{projects.length} obra(s)</strong> às quais foi vinculado.
+          </div>
+        </div>
+      )}
+
+      {deleteNotice && (
+        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center justify-between gap-2">
+          <span>{deleteNotice}</span>
+          <button onClick={() => setDeleteNotice('')} className="text-emerald-600 hover:text-emerald-900">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="text-center py-12 bg-white rounded-xl border border-slate-200 text-slate-500">
+          Carregando obras e vínculos de usuários...
+        </div>
+      ) : activeTab === 'PROJECTS' ? (
+        /* TAB 1: PROJECTS CARDS + LINKED USERS */
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {projectTree.groups.map((entry) =>
+            entry.accessible ? renderGroupCard(entry) : entry.children.map((proj) => renderProjectCard(proj))
+          )}
+          {projectTree.standalone.map((proj) => renderProjectCard(proj))}
         </div>
       ) : (
         /* TAB 2: USER-PROJECT ACCESS MATRIX */
@@ -488,8 +708,23 @@ export default function ProjectsUsersView({
                           </span>
                         ) : (
                           <div className="flex flex-wrap gap-2">
-                            {projects.map((proj) => {
+                            {matrixProjects.map((proj) => {
                               const assigned = userProjIds.includes(Number(proj.id));
+                              const viaGroup = !assigned && proj.parent_id && userProjIds.includes(Number(proj.parent_id));
+                              if (viaGroup) {
+                                return (
+                                  <span
+                                    key={proj.id}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border bg-emerald-50/60 text-emerald-700 border-emerald-200 border-dashed"
+                                    title={`Acesso pela obra principal ${proj.parent_code}`}
+                                  >
+                                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                    <span>
+                                      {proj.code} — {proj.name} (pela principal)
+                                    </span>
+                                  </span>
+                                );
+                              }
                               return (
                                 <button
                                   key={proj.id}
@@ -515,7 +750,7 @@ export default function ProjectsUsersView({
                                     <X className="w-3.5 h-3.5 text-slate-300" />
                                   )}
                                   <span>
-                                    {proj.code} — {proj.name}
+                                    {isGroup(proj) ? `${proj.code} — ${proj.name} (principal + sub-obras)` : `${proj.code} — ${proj.name}`}
                                   </span>
                                 </button>
                               );
@@ -645,7 +880,17 @@ export default function ProjectsUsersView({
           <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-xl border border-slate-200 my-8">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200">
               <h3 className="text-lg font-bold text-slate-900">
-                {editingProject ? 'Editar Dados da Obra' : 'Cadastrar Nova Obra'}
+                {projectForm.is_group
+                  ? editingProject
+                    ? 'Editar obra principal'
+                    : 'Nova obra principal'
+                  : formParent
+                    ? editingProject
+                      ? 'Editar sub-obra'
+                      : `Nova sub-obra em ${formParent.code}`
+                    : editingProject
+                      ? 'Editar Dados da Obra'
+                      : 'Cadastrar Nova Obra'}
               </h3>
               <button onClick={() => setShowProjectModal(false)} className="text-slate-400 hover:text-slate-600">
                 <X className="w-5 h-5" />
@@ -659,6 +904,54 @@ export default function ProjectsUsersView({
             )}
 
             <form onSubmit={handleSaveProject} className="mt-4 space-y-4">
+              {projectForm.is_group ? (
+                <p className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                  A obra principal só agrupa: RDO, fotos, ocorrências, chuva, funcionários e equipamentos são lançados nas
+                  sub-obras. Orçamento e avanço físico da principal são calculados a partir das sub-obras. Cliente e local
+                  valem para as sub-obras que usam os dados da principal.
+                </p>
+              ) : (
+                (groupOptions.length > 0 || formParent) && (
+                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">Obra principal</label>
+                    <select
+                      value={projectForm.parent_id}
+                      onChange={(e) => setProjectForm({ ...projectForm, parent_id: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                    >
+                      <option value="">Nenhuma (obra independente)</option>
+                      {groupOptions.map((g) => (
+                        <option key={g.id} value={String(g.id)}>
+                          {g.code} — {g.name}
+                        </option>
+                      ))}
+                    </select>
+                    {formParent && (
+                      <label className="flex items-start gap-2 text-xs text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(projectForm.inherit_info)}
+                          onChange={(e) => setProjectForm({ ...projectForm, inherit_info: e.target.checked })}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          <strong>Usar cliente e local da obra principal</strong>
+                          <span className="text-slate-500">
+                            {' '}
+                            · {formParent.client} · {formParent.city}/{formParent.state}. Mudou na principal, muda aqui.
+                          </span>
+                        </span>
+                      </label>
+                    )}
+                    {formParent && (
+                      <p className="text-[11px] text-slate-500">
+                        Quem tem acesso a {formParent.code} também vê esta sub-obra. O RDO, as fotos e os relatórios continuam
+                        sendo desta sub-obra, com o código dela.
+                      </p>
+                    )}
+                  </div>
+                )
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Código da Obra *</label>
@@ -689,9 +982,10 @@ export default function ProjectsUsersView({
                   <input
                     type="text"
                     required
-                    value={projectForm.client}
+                    value={infoValue('client')}
+                    disabled={inheritsInfo}
                     onChange={(e) => setProjectForm({ ...projectForm, client: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm disabled:bg-slate-100 disabled:text-slate-500"
                   />
                 </div>
                 <div>
@@ -715,9 +1009,10 @@ export default function ProjectsUsersView({
                   <input
                     type="text"
                     required
-                    value={projectForm.address}
+                    value={infoValue('address')}
+                    disabled={inheritsInfo}
                     onChange={(e) => setProjectForm({ ...projectForm, address: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm disabled:bg-slate-100 disabled:text-slate-500"
                   />
                 </div>
                 <div>
@@ -725,9 +1020,10 @@ export default function ProjectsUsersView({
                   <input
                     type="text"
                     required
-                    value={projectForm.city}
+                    value={infoValue('city')}
+                    disabled={inheritsInfo}
                     onChange={(e) => setProjectForm({ ...projectForm, city: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm disabled:bg-slate-100 disabled:text-slate-500"
                   />
                 </div>
                 <div>
@@ -736,9 +1032,10 @@ export default function ProjectsUsersView({
                     type="text"
                     maxLength={2}
                     required
-                    value={projectForm.state}
+                    value={infoValue('state')}
+                    disabled={inheritsInfo}
                     onChange={(e) => setProjectForm({ ...projectForm, state: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm uppercase"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm disabled:bg-slate-100 disabled:text-slate-500 uppercase"
                   />
                 </div>
               </div>
@@ -762,7 +1059,7 @@ export default function ProjectsUsersView({
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
                   />
                 </div>
-                <div>
+                <div className={projectForm.is_group ? 'hidden' : ''}>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Avanço Físico (%)</label>
                   <input
                     type="number"
@@ -773,7 +1070,7 @@ export default function ProjectsUsersView({
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
                   />
                 </div>
-                <div>
+                <div className={projectForm.is_group ? 'hidden' : ''}>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Área (m²)</label>
                   <input
                     type="number"
@@ -784,7 +1081,7 @@ export default function ProjectsUsersView({
                 </div>
               </div>
 
-              <div>
+              <div className={projectForm.is_group ? 'hidden' : ''}>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Orçamento Total Previsto (R$)</label>
                 <input
                   type="number"
@@ -851,7 +1148,13 @@ export default function ProjectsUsersView({
                   type="submit"
                   className="px-5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm shadow-sm"
                 >
-                  {editingProject ? 'Salvar Alterações' : 'Cadastrar Obra'}
+                  {editingProject
+                    ? 'Salvar Alterações'
+                    : projectForm.is_group
+                      ? 'Criar obra principal'
+                      : formParent
+                        ? 'Criar sub-obra'
+                        : 'Cadastrar Obra'}
                 </button>
               </div>
             </form>
@@ -859,7 +1162,18 @@ export default function ProjectsUsersView({
         </div>
       )}
 
-      {/* Modal: Create User */}
+      {showWizard && (
+        <GroupProjectsWizard
+          projects={groupableProjects}
+          users={users}
+          onClose={() => setShowWizard(false)}
+          onDone={async () => {
+            setShowWizard(false);
+            await loadData();
+            if (onProjectsUpdated) onProjectsUpdated();
+          }}
+        />
+      )}
     </div>
   );
 }

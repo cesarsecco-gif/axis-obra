@@ -40,6 +40,12 @@ export function clearAuthSession() {
   localStorage.removeItem(STORAGE_IMPERSONATOR_KEY);
 }
 
+// Filtro global numa obra principal: o servidor limita as listas ("todas") às sub-obras dela
+let obraScope = null;
+export function setObraScope(groupId) {
+  obraScope = groupId ? String(groupId) : null;
+}
+
 export async function apiRequest(path, options = {}) {
   const token = getStoredToken();
 
@@ -47,6 +53,7 @@ export async function apiRequest(path, options = {}) {
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
+  if (obraScope && !headers['X-Obra-Scope']) headers['X-Obra-Scope'] = obraScope;
   if (!(options.body instanceof FormData) && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }

@@ -2,6 +2,24 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 43,
+      "data": "2026-11-24",
+      "modulos": [
+        "cadastros",
+        "geral"
+      ],
+      "novidades": [
+        "Obra principal e sub-obras: uma obra principal (ex.: PR-317) agrupa etapas da mesma obra, e cada sub-obra continua com seu próprio RDO, folhas, fechamento do mês, relatório fotográfico, ocorrências, funcionários e equipamentos",
+        "Assistente Organizar em obra principal (Administrador): cria a principal e põe obras existentes dentro dela sem mudar nada do que já foi lançado; dá para renomear as sub-obras e escolher quem recebe acesso à principal",
+        "Gestão de Obras mostra a principal com as sub-obras dentro, orçamento somado, avanço pesado pelo orçamento e o botão Nova sub-obra",
+        "Sub-obra pode usar cliente e local da obra principal: mudou na principal, muda nas sub-obras que usam os dados dela",
+        "Acesso à obra principal vale para todas as sub-obras, inclusive as criadas depois; em Equipe por Obra o acesso que vem da principal aparece marcado (pela principal)",
+        "Filtro global de obra em árvore: escolher a obra principal mostra tudo das sub-obras juntas; escolher uma sub-obra funciona como uma obra comum",
+        "A obra principal não recebe lançamentos: RDO, fotos, ocorrências, chuva, funcionários e equipamentos são registrados sempre numa sub-obra",
+        "Obra principal com sub-obras não pode ser excluída"
+      ]
+    },
+    {
       "pr": 42,
       "data": "2026-11-24",
       "modulos": [
