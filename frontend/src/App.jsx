@@ -212,7 +212,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col lg:flex-row">
       {/* Sidebar Desktop */}
-      <aside className="hidden lg:flex lg:w-72 lg:flex-col bg-slate-950 text-white shrink-0 border-r border-slate-800">
+      <aside className="hidden lg:flex lg:w-72 lg:flex-col lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto bg-slate-950 text-white shrink-0 border-r border-slate-800">
         <div className="p-5 border-b border-slate-800 flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-white p-1 flex items-center justify-center shrink-0">
             <img src="/marca/icone-192.png" alt="AXIS" className="w-full h-full object-contain" />
