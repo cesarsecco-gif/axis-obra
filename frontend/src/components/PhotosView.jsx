@@ -40,6 +40,7 @@ import {
   ClipboardList
 } from 'lucide-react';
 import PhotoUsageFields from './PhotoUsageFields';
+import ReportPhotoPicker from './ReportPhotoPicker';
 import { USAGE_FILTERS, matchesUsage, usageCounts, isInReport, isServicePhoto, phaseTag } from '../lib/photoUsage';
 import { apiRequest, formatDateBR, can } from '../api';
 import { compressPhoto, formatBytes, isTouchDevice, PHOTO_MAX_DIMENSION } from '../imageUtils';
@@ -146,6 +147,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
   const [searchQuery, setSearchQuery] = useState('');
   const [usageFilter, setUsageFilter] = useState('ALL'); // finalidade: ALL | REPORT | EVIDENCE | UNUSED
   const [flagMsg, setFlagMsg] = useState('');
+  const [pickerMonth, setPickerMonth] = useState(null); // tela "Escolher fotos do relatório do mês" (AAAA-MM)
   const [collapsedGroups, setCollapsedGroups] = useState({});
   // Grade de fotos ou mapa com as fotos que têm localização
   const [viewMode, setViewMode] = useState('GRID'); // 'GRID' | 'MAP'
@@ -787,6 +789,32 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
   // O relatório fotográfico leva só as fotos com ★ do período filtrado
   const reportPhotos = useMemo(() => periodPhotos.filter(isInReport), [periodPhotos]);
 
+  // Abre a escolha das fotos do relatório no mês do filtro (ou no mês mais recente com fotos)
+  const openReportPicker = () => {
+    const filtered = yearFilter !== 'ALL' && monthFilter !== 'ALL' ? `${yearFilter}-${monthFilter}` : '';
+    const latest = photos.map((p) => String(p.taken_at || '').slice(0, 7)).sort().pop() || '';
+    setShowReportModal(false);
+    setPickerMonth(filtered || latest);
+  };
+  const handlePickerSaved = ({ on, off, month, openReport }) => {
+    const onSet = new Set(on);
+    const offSet = new Set(off);
+    setPhotos((prev) =>
+      prev.map((p) => (onSet.has(p.id) ? { ...p, in_report: 1 } : offSet.has(p.id) ? { ...p, in_report: 0 } : p))
+    );
+    setPickerMonth(null);
+    const n = on.length + off.length;
+    setFlagMsg(n ? `Relatório atualizado: ${on.length} foto(s) incluída(s), ${off.length} retirada(s).` : '');
+    if (openReport) {
+      const [y, m] = String(month).split('-');
+      if (y && m) {
+        setYearFilter(y);
+        setMonthFilter(m);
+      }
+      setShowReportModal(true);
+    }
+  };
+
   // Liga/desliga fotos no relatório do mês (★)
   const setReportFlag = async (ids, inReport) => {
     if (!ids.length) return;
@@ -1249,6 +1277,17 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
             >
               <CheckSquare className="w-4 h-4" />
               {selectMode ? 'Sair da seleção' : 'Selecionar fotos'}
+            </button>
+          )}
+          {canEditPhoto && (
+            <button
+              type="button"
+              onClick={openReportPicker}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-sm transition"
+              title="Escolher, dia por dia, as fotos que entram no relatório do mês"
+            >
+              <Star className="w-4 h-4" />
+              Escolher fotos do relatório
             </button>
           )}
           {canExportPhoto && (
@@ -2513,12 +2552,22 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
         />
       )}
 
+      {pickerMonth !== null && (
+        <ReportPhotoPicker
+          photos={photos}
+          initialMonth={pickerMonth}
+          onClose={() => setPickerMonth(null)}
+          onSaved={handlePickerSaved}
+        />
+      )}
+
       {/* Report Configuration & Export Modal (PDF / Excel) */}
       <PhotoReportModal
         isOpen={showReportModal}
         onClose={() => setShowReportModal(false)}
         photos={reportPhotos}
         totalInPeriod={periodPhotos.length}
+        onChoosePhotos={canEditPhoto ? openReportPicker : null}
         projects={projects}
         selectedProjectId={selectedProjectId}
         yearFilter={yearFilter}
