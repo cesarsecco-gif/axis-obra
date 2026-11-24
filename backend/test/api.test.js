@@ -677,10 +677,12 @@ test('fechamento do mês congela as folhas, bloqueia alterações e gera revisã
 
 test('RDO conta os equipamentos mobilizados na obra no dia e zera no dia paralisado', async () => {
   const admin = await login('cesarsecco@gmail.com');
+  const cat = await api('/api/equipment-params', { method: 'POST', token: admin, body: { group_key: 'CATEGORY', label: 'Escavadeira' } });
+  assert.equal(cat.status, 201);
   const eq = await api('/api/equipments', {
     method: 'POST',
     token: admin,
-    body: { code: 'TST-RDO-01', name: 'Escavadeira teste', category: 'Escavadeira', project_id: 1, status: 'OPERACIONAL', mobilized_at: '2026-04-10', demobilized_at: '2026-04-20' }
+    body: { code: 'TST-RDO-01', name: 'Escavadeira teste', category: cat.data.code, project_id: 1, status: 'OPERACIONAL', mobilized_at: '2026-04-10', demobilized_at: '2026-04-20' }
   });
   assert.equal(eq.status, 201);
   assert.equal(eq.data.mobilized_at, '2026-04-10');

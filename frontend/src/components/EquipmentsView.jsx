@@ -13,24 +13,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, can, formatCurrency, formatDateBR } from '../api';
 import SpreadsheetActions from './SpreadsheetImport';
-
-const CATEGORIES = [
-  { value: 'PESADO', label: 'Linha Amarela / Pesado (Escavadeira, Compactador)' },
-  { value: 'ELEVACAO', label: 'Transporte Vertical (Grua, Cremalheira, Plataforma)' },
-  { value: 'CONCRETAGEM', label: 'Concretagem (Betoneira, Vibrador, Bomba)' },
-  { value: 'ELETRICO', label: 'Ferramental Elétrico / Gerador / Solda' },
-  { value: 'ANDAIME_ESCORAMENTO', label: 'Andaimes / Escoramento Metálico' },
-  { value: 'MEDICAO', label: 'Topografia e Medição (Estação Total, Nível Laser)' },
-  { value: 'SEGURANCA', label: 'Proteção Coletiva (EPC / Linha de Vida)' },
-  { value: 'OUTROS', label: 'Outros Equipamentos' }
-];
-
-const STATUS_CONFIG = {
-  OPERACIONAL: { label: 'Em Operação', badge: 'bg-emerald-100 text-emerald-800 border-emerald-300' },
-  DISPONIVEL: { label: 'Disponível (Almoxarifado)', badge: 'bg-sky-100 text-sky-800 border-sky-300' },
-  EM_MANUTENCAO: { label: 'Em Manutenção', badge: 'bg-amber-100 text-amber-800 border-amber-300' },
-  INDISPONIVEL: { label: 'Indisponível / Bloqueado', badge: 'bg-rose-100 text-rose-800 border-rose-300' }
-};
+import { useEquipmentParams, badgeClass, shortLabel } from '../lib/equipmentParams';
 
 export default function EquipmentsView({ projects, selectedProjectId, currentUser, onRefreshDashboard }) {
   const canCreate = can(currentUser, 'EQUIPMENTS', 'create');
@@ -46,6 +29,10 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
   const [showModal, setShowModal] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   const [error, setError] = useState('');
+  // Categorias e status vêm de Configurações > Campos de Equipamentos
+  const { categories, statuses, reload: reloadParams } = useEquipmentParams();
+  const statusByCode = Object.fromEntries(statuses.map((s) => [s.code, s]));
+  const behaviorOf = (code) => (statusByCode[code] || {}).behavior || '';
 
   const initialForm = {
     code: '',
@@ -92,6 +79,9 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
     setForm({
       ...initialForm,
       code: `EQP-00${equipments.length + 8}`,
+      // Começa na primeira categoria da lista e no primeiro status que conta como em operação
+      category: categories.some((c) => c.code === initialForm.category) ? initialForm.category : categories[0]?.code || '',
+      status: statusByCode[initialForm.status] ? initialForm.status : (statuses.find((st) => st.behavior === 'OPERACAO') || statuses[0] || {}).code || '',
       project_id: selectedProjectId !== 'ALL' ? selectedProjectId : (projects[0]?.id || '')
     });
     setShowModal(true);
@@ -173,16 +163,16 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
     );
   });
 
-  const operationalCount = filtered.filter((e) => e.status === 'OPERACIONAL').length;
-  const maintenanceCount = filtered.filter((e) => e.status === 'EM_MANUTENCAO').length;
+  const operationalCount = filtered.filter((e) => behaviorOf(e.status) === 'OPERACAO').length;
+  const maintenanceCount = filtered.filter((e) => behaviorOf(e.status) === 'MANUTENCAO').length;
   const rentedCount = filtered.filter((e) => e.ownership === 'LOCADO').length;
   const totalDailyCost = filtered
-    .filter((e) => e.status === 'OPERACIONAL' || e.ownership === 'LOCADO')
+    .filter((e) => behaviorOf(e.status) === 'OPERACAO' || e.ownership === 'LOCADO')
     .reduce((acc, cur) => acc + (Number(cur.daily_cost) || 0), 0);
   // Sem permissão de ver custos o servidor envia null: mostra "—"
   const totalDailyCostHidden = filtered.some((e) => e.daily_cost === null);
 
-  const getCategoryLabel = (val) => CATEGORIES.find((c) => c.value === val)?.label.split(' (')[0] || val;
+  const getCategoryLabel = (val) => shortLabel(categories.find((c) => c.code === val)?.label) || val;
 
   return (
     <div className="space-y-6">
@@ -207,6 +197,7 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
             selectedProjectId={selectedProjectId}
             onImported={() => {
               loadEquipments();
+              reloadParams();
               if (onRefreshDashboard) onRefreshDashboard();
             }}
           />
@@ -279,8 +270,8 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
           className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-amber-500"
         >
           <option value="ALL">Todas as Categorias</option>
-          {CATEGORIES.map((c) => (
-            <option key={c.value} value={c.value}>
+          {categories.map((c) => (
+            <option key={c.code} value={c.code}>
               {c.label}
             </option>
           ))}
@@ -291,10 +282,11 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
           className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-amber-500"
         >
           <option value="ALL">Todos os Status Operacionais</option>
-          <option value="OPERACIONAL">Em Operação</option>
-          <option value="DISPONIVEL">Disponível</option>
-          <option value="EM_MANUTENCAO">Em Manutenção</option>
-          <option value="INDISPONIVEL">Indisponível</option>
+          {statuses.map((st) => (
+            <option key={st.code} value={st.code}>
+              {st.label}
+            </option>
+          ))}
         </select>
       </div>
 
@@ -327,7 +319,9 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
                 {filtered.map((eq) => {
-                  const st = STATUS_CONFIG[eq.status] || STATUS_CONFIG.OPERACIONAL;
+                  const stParam = statusByCode[eq.status];
+                  const st = { label: stParam ? stParam.label : eq.status, badge: badgeClass(stParam && stParam.color) };
+                  const blocked = behaviorOf(eq.status) === 'INDISPONIVEL';
                   return (
                     <tr key={eq.id} className="hover:bg-slate-50/80 transition">
                       <td className="py-3.5 px-4">
@@ -378,16 +372,16 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
                         <div className="text-slate-600">Última: {formatDateBR(eq.last_maintenance)}</div>
                         <div
                           className={`font-semibold mt-0.5 ${
-                            eq.status !== 'INDISPONIVEL' && eq.next_maintenance && eq.next_maintenance < todayIso
+                            !blocked && eq.next_maintenance && eq.next_maintenance < todayIso
                               ? 'text-rose-700'
-                              : eq.status !== 'INDISPONIVEL' && eq.next_maintenance && eq.next_maintenance <= plus15Iso
+                              : !blocked && eq.next_maintenance && eq.next_maintenance <= plus15Iso
                               ? 'text-amber-700'
                               : 'text-slate-800'
                           }`}
                         >
                           Próxima: {formatDateBR(eq.next_maintenance)}
-                          {eq.status !== 'INDISPONIVEL' && eq.next_maintenance && eq.next_maintenance < todayIso && ' (Atrasada)'}
-                          {eq.status !== 'INDISPONIVEL' && eq.next_maintenance && eq.next_maintenance >= todayIso && eq.next_maintenance <= plus15Iso && ' (Próxima)'}
+                          {!blocked && eq.next_maintenance && eq.next_maintenance < todayIso && ' (Atrasada)'}
+                          {!blocked && eq.next_maintenance && eq.next_maintenance >= todayIso && eq.next_maintenance <= plus15Iso && ' (Próxima)'}
                         </div>
                       </td>
 
@@ -483,11 +477,14 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
                     onChange={(e) => setForm({ ...form, category: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                   >
-                    {CATEGORIES.map((c) => (
-                      <option key={c.value} value={c.value}>
+                    {categories.map((c) => (
+                      <option key={c.code} value={c.code}>
                         {c.label}
                       </option>
                     ))}
+                    {form.category && !categories.some((c) => c.code === form.category) && (
+                      <option value={form.category}>{form.category}</option>
+                    )}
                   </select>
                 </div>
                 <div>
@@ -583,10 +580,11 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
                     onChange={(e) => setForm({ ...form, status: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                   >
-                    <option value="OPERACIONAL">Em Operação</option>
-                    <option value="DISPONIVEL">Disponível</option>
-                    <option value="EM_MANUTENCAO">Em Manutenção</option>
-                    <option value="INDISPONIVEL">Indisponível / Bloqueado</option>
+                    {statuses.map((st) => (
+                      <option key={st.code} value={st.code}>
+                        {st.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>

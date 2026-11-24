@@ -18,6 +18,7 @@ const {
 const mailer = require('./mailer');
 const perms = require('./permissions');
 const { registerImportRoutes, isValidCpf, formatCpf } = require('./importer');
+const equipmentParams = require('./equipmentParams');
 const { readGpsFromFile } = require('./exifGps');
 const { createRainStationService, registerRainStationRoutes } = require('./rainStations');
 
@@ -659,9 +660,10 @@ app.get('/api/dashboard', authenticate, (req, res) => {
     .prepare(`SELECT COUNT(*) as c FROM equipments WHERE project_id IN (${placeholders})`)
     .get(...targetProjectIds).c;
 
+  const opCodes = equipmentParams.statusCodes(db, 'OPERACAO');
   const operationalEquipmentsCount = db
-    .prepare(`SELECT COUNT(*) as c FROM equipments WHERE project_id IN (${placeholders}) AND status = 'OPERACIONAL'`)
-    .get(...targetProjectIds).c;
+    .prepare(`SELECT COUNT(*) as c FROM equipments WHERE project_id IN (${placeholders}) AND status IN (${opCodes.map(() => '?').join(',')})`)
+    .get(...targetProjectIds, ...opCodes).c;
 
   const photosCount = db
     .prepare(`SELECT COUNT(*) as c FROM photos WHERE project_id IN (${placeholders})`)
@@ -753,20 +755,21 @@ app.get('/api/dashboard', authenticate, (req, res) => {
     .all(...targetProjectIds, plus30)
     .map((row) => ({ ...row, expired: String(row.aso_expiry).slice(0, 10) < todayIso }));
 
+  const blockedCodes = equipmentParams.statusCodes(db, 'INDISPONIVEL');
   const dueMaintenances = db
     .prepare(`
       SELECT eq.id, eq.code, eq.name, eq.status, eq.next_maintenance, p.code as project_code, p.name as project_name
       FROM equipments eq
       LEFT JOIN projects p ON p.id = eq.project_id
       WHERE eq.project_id IN (${placeholders})
-        AND eq.status != 'INDISPONIVEL'
+        AND eq.status NOT IN (${blockedCodes.map(() => '?').join(',')})
         AND eq.next_maintenance IS NOT NULL
         AND trim(eq.next_maintenance) != ''
         AND substr(eq.next_maintenance, 1, 10) <= ?
       ORDER BY eq.next_maintenance ASC
       LIMIT 10
     `)
-    .all(...targetProjectIds, plus15)
+    .all(...targetProjectIds, ...blockedCodes, plus15)
     .map((row) => ({ ...row, overdue: String(row.next_maintenance).slice(0, 10) < todayIso }));
 
   const overdueOccurrences = db
@@ -1719,10 +1722,20 @@ app.delete('/api/employees/:id', authenticate, (req, res) => {
 
 // Importação / exportação por planilha dos Módulos 4 e 5
 registerImportRoutes(app, { db, authenticate, can, canUserAccessProject, syncRdoWorkForce, validateEmployeePeriod });
+// Categorias e status operacionais de equipamentos (Configurações)
+equipmentParams.registerEquipmentParamRoutes(app, { db, authenticate });
 
 // ============================================================================
 // 4. CADASTRO DE EQUIPAMENTOS (MÓDULO 4)
 // ============================================================================
+
+// Categoria e status precisam estar na lista de Configurações > Campos de Equipamentos.
+function equipmentParamError(category, status) {
+  const has = (group, code) => db.prepare('SELECT 1 FROM equipment_params WHERE group_key = ? AND code = ?').get(group, code);
+  if (category && !has('CATEGORY', category)) return `Categoria "${category}" não está cadastrada em Configurações.`;
+  if (status && !has('STATUS', status)) return `Status "${status}" não está cadastrado em Configurações.`;
+  return null;
+}
 
 app.get('/api/equipments', authenticate, (req, res) => {
   const { projectId } = req.query;
@@ -1780,6 +1793,8 @@ app.post('/api/equipments', authenticate, (req, res) => {
   if (!code || !name || !category) {
     return res.status(400).json({ error: 'Código/TAG, Nome e Categoria são obrigatórios.' });
   }
+  const paramError = equipmentParamError(category, status || 'OPERACIONAL');
+  if (paramError) return res.status(400).json({ error: paramError });
 
   if (project_id && !canUserAccessProject(req.user, project_id)) {
     return res.status(403).json({ error: 'Sem permissão para alocar equipamento nesta obra.' });
@@ -1844,6 +1859,9 @@ app.put('/api/equipments/:id', authenticate, (req, res) => {
     mobilized_at,
     demobilized_at
   } = req.body;
+
+  const paramError = equipmentParamError(category, status || existing.status || 'OPERACIONAL');
+  if (paramError) return res.status(400).json({ error: paramError });
 
   try {
     db.prepare(`
@@ -3412,30 +3430,32 @@ function workForceDetail(projectId, date) {
 // hoje não conta nas folhas de hoje em diante (o status não guarda histórico).
 function activeEquipments(projectId, date) {
   const today = new Date().toISOString().slice(0, 10);
+  const operating = new Set(equipmentParams.statusCodes(db, 'OPERACAO'));
+  const stopped = new Set([...equipmentParams.statusCodes(db, 'MANUTENCAO'), ...equipmentParams.statusCodes(db, 'INDISPONIVEL')]);
   return db
     .prepare(`
-      SELECT id, code, name, category, status FROM equipments
+      SELECT id, code, name, category, status, mobilized_at FROM equipments
       WHERE project_id = ?
-        AND (
-          (COALESCE(mobilized_at, '') <> '' AND mobilized_at <= ?)
-          OR (COALESCE(mobilized_at, '') = '' AND status = 'OPERACIONAL')
-        )
+        AND (COALESCE(mobilized_at, '') = '' OR mobilized_at <= ?)
         AND (COALESCE(demobilized_at, '') = '' OR demobilized_at >= ?)
     `)
     .all(projectId, date, date)
-    .filter((e) => !(date >= today && (e.status === 'EM_MANUTENCAO' || e.status === 'INDISPONIVEL')));
+    .filter((e) => String(e.mobilized_at || '') !== '' || operating.has(e.status))
+    .filter((e) => !(date >= today && stopped.has(e.status)))
+    .map(({ mobilized_at, ...e }) => e);
 }
 
 function equipmentDetail(projectId, date) {
   const list = activeEquipments(projectId, date);
   const byCat = {};
   for (const e of list) {
-    const key = String(e.category || 'Outros').trim() || 'Outros';
+    const key = String(e.category || '').trim() ? equipmentParams.labelOf(db, 'CATEGORY', e.category).split(' (')[0] : 'Outros';
     byCat[key] = (byCat[key] || 0) + 1;
   }
+  const maintCodes = equipmentParams.statusCodes(db, 'MANUTENCAO');
   const inMaintenance = db
-    .prepare("SELECT COUNT(*) as c FROM equipments WHERE project_id = ? AND status = 'EM_MANUTENCAO'")
-    .get(projectId).c;
+    .prepare(`SELECT COUNT(*) as c FROM equipments WHERE project_id = ? AND status IN (${maintCodes.map(() => '?').join(',')})`)
+    .get(projectId, ...maintCodes).c;
   return {
     count: list.length,
     by_category: Object.entries(byCat)

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { SYSTEM_ROLES, normalizePermissions } = require('./permissions');
 const { ensureRainStationTables, migratePluviometryToStations } = require('./rainStations');
+const { ensureEquipmentParams } = require('./equipmentParams');
 
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, '..', 'data');
 const uploadsDir = process.env.UPLOADS_DIR
@@ -335,6 +336,8 @@ function initDatabase() {
   const freshDatabase = seedIfEmpty();
   // Dados extras de demonstração só são criados em banco novo — nunca alteram dados reais de produção.
   if (freshDatabase) ensureOccurrenceSeedExtras();
+  // Categorias e status operacionais de equipamentos (Configurações > Campos de Equipamentos)
+  ensureEquipmentParams(db);
   // Bases pluviométricas compartilhadas: leva a chuva já gravada nas obras para as bases (uma vez só)
   migratePluviometryToStations(db);
   ensureMainAdmin();

@@ -8,6 +8,7 @@
 // decisão escolhida para cada linha (criar, ignorar, atualizar ou mesclar).
 const ExcelJS = require('exceljs');
 const multer = require('multer');
+const equipmentParams = require('./equipmentParams');
 
 const MAX_ROWS = 5000;
 
@@ -157,21 +158,14 @@ const ENTITIES = {
     fields: [
       { key: 'code', label: 'Código / TAG', required: true, type: 'code', example: 'ESC-010', aliases: ['codigo', 'tag', 'patrimonio'], help: 'É a chave usada para identificar duplicados.' },
       { key: 'name', label: 'Nome / Descrição', required: true, example: 'Escavadeira Hidráulica 20t', aliases: ['nome', 'descricao', 'equipamento'] },
+      // Categoria e status vêm da lista de Configurações > Campos de Equipamentos. Valor que não está
+      // na lista não é erro: vira opção nova (ou, se for parecido com uma existente, o usuário decide).
       {
         key: 'category',
         label: 'Categoria',
         required: true,
-        type: 'enum',
-        options: [
-          { value: 'PESADO', label: 'Linha Amarela / Pesado (Escavadeira, Compactador)', aliases: ['pesado', 'linha amarela'] },
-          { value: 'ELEVACAO', label: 'Transporte Vertical (Grua, Cremalheira, Plataforma)', aliases: ['elevacao', 'transporte vertical'] },
-          { value: 'CONCRETAGEM', label: 'Concretagem (Betoneira, Vibrador, Bomba)', aliases: ['concretagem'] },
-          { value: 'ELETRICO', label: 'Ferramental Elétrico / Gerador / Solda', aliases: ['eletrico', 'ferramental'] },
-          { value: 'ANDAIME_ESCORAMENTO', label: 'Andaimes / Escoramento Metálico', aliases: ['andaime', 'andaimes', 'escoramento'] },
-          { value: 'MEDICAO', label: 'Topografia e Medição (Estação Total, Nível Laser)', aliases: ['medicao', 'topografia'] },
-          { value: 'SEGURANCA', label: 'Proteção Coletiva (EPC / Linha de Vida)', aliases: ['seguranca', 'epc', 'protecao coletiva'] },
-          { value: 'OUTROS', label: 'Outros Equipamentos', aliases: ['outros', 'outro'] }
-        ],
+        type: 'param',
+        group: 'CATEGORY',
         example: 'Linha Amarela / Pesado (Escavadeira, Compactador)'
       },
       { key: 'brand', label: 'Marca', example: 'Caterpillar', aliases: ['fabricante'] },
@@ -194,16 +188,11 @@ const ENTITIES = {
       {
         key: 'status',
         label: 'Status',
-        type: 'enum',
-        options: [
-          { value: 'OPERACIONAL', label: 'Em Operação', aliases: ['operacional', 'operacao'] },
-          { value: 'DISPONIVEL', label: 'Disponível (Almoxarifado)', aliases: ['disponivel'] },
-          { value: 'EM_MANUTENCAO', label: 'Em Manutenção', aliases: ['manutencao'] },
-          { value: 'INDISPONIVEL', label: 'Indisponível / Bloqueado', aliases: ['indisponivel', 'bloqueado'] }
-        ],
+        type: 'param',
+        group: 'STATUS',
         default: 'OPERACIONAL',
         example: 'Em Operação',
-        aliases: ['situacao']
+        aliases: ['situacao', 'status operacional']
       },
       { key: 'last_maintenance', label: 'Última manutenção', type: 'date', example: '10/10/2026', aliases: ['ultima manutencao'] },
       { key: 'next_maintenance', label: 'Próxima manutenção', type: 'date', example: '10/01/2027', aliases: ['proxima manutencao'] },
@@ -387,7 +376,7 @@ async function buildWorkbook(entity, { projects, records, includeExample, canSee
   const lists = wb.addWorksheet('Listas');
   const listColumns = [];
   for (const f of fields) {
-    if (f.type === 'enum') listColumns.push({ field: f, title: f.label, values: f.options.map((o) => o.label) });
+    if (f.type === 'enum') listColumns.push({ field: f, title: f.label, values: f.options.map((o) => o.label), loose: Boolean(f.loose) });
     else if (f.suggestions) listColumns.push({ field: f, title: `${f.label} (sugestões)`, values: f.suggestions, loose: true });
     else if (f.type === 'project') listColumns.push({ field: f, title: 'Obra (código)', values: projects.map((p) => p.code), extra: projects.map((p) => p.name) });
   }
@@ -419,11 +408,11 @@ async function buildWorkbook(entity, { projects, records, includeExample, canSee
           type: 'list',
           allowBlank: true,
           formulae: [formula],
-          // Função aceita texto livre; as demais listas são obrigatórias.
+          // Função, categoria e status aceitam texto livre; as demais listas são obrigatórias.
           showErrorMessage: !lc.loose,
           errorStyle: lc.loose ? 'information' : 'stop',
           errorTitle: 'Valor inválido',
-          error: 'Escolha um dos valores da lista.'
+          error: lc.loose ? 'Valor fora da lista: na importação o sistema confere se é novo ou parecido com um existente.' : 'Escolha um dos valores da lista.'
         };
       }
     }
@@ -452,6 +441,9 @@ async function buildWorkbook(entity, { projects, records, includeExample, canSee
   for (const f of fields) {
     let desc = f.help || '';
     if (f.type === 'enum') desc = `Uma das opções: ${f.options.map((o) => o.label).join(' · ')}.`;
+    if (f.type === 'enum' && f.loose) {
+      desc = `Escolha na lista (aba "Listas") ou digite um valor novo. Na importação, valores novos são cadastrados e os parecidos com um existente são mostrados para você decidir.`;
+    }
     if (f.type === 'date') desc = 'Data no formato dd/mm/aaaa.';
     if (f.type === 'money') desc = 'Valor em reais, ex.: 250,00.';
     if (f.default && f.type === 'enum') desc += ` Vazio = ${enumLabel(f, f.default)}.`;
@@ -502,6 +494,21 @@ function registerImportRoutes(app, deps) {
     }
   });
 
+  // Campos com as listas atuais do banco (categorias e status de equipamentos ficam em Configurações).
+  const liveEntity = (entity) => ({
+    ...entity,
+    fields: entity.fields.map((f) =>
+      f.type === 'param'
+        ? {
+            ...f,
+            type: 'enum',
+            loose: true,
+            options: equipmentParams.listParams(db, f.group).map((o) => ({ value: o.code, label: o.label, aliases: o.aliases }))
+          }
+        : f
+    )
+  });
+
   const accessibleProjects = (req) => {
     const all = db.prepare('SELECT id, code, name FROM projects ORDER BY code ASC').all();
     return req.allProjects ? all : all.filter((p) => req.accessibleProjectIds.includes(Number(p.id)));
@@ -512,6 +519,7 @@ function registerImportRoutes(app, deps) {
     const data = {};
     const errors = [];
     const warnings = [];
+    const pending = {};
     const canSeeCosts = can(req, entity.moduleKey, 'view_costs');
     for (const f of entity.fields) {
       const value = clean(raw[f.key]);
@@ -528,7 +536,15 @@ function registerImportRoutes(app, deps) {
         if (!isValidCpf(value)) errors.push(`CPF inválido (${value}).`);
         data[f.key] = formatCpf(value);
       } else if (f.type === 'code') data[f.key] = value.toUpperCase();
-      else if (f.type === 'enum') {
+      else if (f.type === 'param') {
+        // Valor da lista de Configurações; se não estiver lá, fica pendente para a conferência
+        const opt = equipmentParams.findExact(ctx.params[f.group], value);
+        if (opt) data[f.key] = opt.code;
+        else {
+          data[f.key] = '';
+          pending[f.key] = value;
+        }
+      } else if (f.type === 'enum') {
         const v = matchEnum(f, value);
         if (v === null) errors.push(`${f.label}: "${value}" não está na lista de opções.`);
         data[f.key] = v || '';
@@ -553,7 +569,68 @@ function registerImportRoutes(app, deps) {
       else errors.push('Informe a obra (coluna "Obra" ou a obra de destino da importação).');
     }
     delete data.project;
-    return { data, errors, warnings };
+    return { data, errors, warnings, pending };
+  }
+
+  // Valores de categoria/status da planilha que não estão na lista: agrupa os iguais (sem contar
+  // acentos e maiúsculas) e procura os parecidos entre os cadastrados e entre os outros valores novos.
+  function buildLists(entity, rows, ctx) {
+    const lists = [];
+    for (const f of entity.fields.filter((x) => x.type === 'param')) {
+      const options = ctx.params[f.group];
+      const matched = new Map();
+      const pendingMap = new Map();
+      for (const r of rows) {
+        if (r.errors.length) continue;
+        if (r.pending[f.key] !== undefined) {
+          const value = r.pending[f.key];
+          const key = equipmentParams.normKey(value);
+          if (!pendingMap.has(key)) pendingMap.set(key, { key, spellings: new Map(), lines: [] });
+          const e = pendingMap.get(key);
+          e.spellings.set(value, (e.spellings.get(value) || 0) + 1);
+          e.lines.push(r.line);
+        } else if (r.data[f.key]) {
+          const code = r.data[f.key];
+          if (!matched.has(code)) matched.set(code, { code, count: 0, spellings: new Set() });
+          const m = matched.get(code);
+          m.count++;
+          if (r.raw_values[f.key]) m.spellings.add(r.raw_values[f.key]);
+        }
+      }
+      const pendingList = [...pendingMap.values()]
+        .map((e) => {
+          // Grafia mais usada vira o nome da opção nova
+          const value = [...e.spellings.entries()].sort((a, b) => b[1] - a[1])[0][0];
+          return { key: e.key, value, spellings: [...e.spellings.keys()], count: e.lines.length, lines: e.lines };
+        })
+        .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+      const accepted = [];
+      for (const p of pendingList) {
+        p.similar = equipmentParams
+          .findSimilar(options, p.value)
+          .slice(0, 3)
+          .map((s) => ({ kind: 'EXISTING', code: s.option.code, label: s.option.label, score: Math.round(s.score * 100) / 100 }));
+        // Parecido com outro valor novo da própria planilha (que aparece em mais linhas)
+        for (const other of accepted) {
+          if (p.similar.length < 3 && equipmentParams.isSimilar(p.value, other.value)) {
+            p.similar.push({ kind: 'NEW', key: other.key, label: other.value, score: Math.round(equipmentParams.similarity(p.value, other.value) * 100) / 100 });
+          }
+        }
+        if (!p.similar.length) accepted.push(p);
+      }
+      lists.push({
+        field: f.key,
+        label: f.label,
+        group: f.group,
+        matched: [...matched.values()].map((m) => {
+          const opt = options.find((o) => o.code === m.code) || { label: m.code };
+          return { code: m.code, label: opt.label, count: m.count, spellings: [...m.spellings].filter((sp) => sp !== opt.label) };
+        }),
+        new: pendingList.filter((p) => !p.similar.length),
+        similar: pendingList.filter((p) => p.similar.length)
+      });
+    }
+    return lists;
   }
 
   const isBlank = (v) => v === '' || v === null || v === undefined;
@@ -606,10 +683,14 @@ function registerImportRoutes(app, deps) {
       err.status = 403;
       throw err;
     }
-    const ctx = { allProjects: db.prepare('SELECT id, code, name FROM projects').all(), defaultProjectId: dp };
+    const ctx = {
+      allProjects: db.prepare('SELECT id, code, name FROM projects').all(),
+      defaultProjectId: dp,
+      params: { CATEGORY: equipmentParams.listParams(db, 'CATEGORY'), STATUS: equipmentParams.listParams(db, 'STATUS') }
+    };
     const result = rows.map((raw, i) => {
       const line = Number(raw && raw.__line) || i + 2;
-      const { data, errors, warnings } = normalizeRow(entity, req, raw || {}, ctx);
+      const { data, errors, warnings, pending } = normalizeRow(entity, req, raw || {}, ctx);
       const key = data[entity.keyField];
       let existing = null;
       if (key && errors.length === 0) {
@@ -619,13 +700,20 @@ function registerImportRoutes(app, deps) {
           existing = null;
         }
       }
-      const row = { index: i, line, data, errors, warnings, existing: null, changes: [], merge_changes: [] };
+      const raw_values = {};
+      for (const f of entity.fields.filter((x) => x.type === 'param')) raw_values[f.key] = clean((raw || {})[f.key]);
+      const row = { index: i, line, data, errors, warnings, pending, raw_values, existing: null, changes: [], merge_changes: [] };
       if (existing) {
         row.existing = { id: existing.id, ...existing };
         if (row.existing.daily_rate !== undefined && !can(req, 'EMPLOYEES', 'view_costs')) row.existing.daily_rate = null;
         if (row.existing.daily_cost !== undefined && !can(req, 'EQUIPMENTS', 'view_costs')) row.existing.daily_cost = null;
         row.changes = plannedChanges(entity, existing, data, 'UPDATE').changes;
         row.merge_changes = plannedChanges(entity, existing, data, 'MERGE').changes;
+        // Valor novo de categoria/status: aparece como mudança (o código só existe depois de gravar)
+        for (const [key, value] of Object.entries(pending)) {
+          row.changes.push({ field: key, from: existing[key] ?? '', to: `${value} (nova opção)` });
+          if (isBlank(existing[key])) row.merge_changes.push({ field: key, from: '', to: `${value} (nova opção)` });
+        }
       }
       return row;
     });
@@ -655,7 +743,72 @@ function registerImportRoutes(app, deps) {
       dup_file: result.filter((r) => r.status === 'DUP_FILE').length,
       error: result.filter((r) => r.status === 'ERROR').length
     };
-    return { rows: result, summary };
+    const lists = buildLists(entity, result, ctx);
+    return { rows: result, summary, lists };
+  }
+
+  // Decide o código de cada valor de categoria/status que não estava na lista, conforme a escolha
+  // feita na conferência: USE (usar uma opção existente), SAME_AS (juntar com outro valor novo da
+  // planilha) ou CREATE (cadastrar como opção nova). Valor sem nenhum parecido é cadastrado sozinho.
+  // As opções novas só são criadas quando alguma linha gravada usa o valor.
+  function makeListResolver(lists, listDecisions) {
+    const byField = new Map(lists.map((l) => [l.field, l]));
+    const decisionsOf = (field) => (listDecisions && typeof listDecisions[field] === 'object' ? listDecisions[field] : {});
+    const missing = [];
+    for (const l of lists) {
+      for (const p of l.similar) {
+        const d = decisionsOf(l.field)[p.key];
+        if (!d || !['USE', 'SAME_AS', 'CREATE'].includes(String(d.action || '').toUpperCase())) missing.push(`${l.label} "${p.value}"`);
+      }
+    }
+    if (missing.length) {
+      return { error: `Decida o que fazer com os valores parecidos com outros já cadastrados: ${missing.join(', ')}.` };
+    }
+    const resolved = new Map(); // `${field}|${key}` -> code
+    const created = [];
+    const mapped = [];
+    const resolve = (field, key, depth = 0) => {
+      const id = `${field}|${key}`;
+      if (resolved.has(id)) return resolved.get(id);
+      const l = byField.get(field);
+      const entry = l && [...l.new, ...l.similar].find((p) => p.key === key);
+      if (!entry) throw Object.assign(new Error('Valor de lista não reconhecido. Refaça a conferência.'), { status: 400 });
+      const d = decisionsOf(field)[key] || { action: 'CREATE' };
+      const action = String(d.action || 'CREATE').toUpperCase();
+      let code;
+      if (action === 'USE') {
+        const opt = db.prepare('SELECT * FROM equipment_params WHERE group_key = ? AND code = ?').get(l.group, String(d.code || ''));
+        if (!opt) throw Object.assign(new Error(`${l.label}: a opção escolhida para "${entry.value}" não existe mais.`), { status: 400 });
+        code = opt.code;
+        mapped.push({ field, label: l.label, from: entry.value, to: opt.label, count: 0 });
+      } else if (action === 'SAME_AS' && depth < 3 && d.key && d.key !== key) {
+        code = resolve(field, String(d.key), depth + 1);
+        const target = db.prepare('SELECT label FROM equipment_params WHERE group_key = ? AND code = ?').get(l.group, code);
+        mapped.push({ field, label: l.label, from: entry.value, to: target ? target.label : code, count: 0 });
+      } else {
+        const exact = equipmentParams.findExact(equipmentParams.listParams(db, l.group), entry.value);
+        const opt = exact || equipmentParams.insertParam(db, l.group, { label: entry.value, behavior: d.behavior });
+        code = opt.code;
+        if (!exact) created.push({ field, label: l.label, value: opt.label, behavior: opt.behavior || '', count: 0 });
+      }
+      resolved.set(id, code);
+      return code;
+    };
+    return {
+      apply(row) {
+        for (const [field, value] of Object.entries(row.pending || {})) {
+          const key = equipmentParams.normKey(value);
+          row.data[field] = resolve(field, key);
+          const item =
+            created.find((c) => c.field === field && equipmentParams.normKey(c.value) === key) ||
+            mapped.find((m) => m.field === field && equipmentParams.normKey(m.from) === key);
+          if (item) item.count++;
+        }
+        // Linhas de equipamentos já existentes também recalculam o que muda com o código final
+        row.pending = {};
+      },
+      report: () => ({ created, mapped })
+    };
   }
 
   function insertRecord(entity, d) {
@@ -744,9 +897,9 @@ function registerImportRoutes(app, deps) {
         if (req.query.format === 'csv') {
           res.setHeader('Content-Type', 'text/csv; charset=utf-8');
           res.setHeader('Content-Disposition', `attachment; filename="modelo_${entity.fileName}.csv"`);
-          return res.send(workbookToCsv(entity, opts));
+          return res.send(workbookToCsv(liveEntity(entity), opts));
         }
-        const wb = await buildWorkbook(entity, opts);
+        const wb = await buildWorkbook(liveEntity(entity), opts);
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.setHeader('Content-Disposition', `attachment; filename="modelo_${entity.fileName}.xlsx"`);
         res.send(Buffer.from(await wb.xlsx.writeBuffer()));
@@ -773,9 +926,9 @@ function registerImportRoutes(app, deps) {
         if (req.query.format === 'csv') {
           res.setHeader('Content-Type', 'text/csv; charset=utf-8');
           res.setHeader('Content-Disposition', `attachment; filename="${entity.fileName}_${stamp}.csv"`);
-          return res.send(workbookToCsv(entity, opts));
+          return res.send(workbookToCsv(liveEntity(entity), opts));
         }
-        const wb = await buildWorkbook(entity, opts);
+        const wb = await buildWorkbook(liveEntity(entity), opts);
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.setHeader('Content-Disposition', `attachment; filename="${entity.fileName}_${stamp}.xlsx"`);
         res.send(Buffer.from(await wb.xlsx.writeBuffer()));
@@ -824,8 +977,10 @@ function registerImportRoutes(app, deps) {
     // 3) Grava conforme as decisões, tudo ou nada
     app.post(`${base}/import/commit`, authenticate, (req, res, next) => {
       try {
-        const { rows, default_project_id, decisions } = req.body;
+        const { rows, default_project_id, decisions, list_decisions } = req.body;
         const analysis = analyze(entity, req, rows, default_project_id);
+        const resolver = makeListResolver(analysis.lists, list_decisions || {});
+        if (resolver.error) return res.status(400).json({ error: resolver.error });
         const decisionByIndex = new Map((Array.isArray(decisions) ? decisions : []).map((d) => [Number(d.index), String(d.action || '').toUpperCase()]));
 
         const plan = [];
@@ -870,6 +1025,7 @@ function registerImportRoutes(app, deps) {
               results.push({ line: row.line, action: 'IGNORE', message: '' });
               continue;
             }
+            resolver.apply(row);
             if (action === 'CREATE') {
               const d = { ...row.data };
               for (const f of entity.fields) {
@@ -911,7 +1067,7 @@ function registerImportRoutes(app, deps) {
           throw err;
         }
         if (moduleKey === 'EMPLOYEES') syncRdoWorkForce([...touchedProjects]);
-        res.json({ ...counts, results, projects: [...touchedProjects].filter(Boolean) });
+        res.json({ ...counts, results, projects: [...touchedProjects].filter(Boolean), options: resolver.report() });
       } catch (err) {
         next(err);
       }

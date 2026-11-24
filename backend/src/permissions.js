@@ -181,7 +181,7 @@ function can(role, moduleKey, action) {
 const METHOD_ACTION = { GET: 'view', POST: 'create', PUT: 'edit', PATCH: 'edit', DELETE: 'delete' };
 const ROUTE_RULES = [
   // Leitura aberta a qualquer usuário autenticado (usadas por vários módulos)
-  { method: 'GET', re: /^\/api\/(report-settings|occurrence-params|roles)$/, open: true },
+  { method: 'GET', re: /^\/api\/(report-settings|occurrence-params|equipment-params|roles)$/, open: true },
   { method: 'GET', re: /^\/api\/auth\//, open: true },
   // Lista das obras do usuário (já filtrada pela abrangência) — usada pelo filtro global de obra
   { method: 'GET', re: /^\/api\/projects$/, open: true },
@@ -191,6 +191,7 @@ const ROUTE_RULES = [
   { re: /^\/api\/roles/, module: 'SETTINGS', action: 'manage_roles' },
   { method: 'POST', re: /^\/api\/occurrence-params\/reset$/, module: 'SETTINGS', action: 'edit' },
   { re: /^\/api\/(report-settings|occurrence-params)/, module: 'SETTINGS' },
+  { re: /^\/api\/equipment-params/, module: 'SETTINGS', action: 'edit' },
   // Responsáveis por obra: leitura para quem acessa a obra; troca/correção exige alterar Configurações
   { method: 'GET', re: /^\/api\/signatories/, open: true },
   { re: /^\/api\/signatories/, module: 'SETTINGS', action: 'edit' },
