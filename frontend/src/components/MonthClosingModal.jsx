@@ -321,7 +321,7 @@ export default function MonthClosingModal({
                         </div>
                       )}
                     </CheckRow>
-                    <CheckRow state="ok" label="Fotos do mês" detail={`${data.photos_count} fotos`} />
+                    <CheckRow state="ok" label="Fotos do mês" detail={`${data.photos_count} fotos no relatório (★)`} />
                     {(outdated.length > 0 || noResources.length > 0) && (
                       <CheckRow
                         state="warn"

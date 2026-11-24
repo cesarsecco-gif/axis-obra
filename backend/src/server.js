@@ -12,6 +12,7 @@ const {
   isLegacyHash,
   seedOccurrenceParamsIfEmpty,
   seedPhotoStagesIfEmpty,
+  evidencePhotoStage,
   dataDir,
   uploadsDir
 } = require('./db');
@@ -2414,6 +2415,69 @@ function saveOccPhotoGps(occPhotoId, ph, imageUrl) {
   );
 }
 
+// Galeria única: a foto enviada na ocorrência (ou na resposta do atendimento) é gravada no Registro Fotográfico
+// como evidência (fora do relatório do mês e sem gerar serviço no RDO) e ligada à ocorrência pelo source_photo_id.
+// Retorna o id do vínculo em occurrence_photos, ou null se a imagem for inválida.
+function saveOccurrenceUpload(occ, user, ph, { phase, stepId = null } = {}) {
+  if (!occ) return null;
+  const url = saveBase64Image(ph?.base64);
+  if (!url) return null;
+  const finalPhase = stepId ? 'ATENDIMENTO' : OCC_PHOTO_PHASES.includes(phase) ? phase : 'REGISTRO';
+  const gps = parseGpsBody(ph) || gpsFromStoredFile(url);
+  const caption = String(ph?.caption || '').trim().slice(0, 300);
+  const isDate = (v) => typeof v === 'string' && v !== '' && validIsoDate(v);
+  const takenAt = isDate(ph?.taken_at)
+    ? ph.taken_at
+    : finalPhase === 'REGISTRO' && isDate(occ.occurrence_date)
+      ? occ.occurrence_date
+      : todayISO();
+  const photo = db
+    .prepare(
+      `INSERT INTO photos (project_id, user_id, title, description, stage, location_area, taken_at, image_url, weather_condition,
+         latitude, longitude, gps_source, gps_checked, origin, in_report, is_service)
+       VALUES (?, ?, ?, '', ?, ?, ?, ?, 'SOL', ?, ?, ?, 1, ?, 0, 0)`
+    )
+    .run(
+      occ.project_id,
+      user?.id || null,
+      caption || occ.title,
+      evidencePhotoStage(),
+      occ.location_area || '',
+      takenAt,
+      url,
+      gps ? gps.latitude : null,
+      gps ? gps.longitude : null,
+      gps ? gps.gps_source : '',
+      stepId ? 'ATENDIMENTO' : 'OCORRENCIA'
+    );
+  const info = db
+    .prepare(
+      `INSERT INTO occurrence_photos (occurrence_id, user_id, image_url, caption, phase, step_id, source_photo_id,
+         latitude, longitude, gps_source, gps_checked)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+    )
+    .run(
+      occ.id,
+      user?.id || null,
+      url,
+      caption,
+      finalPhase,
+      stepId,
+      Number(photo.lastInsertRowid),
+      gps ? gps.latitude : null,
+      gps ? gps.longitude : null,
+      gps ? gps.gps_source : ''
+    );
+  return Number(info.lastInsertRowid);
+}
+
+// Foto da galeria que só existia como evidência (enviada pela ocorrência, sem outro uso): pode sair junto com o vínculo.
+function isOrphanEvidencePhoto(photo) {
+  if (!photo || (photo.origin || 'GALERIA') === 'GALERIA') return false;
+  if (Number(photo.in_report) === 1 || Number(photo.is_service) === 1) return false;
+  return !db.prepare('SELECT 1 FROM occurrence_photos WHERE source_photo_id = ? LIMIT 1').get(photo.id);
+}
+
 // Mesma recuperação única para as fotos enviadas direto nas ocorrências.
 function backfillOccurrencePhotoGps() {
   try {
@@ -2467,7 +2531,45 @@ app.get('/api/photos', authenticate, (req, res) => {
 
   query += ' ORDER BY ph.taken_at DESC, ph.id DESC';
   const rows = db.prepare(query).all(...params).map(withFileSize);
-  res.json(perms.can(req.role, 'OCCURRENCES', 'view') ? attachLinkedOccurrences(rows) : rows);
+  // Quem não vê ocorrências não vê as evidências enviadas por elas.
+  if (!perms.can(req.role, 'OCCURRENCES', 'view')) {
+    return res.json(rows.filter((r) => (r.origin || 'GALERIA') === 'GALERIA'));
+  }
+  res.json(attachLinkedOccurrences(rows));
+});
+
+const PHOTO_SELECT = `
+  SELECT ph.*, p.name as project_name, p.code as project_code, u.name as author_name
+  FROM photos ph
+  JOIN projects p ON p.id = ph.project_id
+  LEFT JOIN users u ON u.id = ph.user_id
+  WHERE ph.id = ?`;
+
+// Uma foto da galeria, com as ocorrências em que é usada (editor "Editar foto" aberto pela ocorrência).
+app.get('/api/photos/:id', authenticate, (req, res) => {
+  const row = db.prepare(PHOTO_SELECT).get(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Registro fotográfico não encontrado.' });
+  if (!canUserAccessProject(req.user, row.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const canSeeOcc = perms.can(req.role, 'OCCURRENCES', 'view');
+  if (!canSeeOcc && (row.origin || 'GALERIA') !== 'GALERIA') return res.status(403).json({ error: 'Sem acesso a esta foto.' });
+  const photo = withFileSize(row);
+  res.json(canSeeOcc ? attachLinkedOccurrences([photo])[0] : photo);
+});
+
+// Liga ou desliga várias fotos no relatório fotográfico do mês (★).
+app.post('/api/photos/report-flags', authenticate, (req, res) => {
+  const ids = [...new Set((req.body?.photo_ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return res.status(400).json({ error: 'Escolha ao menos uma foto.' });
+  if (ids.length > 2000) return res.status(400).json({ error: 'Escolha no máximo 2000 fotos por vez.' });
+  const inReport = req.body?.in_report ? 1 : 0;
+  const ph = ids.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT id, project_id FROM photos WHERE id IN (${ph})`).all(...ids);
+  if (rows.length !== ids.length) return res.status(404).json({ error: 'Uma das fotos não foi encontrada. Atualize a galeria.' });
+  if (rows.some((r) => !canUserAccessProject(req.user, r.project_id))) {
+    return res.status(403).json({ error: 'Sem permissão em uma das obras dessas fotos.' });
+  }
+  db.prepare(`UPDATE photos SET in_report = ? WHERE id IN (${ph})`).run(inReport, ...ids);
+  res.json({ updated: ids.length, in_report: inReport });
 });
 
 // Ocorrências em que cada foto do Registro Fotográfico foi usada (selo "Ocorrência #N" na galeria).
@@ -2475,15 +2577,15 @@ function attachLinkedOccurrences(rows) {
   if (!rows.length) return rows;
   const links = db
     .prepare(
-      `SELECT DISTINCT op.source_photo_id AS photo_id, o.id, o.title, o.status
+      `SELECT op.source_photo_id AS photo_id, o.id, o.title, o.status, MIN(op.phase) AS phase
        FROM occurrence_photos op JOIN occurrences o ON o.id = op.occurrence_id
-       WHERE op.source_photo_id IS NOT NULL ORDER BY o.id ASC`
+       WHERE op.source_photo_id IS NOT NULL GROUP BY op.source_photo_id, o.id ORDER BY o.id ASC`
     )
     .all();
   const map = new Map();
   links.forEach((l) => {
     if (!map.has(l.photo_id)) map.set(l.photo_id, []);
-    map.get(l.photo_id).push({ id: l.id, title: l.title, status: l.status });
+    map.get(l.photo_id).push({ id: l.id, title: l.title, status: l.status, phase: l.phase || 'REGISTRO' });
   });
   return rows.map((r) => ({ ...r, occurrences: map.get(r.id) || [] }));
 }
@@ -2588,8 +2690,16 @@ app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
     weather_condition,
     image_base64
   } = req.body;
+  // Finalidades: só mudam quando enviadas ("1"/"0", true/false).
+  const flag = (v, current) => (v === undefined ? Number(current ?? 1) : v === true || v === 1 || v === '1' || v === 'true' ? 1 : 0);
+  const inReport = flag(req.body.in_report, existing.in_report);
+  const isService = flag(req.body.is_service, existing.is_service);
 
   const targetProjectId = project_id ? Number(project_id) : existing.project_id;
+  const linkedOcc = db.prepare('SELECT DISTINCT occurrence_id FROM occurrence_photos WHERE source_photo_id = ?').all(photoId);
+  if (linkedOcc.length && targetProjectId !== Number(existing.project_id)) {
+    return res.status(409).json({ error: 'Esta foto é evidência de ocorrência e não pode mudar de obra.' });
+  }
   if (!canUserAccessProject(req.user, targetProjectId)) {
     return res.status(403).json({ error: 'Sem permissão para transferir foto para esta obra.' });
   }
@@ -2623,7 +2733,7 @@ app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
     UPDATE photos
     SET project_id = ?, title = ?, description = ?, stage = ?,
         location_area = ?, taken_at = ?, image_url = ?, weather_condition = ?,
-        latitude = ?, longitude = ?, gps_source = ?, gps_checked = 1
+        latitude = ?, longitude = ?, gps_source = ?, gps_checked = 1, in_report = ?, is_service = ?
     WHERE id = ?
   `).run(
     targetProjectId,
@@ -2637,8 +2747,23 @@ app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
     gps ? gps.latitude : null,
     gps ? gps.longitude : null,
     gps ? gps.gps_source : '',
+    inReport,
+    isService,
     photoId
   );
+
+  // Evidência de ocorrência: mudança de localização fica no histórico de cada ocorrência.
+  const sameCoord = (a, b) => (a === null || a === undefined ? null : Number(a)) === (b === null || b === undefined ? null : Number(b));
+  const newLat = gps ? gps.latitude : null;
+  const newLng = gps ? gps.longitude : null;
+  if (linkedOcc.length && (!sameCoord(existing.latitude, newLat) || !sameCoord(existing.longitude, newLng))) {
+    const what = newLat === null ? 'removeu a localização' : existing.latitude === null || existing.latitude === undefined ? 'marcou a localização' : 'ajustou a localização';
+    const label = (title ? title.trim() : existing.title) || 'sem título';
+    linkedOcc.forEach(({ occurrence_id: oid }) => {
+      const occ = db.prepare('SELECT status FROM occurrences WHERE id = ?').get(oid);
+      if (occ) logOccurrenceHistory(oid, req.user, occ.status, occ.status, `${req.user.name} ${what} da foto "${label}" no Registro Fotográfico`);
+    });
+  }
 
   const updated = db
     .prepare(`
@@ -2668,9 +2793,22 @@ app.delete('/api/photos/:id', authenticate, (req, res) => {
     return res.status(403).json({ error: 'Sem permissão.' });
   }
 
+  // Evidência de ocorrência não sai da galeria: primeiro é preciso tirá-la da ocorrência.
+  const usedIn = db
+    .prepare(
+      `SELECT DISTINCT o.id, o.title FROM occurrence_photos op JOIN occurrences o ON o.id = op.occurrence_id
+       WHERE op.source_photo_id = ? ORDER BY o.id ASC`
+    )
+    .all(photoId);
+  if (usedIn.length) {
+    const names = usedIn.map((o) => `#${o.id}`).join(', ');
+    return res.status(409).json({
+      error: `Esta foto é evidência da ocorrência ${names}. Tire a foto da ocorrência antes de excluir, ou só tire a ★ para ela sair do relatório.`,
+      occurrences: usedIn
+    });
+  }
+
   db.prepare('DELETE FROM photos WHERE id = ?').run(photoId);
-  // A foto continua nas ocorrências em que foi usada; só perde o vínculo com o registro de origem.
-  db.prepare('UPDATE occurrence_photos SET source_photo_id = NULL WHERE source_photo_id = ?').run(photoId);
   removeUnusedPhotoFile(existing.image_url);
   syncRdoFromPhotos(existing.project_id, existing.taken_at);
   res.json({ success: true });
@@ -2840,7 +2978,8 @@ const attachOccurrencePhotos = (rows) => {
     .prepare(
       `SELECT op.*, sp.title AS source_title, sp.taken_at AS source_taken_at, sp.location_area AS source_location,
               su.name AS source_author_name,
-              sp.latitude AS source_latitude, sp.longitude AS source_longitude, sp.gps_source AS source_gps_source
+              sp.latitude AS source_latitude, sp.longitude AS source_longitude, sp.gps_source AS source_gps_source,
+              sp.in_report AS source_in_report, sp.is_service AS source_is_service, sp.origin AS source_origin
        FROM occurrence_photos op
        LEFT JOIN photos sp ON sp.id = op.source_photo_id
        LEFT JOIN users su ON su.id = sp.user_id
@@ -2849,11 +2988,12 @@ const attachOccurrencePhotos = (rows) => {
     .all(...ids);
   const map = new Map();
   photos.forEach((p) => {
-    // Foto do Registro Fotográfico: a localização é a da foto de origem (ajustes lá valem aqui).
-    if (p.source_photo_id && p.source_latitude !== null && p.source_latitude !== undefined) {
-      p.latitude = p.source_latitude;
-      p.longitude = p.source_longitude;
-      p.gps_source = p.source_gps_source || 'EXIF';
+    // Foto do Registro Fotográfico: a localização é a da foto de origem (ajustes lá valem aqui, inclusive remover).
+    if (p.source_photo_id && p.source_origin !== null && p.source_origin !== undefined) {
+      const has = p.source_latitude !== null && p.source_latitude !== undefined;
+      p.latitude = has ? p.source_latitude : null;
+      p.longitude = has ? p.source_longitude : null;
+      p.gps_source = has ? p.source_gps_source || 'EXIF' : '';
     }
     delete p.source_latitude;
     delete p.source_longitude;
@@ -3029,16 +3169,8 @@ app.post('/api/occurrences', authenticate, (req, res) => {
   }
 
   if (Array.isArray(photos)) {
-    const ins = db.prepare(
-      'INSERT INTO occurrence_photos (occurrence_id, user_id, image_url, caption, phase) VALUES (?, ?, ?, ?, ?)'
-    );
-    photos.slice(0, 20).forEach((ph) => {
-      const url = saveBase64Image(ph?.base64);
-      if (url) {
-        const info = ins.run(occId, req.user.id, url, ph.caption || '', ph.phase || 'REGISTRO');
-        saveOccPhotoGps(info.lastInsertRowid, ph, url);
-      }
-    });
+    const occ = db.prepare('SELECT * FROM occurrences WHERE id = ?').get(occId);
+    photos.slice(0, 20).forEach((ph) => saveOccurrenceUpload(occ, req.user, ph, { phase: ph?.phase }));
   }
 
   res.status(201).json(getOccurrenceFull(occId));
@@ -3116,16 +3248,8 @@ app.put('/api/occurrences/:id', authenticate, (req, res) => {
 
   // Fotos novas anexadas no formulário de edição (galeria ou câmera).
   if (Array.isArray(photos) && photos.length > 0) {
-    const ins = db.prepare(
-      'INSERT INTO occurrence_photos (occurrence_id, user_id, image_url, caption, phase) VALUES (?, ?, ?, ?, ?)'
-    );
-    photos.slice(0, 20).forEach((ph) => {
-      const url = saveBase64Image(ph?.base64);
-      if (url) {
-        const info = ins.run(occId, req.user.id, url, ph.caption || '', ph.phase || 'REGISTRO');
-        saveOccPhotoGps(info.lastInsertRowid, ph, url);
-      }
-    });
+    const occ = db.prepare('SELECT * FROM occurrences WHERE id = ?').get(occId);
+    photos.slice(0, 20).forEach((ph) => saveOccurrenceUpload(occ, req.user, ph, { phase: ph?.phase }));
   }
 
   if (newStatus !== existing.status) {
@@ -3152,8 +3276,14 @@ app.delete('/api/occurrences/:id', authenticate, (req, res) => {
   }
   if (!canManageOccurrence(req, existing)) return res.status(403).json({ error: OCC_OWNER_ONLY });
 
-  const photos = db.prepare('SELECT image_url FROM occurrence_photos WHERE occurrence_id = ?').all(occId);
+  const photos = db.prepare('SELECT image_url, source_photo_id FROM occurrence_photos WHERE occurrence_id = ?').all(occId);
   db.prepare('DELETE FROM occurrence_photos WHERE occurrence_id = ?').run(occId);
+  // Evidências que só existiam por esta ocorrência (fora do relatório e do RDO) saem da galeria também.
+  photos.forEach((p) => {
+    if (!p.source_photo_id) return;
+    const src = db.prepare('SELECT * FROM photos WHERE id = ?').get(p.source_photo_id);
+    if (isOrphanEvidencePhoto(src)) db.prepare('DELETE FROM photos WHERE id = ?').run(src.id);
+  });
   db.prepare('DELETE FROM occurrence_history WHERE occurrence_id = ?').run(occId);
   db.prepare('DELETE FROM occurrences WHERE id = ?').run(occId);
   // Fotos vindas do Registro Fotográfico usam o mesmo arquivo: só apaga o que ninguém mais usa.
@@ -3176,17 +3306,9 @@ app.post('/api/occurrences/:id/photos', authenticate, (req, res) => {
     return res.status(400).json({ error: 'Nenhuma imagem enviada.' });
   }
 
-  const ins = db.prepare(
-    'INSERT INTO occurrence_photos (occurrence_id, user_id, image_url, caption, phase) VALUES (?, ?, ?, ?, ?)'
-  );
   let saved = 0;
   photos.slice(0, 20).forEach((ph) => {
-    const url = saveBase64Image(ph?.base64);
-    if (url) {
-      const info = ins.run(occId, req.user.id, url, ph.caption || '', ph.phase || 'REGISTRO');
-      saveOccPhotoGps(info.lastInsertRowid, ph, url);
-      saved += 1;
-    }
+    if (saveOccurrenceUpload(existing, req.user, ph, { phase: ph?.phase })) saved += 1;
   });
   if (saved === 0) return res.status(400).json({ error: 'Formato de imagem inválido.' });
 
@@ -3319,8 +3441,16 @@ app.delete('/api/occurrence-photos/:photoId', authenticate, (req, res) => {
   }
   if (!canManageOccurrence(req, occ)) return res.status(403).json({ error: OCC_OWNER_ONLY });
   db.prepare('DELETE FROM occurrence_photos WHERE id = ?').run(photoId);
+  // A foto continua no Registro Fotográfico. Com alsoGallery=1, sai também da galeria se não tem outro uso.
+  let galleryRemoved = false;
+  const source = photo.source_photo_id ? db.prepare('SELECT * FROM photos WHERE id = ?').get(photo.source_photo_id) : null;
+  const wantsGallery = ['1', 'true'].includes(String(req.query.alsoGallery || ''));
+  if (source && wantsGallery && isOrphanEvidencePhoto(source)) {
+    db.prepare('DELETE FROM photos WHERE id = ?').run(source.id);
+    galleryRemoved = true;
+  }
   removeUnusedPhotoFile(photo.image_url);
-  res.json({ success: true });
+  res.json({ success: true, gallery_removed: galleryRemoved });
 });
 
 // ---------------------------------------------------------------------------
@@ -3420,17 +3550,11 @@ function parseTarget(body, occ) {
 
 function saveStepPhotos(occId, stepId, userId, photos) {
   if (!Array.isArray(photos)) return 0;
-  const ins = db.prepare(
-    "INSERT INTO occurrence_photos (occurrence_id, user_id, image_url, caption, phase, step_id) VALUES (?, ?, ?, ?, 'ATENDIMENTO', ?)"
-  );
+  const occ = db.prepare('SELECT * FROM occurrences WHERE id = ?').get(occId);
+  if (!occ) return 0;
   let saved = 0;
   photos.slice(0, 20).forEach((ph) => {
-    const url = saveBase64Image(ph?.base64);
-    if (url) {
-      const info = ins.run(occId, userId, url, ph.caption || '', stepId);
-      saveOccPhotoGps(info.lastInsertRowid, ph, url);
-      saved += 1;
-    }
+    if (saveOccurrenceUpload(occ, { id: userId }, ph, { phase: 'ATENDIMENTO', stepId })) saved += 1;
   });
   return saved;
 }
@@ -3942,9 +4066,11 @@ const parseJsonList = (raw) => {
   }
 };
 
+// Só fotos marcadas como "Serviço executado" alimentam o RDO (evidências de ocorrência não viram serviço).
+const SERVICE_PHOTO = 'COALESCE(is_service, 1) = 1';
 const photoServicesFor = (projectId, date) => {
   const set = new Set();
-  db.prepare('SELECT title FROM photos WHERE project_id = ? AND taken_at = ? ORDER BY id ASC')
+  db.prepare(`SELECT title FROM photos WHERE project_id = ? AND taken_at = ? AND ${SERVICE_PHOTO} ORDER BY id ASC`)
     .all(Number(projectId), date)
     .forEach((p) => {
       const t = String(p.title || '').trim().replace(/\s+/g, ' ').toUpperCase();
@@ -4441,7 +4567,7 @@ function buildMonthSnapshot(projectId, month, signatoriesOverride = null) {
       FROM photos ph
       JOIN projects p ON p.id = ph.project_id
       LEFT JOIN users u ON u.id = ph.user_id
-      WHERE ph.project_id = ? AND substr(ph.taken_at, 1, 7) = ?
+      WHERE ph.project_id = ? AND substr(ph.taken_at, 1, 7) = ? AND COALESCE(ph.in_report, 1) = 1
       ORDER BY ph.taken_at ASC, ph.id ASC
     `)
     .all(pid, month);
@@ -4467,7 +4593,7 @@ function monthChecklist(projectId, month) {
       if (role.key !== 'REPRESENTATIVE' && !sig[role.key]) missingSignatories.push({ date: d, role: role.label });
     }
   }
-  const photosCount = db.prepare('SELECT COUNT(*) as c FROM photos WHERE project_id = ? AND substr(taken_at, 1, 7) = ?').get(pid, month).c;
+  const photosCount = db.prepare('SELECT COUNT(*) as c FROM photos WHERE project_id = ? AND substr(taken_at, 1, 7) = ? AND COALESCE(in_report, 1) = 1').get(pid, month).c;
 
   const live = rdos.map((r) => withLiveRdo(r));
   const weatherCounts = { BOM: 0, INSTAVEL: 0, CHUVOSO: 0, IMPRATICAVEL: 0 };
@@ -4725,7 +4851,7 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
     .get(pid, date);
 
   const photos = db
-    .prepare('SELECT id, title, description, weather_condition FROM photos WHERE project_id = ? AND taken_at = ? ORDER BY id ASC')
+    .prepare(`SELECT id, title, description, weather_condition FROM photos WHERE project_id = ? AND taken_at = ? AND ${SERVICE_PHOTO} ORDER BY id ASC`)
     .all(pid, date);
 
   const pluv = getDayPluviometry(pid, date);
@@ -5038,7 +5164,7 @@ function planRdoBatch(pid, { include_empty = false, fromDate, toDate } = {}) {
     return { status: 400, error: 'Informe datas válidas no formato AAAA-MM-DD.' };
   }
   const photos = db
-    .prepare('SELECT id, taken_at, title FROM photos WHERE project_id = ? ORDER BY taken_at ASC')
+    .prepare(`SELECT id, taken_at, title FROM photos WHERE project_id = ? AND ${SERVICE_PHOTO} ORDER BY taken_at ASC`)
     .all(pid);
   const photoDates = [...new Set(photos.map((p) => p.taken_at).filter(Boolean))].sort();
 
@@ -5275,7 +5401,7 @@ app.get('/api/rdo/photo-dates', authenticate, (req, res) => {
     return res.status(403).json({ error: 'Sem permissão.' });
   }
 
-  const photos = db.prepare('SELECT taken_at, COUNT(*) as count FROM photos WHERE project_id = ? GROUP BY taken_at ORDER BY taken_at ASC').all(pid);
+  const photos = db.prepare(`SELECT taken_at, COUNT(*) as count FROM photos WHERE project_id = ? AND ${SERVICE_PHOTO} GROUP BY taken_at ORDER BY taken_at ASC`).all(pid);
   const existingRdos = db.prepare('SELECT rdo_date, folio_number, status FROM rdo_records WHERE project_id = ?').all(pid);
   const rdoMap = new Map(existingRdos.map((r) => [r.rdo_date, r]));
 
@@ -5300,7 +5426,7 @@ app.post('/api/rdo/sync-services', authenticate, (req, res) => {
     return res.status(403).json({ error: 'Sem permissão nesta obra.' });
   }
   const photos = db
-    .prepare('SELECT title, description FROM photos WHERE project_id = ? AND taken_at = ? ORDER BY id ASC')
+    .prepare(`SELECT title, description FROM photos WHERE project_id = ? AND taken_at = ? AND ${SERVICE_PHOTO} ORDER BY id ASC`)
     .all(pid, rdo_date);
 
   const serviceSet = new Set();

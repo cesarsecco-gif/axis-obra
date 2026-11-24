@@ -316,6 +316,7 @@ function initDatabase() {
 
   ensureSamplePhotos();
   ensurePhotoGpsColumns();
+  ensurePhotoUsageColumns();
   ensurePluviometryColumns();
   ensureRainStationTables(db);
   ensureReportSettingsColumns();
@@ -343,6 +344,7 @@ function initDatabase() {
   migratePluviometryToStations(db);
   // Movimentações de funcionários e equipamentos entre obras (aproveita as datas já cadastradas, uma vez só)
   ensureResourceMovements(db);
+  migrateOccurrencePhotosToGallery();
   ensureMainAdmin();
 }
 
@@ -518,6 +520,78 @@ function ensurePhotoGpsColumns() {
   if (!occCols.includes('longitude')) db.exec('ALTER TABLE occurrence_photos ADD COLUMN longitude REAL;');
   if (!occCols.includes('gps_source')) db.exec("ALTER TABLE occurrence_photos ADD COLUMN gps_source TEXT DEFAULT '';");
   if (!occCols.includes('gps_checked')) db.exec('ALTER TABLE occurrence_photos ADD COLUMN gps_checked INTEGER DEFAULT 0;');
+}
+
+// Galeria única: finalidades de cada foto do Registro Fotográfico.
+// origin: GALERIA (enviada no Registro Fotográfico), OCORRENCIA (enviada na ocorrência) ou ATENDIMENTO (resposta do responsável).
+// in_report = 1: entra no relatório fotográfico do mês (★). is_service = 1: o título vira serviço no RDO do dia.
+// Fotos que já existiam continuam no relatório e no RDO (padrão 1), como antes.
+function ensurePhotoUsageColumns() {
+  const cols = db.prepare("PRAGMA table_info('photos')").all().map((c) => c.name);
+  if (!cols.includes('origin')) db.exec("ALTER TABLE photos ADD COLUMN origin TEXT DEFAULT 'GALERIA';");
+  if (!cols.includes('in_report')) db.exec('ALTER TABLE photos ADD COLUMN in_report INTEGER DEFAULT 1;');
+  if (!cols.includes('is_service')) db.exec('ALTER TABLE photos ADD COLUMN is_service INTEGER DEFAULT 1;');
+}
+
+// Etapa usada nas fotos que chegam pela ocorrência: "Vistoria Geral" quando existe, senão a primeira configurada.
+function evidencePhotoStage() {
+  const vist = db.prepare("SELECT code FROM occurrence_params WHERE group_key = 'PHOTO_STAGE' AND code = 'VISTORIA'").get();
+  if (vist) return vist.code;
+  const first = db
+    .prepare("SELECT code FROM occurrence_params WHERE group_key = 'PHOTO_STAGE' ORDER BY sort_order ASC, id ASC LIMIT 1")
+    .get();
+  return first ? first.code : 'VISTORIA';
+}
+
+// Uma vez: as fotos enviadas direto nas ocorrências passam a morar no Registro Fotográfico,
+// como evidência (fora do relatório e sem gerar serviço no RDO), ligadas à ocorrência pelo source_photo_id.
+function migrateOccurrencePhotosToGallery() {
+  const KEY = 'occurrence_photos_to_gallery_v1';
+  db.exec('CREATE TABLE IF NOT EXISTS app_migrations (key TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP);');
+  if (db.prepare('SELECT 1 FROM app_migrations WHERE key = ?').get(KEY)) return;
+  db.exec('BEGIN');
+  try {
+    const rows = db
+      .prepare(
+        `SELECT op.*, o.project_id, o.title AS occ_title, o.occurrence_date, o.location_area AS occ_location
+         FROM occurrence_photos op JOIN occurrences o ON o.id = op.occurrence_id
+         WHERE op.source_photo_id IS NULL ORDER BY op.id ASC`
+      )
+      .all();
+    const stage = evidencePhotoStage();
+    const ins = db.prepare(
+      `INSERT INTO photos (project_id, user_id, title, description, stage, location_area, taken_at, image_url, weather_condition,
+         latitude, longitude, gps_source, gps_checked, origin, in_report, is_service, created_at)
+       VALUES (?, ?, ?, '', ?, ?, ?, ?, 'SOL', ?, ?, ?, ?, ?, 0, 0, ?)`
+    );
+    const link = db.prepare('UPDATE occurrence_photos SET source_photo_id = ? WHERE id = ?');
+    for (const r of rows) {
+      const created = String(r.created_at || '').slice(0, 10);
+      const takenAt = r.phase === 'REGISTRO' && r.occurrence_date ? r.occurrence_date : created || r.occurrence_date;
+      const info = ins.run(
+        r.project_id,
+        r.user_id,
+        String(r.caption || '').trim() || r.occ_title,
+        stage,
+        r.occ_location || '',
+        takenAt,
+        r.image_url,
+        r.latitude,
+        r.longitude,
+        r.gps_source || '',
+        Number(r.gps_checked) ? 1 : 0,
+        r.phase === 'ATENDIMENTO' ? 'ATENDIMENTO' : 'OCORRENCIA',
+        r.created_at || new Date().toISOString()
+      );
+      link.run(Number(info.lastInsertRowid), r.id);
+    }
+    db.prepare('INSERT INTO app_migrations (key) VALUES (?)').run(KEY);
+    db.exec('COMMIT');
+    if (rows.length) console.log(`Galeria única: ${rows.length} foto(s) de ocorrências levadas ao Registro Fotográfico.`);
+  } catch (err) {
+    db.exec('ROLLBACK');
+    console.error('Falha ao levar fotos das ocorrências para o Registro Fotográfico:', err.message);
+  }
 }
 
 // Status usado quando o responsável devolve a ocorrência ao dono (bancos já existentes também recebem).
@@ -1309,6 +1383,7 @@ module.exports = {
   isLegacyHash,
   seedOccurrenceParamsIfEmpty,
   seedPhotoStagesIfEmpty,
+  evidencePhotoStage,
   ensureFlowStatusParam,
   dataDir,
   uploadsDir

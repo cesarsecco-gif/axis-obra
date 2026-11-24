@@ -2,6 +2,26 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 41,
+      "data": "2026-11-24",
+      "modulos": [
+        "fotos",
+        "rdo",
+        "ocorrencias"
+      ],
+      "novidades": [
+        "Galeria única: as fotos enviadas na ocorrência (e na resposta do atendimento) passam a ficar no Registro Fotográfico, ligadas à ocorrência",
+        "As fotos que já estavam nas ocorrências foram levadas para o Registro Fotográfico como evidência, fora do relatório e sem gerar serviço no RDO",
+        "Cada foto mostra para que está sendo usada: ★ Relatório, RDO e Oc. #N com a fase (Constatado, Tratativa, Conclusão, Atendimento); novo filtro de finalidade na galeria",
+        "Estrela no card e na seleção de várias fotos para pôr ou tirar a foto do relatório fotográfico do mês; o relatório e o fechamento do mês levam só as fotos com ★",
+        "Nova tela Escolher fotos do relatório: o mês dia por dia, toque nas fotos que entram, atalhos 1 por dia, Todas e Nenhuma, e Salvar e gerar relatório",
+        "Ocorrência: botão Editar foto abre o editor do Registro Fotográfico (coordenadas, título, data, etapa) e a opção Também no relatório fotográfico",
+        "Editor da foto ganha o quadro Uso desta foto: Relatório fotográfico, Serviço executado (vira serviço no RDO) e as ocorrências em que é evidência",
+        "Foto que é evidência não pode ser excluída pela galeria; ao tirar da ocorrência, dá para excluir também da galeria quando ela não tem outro uso",
+        "Mudança de localização de uma evidência fica registrada no histórico da ocorrência"
+      ]
+    },
+    {
       "pr": 40,
       "data": "2026-11-24",
       "modulos": [
