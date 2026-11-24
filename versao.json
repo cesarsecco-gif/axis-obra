@@ -2,6 +2,22 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 35,
+      "data": "2026-11-24",
+      "modulos": [
+        "rdo",
+        "geral"
+      ],
+      "novidades": [
+        "Painel: enquanto carrega, os cartões mostram um esboço em vez de zero; se a busca falhar, aparece o aviso com o botão Tentar novamente, e numa atualização os números anteriores continuam na tela com a indicação Atualizando",
+        "Painel e listas avisam quando a consulta terminou sem registros (por exemplo, Nenhuma folha), separado de valor zero e de erro",
+        "Cartão do RDO no painel mostra o escopo do número: 1 finalizada de 92 folhas, 91 em rascunho, todas as datas da obra; o alerta diz RDOs em rascunho neste mês (nov/2026)",
+        "No módulo RDO, a contagem do intervalo mostra obra, datas e status considerados, com a mesma regra de contagem do painel; ao trocar de obra a lista anterior some até a nova carregar",
+        "Geração de RDOs em lote (as três opções) abre uma confirmação com obra, período, quantidade de folhas, dias com e sem fotos, domingos, feriados, dias de chuva e folhas que já existem (que são ignoradas); nada é gravado antes de Gerar N RDOs",
+        "Depois da geração aparece o resumo com folhas criadas, ignoradas e que falharam; se a quantidade mudou desde a prévia, nada é gravado e a prévia é refeita"
+      ]
+    },
+    {
       "pr": 34,
       "data": "2026-11-23",
       "modulos": [

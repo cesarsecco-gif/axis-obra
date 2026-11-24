@@ -33,6 +33,7 @@ import LoginView from './components/LoginView';
 import ChangePasswordModal from './components/ChangePasswordModal';
 import DashboardView from './components/DashboardView';
 import AppVersion from './components/AppVersion';
+import { useLoadState } from './lib/useLoadState';
 import NotificationsBell from './components/NotificationsBell';
 
 // Módulos carregados sob demanda (reduz o tamanho do carregamento inicial)
@@ -66,7 +67,9 @@ export default function App() {
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState('ALL');
   const [focusOccurrenceId, setFocusOccurrenceId] = useState(null);
-  const [dashboardData, setDashboardData] = useState(null);
+  // Painel: carregando / pronto / erro separados, para não mostrar zero enquanto busca
+  // nem tratar falha da API como "sem registros".
+  const [dashboardState, runDashboardLoad, resetDashboard] = useLoadState();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [isOffline, setIsOffline] = useState(() => (typeof navigator !== 'undefined' ? !navigator.onLine : false));
@@ -85,14 +88,15 @@ export default function App() {
   const loadWorkspaceData = useCallback(
     async (projectIdOverride) => {
       if (!currentUser) return;
+      const targetProj = projectIdOverride !== undefined ? projectIdOverride : selectedProjectId;
+      const dashboardPromise = can(currentUser, 'DASHBOARD')
+        ? runDashboardLoad(`${currentUser.id}:${targetProj}`, () =>
+            apiRequest(`/api/dashboard?projectId=${targetProj}`)
+          )
+        : Promise.resolve();
       try {
-        const targetProj = projectIdOverride !== undefined ? projectIdOverride : selectedProjectId;
-        const [projList, dash] = await Promise.all([
-          apiRequest('/api/projects'),
-          can(currentUser, 'DASHBOARD') ? apiRequest(`/api/dashboard?projectId=${targetProj}`) : Promise.resolve(null)
-        ]);
+        const projList = await apiRequest('/api/projects');
         setProjects(projList);
-        setDashboardData(dash);
 
         // If selectedProjectId is no longer accessible after switching user, reset to ALL
         if (
@@ -104,18 +108,19 @@ export default function App() {
       } catch (err) {
         console.error(err);
       }
+      await dashboardPromise;
     },
-    [currentUser, selectedProjectId]
+    [currentUser, selectedProjectId, runDashboardLoad]
   );
 
   const resetSessionState = useCallback(() => {
     setCurrentUser(null);
     setImpersonator(null);
-    setDashboardData(null);
+    resetDashboard();
     setProjects([]);
     setSelectedProjectId('ALL');
     setActiveNav('DASHBOARD');
-  }, []);
+  }, [resetDashboard]);
 
   // Sessão expirada em qualquer requisição -> volta para o login
   useEffect(() => {
@@ -508,7 +513,9 @@ export default function App() {
           <Suspense fallback={moduleFallback}>
           {currentNav === 'DASHBOARD' && (
             <DashboardView
-              dashboard={dashboardData}
+              dashboardState={dashboardState}
+              onRetry={() => loadWorkspaceData()}
+              selectedProjectId={selectedProjectId}
               currentUser={currentUser}
               onNavigate={(nav) => setActiveNav(nav)}
               onSelectProject={(pid) => setSelectedProjectId(pid)}

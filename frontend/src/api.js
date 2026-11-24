@@ -62,7 +62,10 @@ export async function apiRequest(path, options = {}) {
     window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
   }
   if (!response.ok) {
-    throw new Error(data.error || `Erro HTTP ${response.status}`);
+    const error = new Error(data.error || `Erro HTTP ${response.status}`);
+    error.status = response.status;
+    error.data = data;
+    throw error;
   }
   return data;
 }

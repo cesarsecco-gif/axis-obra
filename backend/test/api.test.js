@@ -1427,3 +1427,163 @@ test('dashboard retorna estatísticas de RDO e alertas operacionais (ASO, manute
   assert.ok(Array.isArray(res.data.alerts.overdueOccurrences));
   assert.equal(typeof res.data.alerts.myPendingOccurrencesCount, 'number');
 });
+
+// ----------------------------------------------------------------------------
+// Prévia e confirmação da geração em lote; contadores de RDO do painel x lista.
+// ----------------------------------------------------------------------------
+const listRdos = async (token, projectId, query = '') =>
+  (await api(`/api/rdo?projectId=${projectId}&order=ASC${query}`, { token })).data;
+
+test('prévia do lote não grava nada e mostra folhas a criar, existentes, domingos, feriados e chuva', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const from = '2029-11-01';
+  const to = '2029-11-30';
+  // Folhas já existentes no período: uma finalizada e uma em rascunho.
+  assert.equal((await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: '2029-11-05', status: 'final', recurring_suggestions: [] } })).status, 200);
+  assert.equal((await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: '2029-11-06', contractor_notes: 'manter' } })).status, 200);
+  const pluv = await api('/api/pluviometry', {
+    method: 'POST', token: admin,
+    body: { project_id: 1, record_date: '2029-11-08', morning_weather: 'SOL', afternoon_weather: 'CHUVA_FRACA', rainfall_mm: 7 }
+  });
+  assert.equal(pluv.status, 201);
+
+  const before = await listRdos(admin, 1, `&fromDate=${from}&toDate=${to}`);
+  const preview = await api('/api/rdo/batch/preview', {
+    method: 'POST', token: admin, body: { project_id: 1, include_empty: true, fromDate: from, toDate: to }
+  });
+  assert.equal(preview.status, 200);
+  const after = await listRdos(admin, 1, `&fromDate=${from}&toDate=${to}`);
+  assert.deepEqual(after, before, 'a prévia não pode criar nem alterar folhas');
+
+  const p = preview.data;
+  assert.equal(p.project.id, 1);
+  assert.equal(p.from_date, from);
+  assert.equal(p.to_date, to);
+  assert.equal(p.days_in_scope, 30);
+  assert.equal(p.existing.count, 2);
+  assert.equal(p.existing.final_count, 1);
+  assert.equal(p.existing.draft_count, 1);
+  assert.equal(p.to_create.count, 28);
+  assert.equal(p.with_photos + p.without_photos, 28);
+  // Domingos de nov/2029: 4, 11, 18, 25.
+  assert.deepEqual(p.sundays.dates, ['2029-11-04', '2029-11-11', '2029-11-18', '2029-11-25']);
+  // Feriados nacionais: 02/11, 15/11 e 20/11.
+  assert.deepEqual(p.holidays.items.map((h) => h.date), ['2029-11-02', '2029-11-15', '2029-11-20']);
+  assert.deepEqual(p.rain_days.dates, ['2029-11-08']);
+  assert.equal(p.existing_rule, 'ignore');
+});
+
+test('prévia do lote exige a permissão de gerar em lote e acesso à obra', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const criado = await api('/api/users', {
+    method: 'POST', token: admin,
+    body: { name: 'Fiscal lote', email: 'fiscal.lote@exemplo.com', password: 'fiscal123', role: 'FISCAL', projectIds: [1] }
+  });
+  assert.equal(criado.status, 201);
+  const fiscal = await login('fiscal.lote@exemplo.com', 'fiscal123');
+  const body = { project_id: 1, include_empty: true, fromDate: '2029-12-01', toDate: '2029-12-02' };
+  assert.equal((await api('/api/rdo/batch/preview', { method: 'POST', token: fiscal, body })).status, 403);
+  const enc = await login('joao@axisobra.com.br');
+  assert.equal((await api('/api/rdo/batch/preview', { method: 'POST', token: enc, body: { ...body, project_id: 2 } })).status, 403);
+});
+
+test('geração em lote com quantidade diferente da prévia não grava nada', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const body = { project_id: 1, include_empty: true, fromDate: '2030-01-07', toDate: '2030-01-09' };
+  const preview = await api('/api/rdo/batch/preview', { method: 'POST', token: admin, body });
+  assert.equal(preview.data.to_create.count, 3);
+  // Entre a prévia e a confirmação, alguém cria uma folha do período.
+  assert.equal((await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: '2030-01-08' } })).status, 200);
+  const res = await api('/api/rdo/batch', { method: 'POST', token: admin, body: { ...body, expected_create_count: 3 } });
+  assert.equal(res.status, 409);
+  assert.equal(res.data.to_create_count, 2);
+  const list = await listRdos(admin, 1, '&fromDate=2030-01-07&toDate=2030-01-09');
+  assert.deepEqual(list.map((r) => r.rdo_date), ['2030-01-08']);
+});
+
+test('confirmar o lote cria só as folhas novas e não altera nem finaliza as existentes', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const from = '2030-02-01';
+  const to = '2030-02-05';
+  const fin = await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: '2030-02-02', status: 'final', contractor_notes: 'finalizada antes', recurring_suggestions: [] } });
+  const draft = await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: '2030-02-03', contractor_notes: 'rascunho antes' } });
+  const snapshot = async (date) => (await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token: admin })).data;
+  const finBefore = await snapshot('2030-02-02');
+  const draftBefore = await snapshot('2030-02-03');
+
+  const preview = await api('/api/rdo/batch/preview', { method: 'POST', token: admin, body: { project_id: 1, include_empty: true, fromDate: from, toDate: to } });
+  assert.equal(preview.data.to_create.count, 3);
+  const res = await api('/api/rdo/batch', {
+    method: 'POST', token: admin,
+    body: { project_id: 1, include_empty: true, fromDate: from, toDate: to, expected_create_count: preview.data.to_create.count }
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.data.created, ['2030-02-01', '2030-02-04', '2030-02-05']);
+  assert.deepEqual(res.data.skipped_existing, ['2030-02-02', '2030-02-03']);
+  assert.equal(res.data.failed_count, 0);
+
+  const finAfter = await snapshot('2030-02-02');
+  const draftAfter = await snapshot('2030-02-03');
+  assert.equal(finAfter.id, fin.data.id);
+  assert.equal(finAfter.status, 'final');
+  assert.equal(finAfter.contractor_notes, finBefore.contractor_notes);
+  assert.equal(finAfter.updated_at, finBefore.updated_at);
+  assert.equal(draftAfter.id, draft.data.id);
+  assert.equal(draftAfter.status, 'draft');
+  assert.equal(draftAfter.contractor_notes, draftBefore.contractor_notes);
+  const list = await listRdos(admin, 1, `&fromDate=${from}&toDate=${to}`);
+  assert.equal(list.length, 5, 'nenhuma folha duplicada');
+  assert.equal(list.filter((r) => r.status === 'final').length, 1, 'o lote não finaliza folhas');
+});
+
+test('contadores de RDO do painel batem com a lista para a mesma obra e não misturam obras', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const count = (list) => ({
+    total: list.length,
+    finalCount: list.filter((r) => r.status === 'final').length,
+    draftCount: list.filter((r) => r.status !== 'final').length
+  });
+  for (const pid of [1, 2]) {
+    const dash = await api(`/api/dashboard?projectId=${pid}`, { token: admin });
+    assert.equal(dash.status, 200);
+    const list = await listRdos(admin, pid);
+    const expected = count(list);
+    assert.equal(dash.data.rdoStats.total, expected.total, `total da obra ${pid}`);
+    assert.equal(dash.data.rdoStats.finalCount, expected.finalCount, `finalizadas da obra ${pid}`);
+    assert.equal(dash.data.rdoStats.draftCount, expected.draftCount, `rascunhos da obra ${pid}`);
+    // Indicador do mês: mesmo critério aplicado só às datas do mês atual.
+    const month = dash.data.rdoStats.currentMonth;
+    const monthList = list.filter((r) => r.rdo_date.startsWith(month));
+    assert.equal(dash.data.rdoStats.currentMonthDraftCount, count(monthList).draftCount);
+    assert.equal(dash.data.rdoStats.currentMonthFinalCount, count(monthList).finalCount);
+  }
+  // Nova folha na obra 2 muda só o contador da obra 2.
+  const before1 = (await api('/api/dashboard?projectId=1', { token: admin })).data.rdoStats;
+  const before2 = (await api('/api/dashboard?projectId=2', { token: admin })).data.rdoStats;
+  assert.equal((await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 2, rdo_date: '2030-03-10' } })).status, 200);
+  const after1 = (await api('/api/dashboard?projectId=1', { token: admin })).data.rdoStats;
+  const after2 = (await api('/api/dashboard?projectId=2', { token: admin })).data.rdoStats;
+  assert.deepEqual(after1, before1);
+  assert.equal(after2.total, before2.total + 1);
+  assert.equal(after2.draftCount, before2.draftCount + 1);
+  const all = (await api('/api/dashboard?projectId=ALL', { token: admin })).data.rdoStats;
+  assert.equal(all.total, after1.total + after2.total + (await listRdos(admin, 'ALL')).filter((r) => ![1, 2].includes(r.project_id)).length);
+});
+
+test('painel de usuário sem obra traz contadores de RDO zerados com o mesmo formato', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const criado = await api('/api/users', {
+    method: 'POST', token: admin,
+    body: { name: 'Sem obra painel', email: 'sem.obra.painel@exemplo.com', password: 'semobra123', role: 'ENGENHEIRO', projectIds: [] }
+  });
+  assert.equal(criado.status, 201);
+  const token = await login('sem.obra.painel@exemplo.com', 'semobra123');
+  const dash = await api('/api/dashboard?projectId=ALL', { token });
+  assert.equal(dash.status, 200);
+  assert.equal(dash.data.projectsCount, 0);
+  assert.deepEqual(
+    { total: dash.data.rdoStats.total, finalCount: dash.data.rdoStats.finalCount, draftCount: dash.data.rdoStats.draftCount },
+    { total: 0, finalCount: 0, draftCount: 0 }
+  );
+  assert.ok(Array.isArray(dash.data.alerts.expiringAso));
+});
