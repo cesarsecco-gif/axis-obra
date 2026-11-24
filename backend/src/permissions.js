@@ -222,6 +222,10 @@ const ROUTE_RULES = [
   // Anexar fotos do Registro Fotográfico: quem pode editar ocorrências na obra (não só o dono)
   { method: 'POST', re: /^\/api\/occurrences\/\d+\/photos\/from-library$/, module: 'OCCURRENCES', action: 'edit' },
   { re: /^\/api\/(occurrences|occurrence-photos)/, module: 'OCCURRENCES' },
+  // Movimentações (entrada, saída, transferência, manutenção...): registrar ou cancelar exige alterar o cadastro;
+  // a rota confere também o acesso a cada obra envolvida.
+  { method: 'POST', re: /^\/api\/employees\/\d+\/movements/, module: 'EMPLOYEES', action: 'edit' },
+  { method: 'POST', re: /^\/api\/equipments\/\d+\/movements/, module: 'EQUIPMENTS', action: 'edit' },
   { re: /^\/api\/employees/, module: 'EMPLOYEES' },
   { re: /^\/api\/equipments/, module: 'EQUIPMENTS' },
   // Bases pluviométricas: ver = ver o módulo; vincular base à obra = alterar; cadastrar bases e importar = Importar INMET

@@ -19,6 +19,7 @@ const mailer = require('./mailer');
 const perms = require('./permissions');
 const { registerImportRoutes, isValidCpf, formatCpf } = require('./importer');
 const equipmentParams = require('./equipmentParams');
+const resMov = require('./resourceMovements');
 const { readGpsFromFile } = require('./exifGps');
 const { createRainStationService, registerRainStationRoutes } = require('./rainStations');
 
@@ -1523,6 +1524,134 @@ app.delete('/api/roles/:key', authenticate, (req, res) => {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+// ----------------------------------------------------------------------------
+// Movimentações (histórico com vigência) — usadas pelos Módulos 4 e 5
+// ----------------------------------------------------------------------------
+const accessFor = (req) => (pid) => canUserAccessProject(req.user, pid);
+
+// Marca cada cadastro com o número de movimentações e se o histórico está incompleto.
+function withMovementInfo(resourceType, rows) {
+  const movs = resMov.movementsOf(db, resourceType);
+  return rows.map((r) => {
+    const list = movs.get(Number(r.id)) || [];
+    const tl = resMov.buildTimeline(resourceType, list);
+    return {
+      ...r,
+      movement_count: list.filter((m) => !m.cancelled_at).length,
+      history_incomplete: tl.hasAlloc ? tl.intervals.some((iv) => iv.unknown_start) : Boolean(r.project_id)
+    };
+  });
+}
+
+// Executa uma alteração de cadastro + movimentações de uma vez (desfaz tudo se algo falhar).
+function inSavepoint(fn) {
+  db.exec('SAVEPOINT cadastro_mov');
+  try {
+    const out = fn();
+    if (out && out.error) db.exec('ROLLBACK TO cadastro_mov');
+    db.exec('RELEASE cadastro_mov');
+    return out;
+  } catch (err) {
+    db.exec('ROLLBACK TO cadastro_mov');
+    db.exec('RELEASE cadastro_mov');
+    throw err;
+  }
+}
+
+// Avisos ao registrar movimentação que afeta meses fechados ou folhas finalizadas.
+function movementWarnings(projectIds, date) {
+  const out = [];
+  for (const pid of [...new Set(projectIds.filter(Boolean).map(Number))]) {
+    const proj = db.prepare('SELECT code FROM projects WHERE id = ?').get(pid);
+    const closed = db
+      .prepare("SELECT month, revision FROM rdo_month_closures WHERE project_id = ? AND status = 'CLOSED' AND month >= ? ORDER BY month")
+      .all(pid, String(date).slice(0, 7));
+    for (const c of closed) {
+      const [y, m] = c.month.split('-');
+      out.push(
+        `Obra ${proj?.code || pid}: o mês ${m}/${y} está fechado (Rev. ${String(c.revision).padStart(2, '0')}) e a emissão não muda. Para refletir esta movimentação, reabra o mês e feche de novo.`
+      );
+    }
+    const finals = db
+      .prepare("SELECT COUNT(*) AS n FROM rdo_records WHERE project_id = ? AND status = 'final' AND rdo_date >= ? AND COALESCE(resources_snapshot, '') <> ''")
+      .get(pid, date).n;
+    if (finals > 0) {
+      out.push(`Obra ${proj?.code || pid}: ${finals} folha(s) finalizada(s) a partir desta data mantêm a relação emitida e passam a mostrar aviso (Reabrir e aplicar).`);
+    }
+  }
+  return out;
+}
+
+function registerMovementRoutes(basePath, resourceType) {
+  const table = resMov.TABLE[resourceType];
+  // Pode ver/alterar o histórico quem acessa alguma obra por onde o recurso passou (ou a obra atual).
+  const canSeeResource = (req, row) => {
+    if (req.allProjects) return true;
+    const projects = new Set([row.project_id].filter(Boolean).map(Number));
+    for (const m of resMov.movementsOf(db, resourceType, [Number(row.id)]).get(Number(row.id)) || []) {
+      if (m.from_project_id) projects.add(Number(m.from_project_id));
+      if (m.to_project_id) projects.add(Number(m.to_project_id));
+    }
+    return [...projects].some((p) => canUserAccessProject(req.user, p));
+  };
+  const load = (req, res) => {
+    const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(Number(req.params.id));
+    if (!row) {
+      res.status(404).json({ error: 'Cadastro não encontrado.' });
+      return null;
+    }
+    if (!canSeeResource(req, row)) {
+      res.status(403).json({ error: 'Sem acesso às obras deste cadastro.' });
+      return null;
+    }
+    return row;
+  };
+  const afterChange = (projects) => {
+    if (resourceType === 'EMPLOYEE') syncRdoWorkForce(projects);
+  };
+
+  app.get(`${basePath}/:id/movements`, authenticate, (req, res) => {
+    const row = load(req, res);
+    if (!row) return;
+    res.json(resMov.movementHistory(db, resourceType, row.id, accessFor(req)));
+  });
+
+  app.post(`${basePath}/:id/movements`, authenticate, (req, res) => {
+    const row = load(req, res);
+    if (!row) return;
+    const body = req.body || {};
+    const before = { project_id: row.project_id };
+    const r = inSavepoint(() =>
+      resMov.addMovement(db, resourceType, row.id, body, { user: req.user, source: 'MANUAL', canAccess: accessFor(req) })
+    );
+    if (r.error) return res.status(r.status || 400).json({ error: r.error });
+    afterChange([...(r.projects || []), before.project_id]);
+    res.status(201).json({
+      movement: r.movement,
+      warnings: movementWarnings(r.projects || [], r.movement.effective_date),
+      ...resMov.movementHistory(db, resourceType, row.id, accessFor(req))
+    });
+  });
+
+  // Cancelar não apaga: a movimentação fica no histórico como cancelada, com motivo.
+  app.post(`${basePath}/:id/movements/:mid/cancel`, authenticate, (req, res) => {
+    const row = load(req, res);
+    if (!row) return;
+    const m = db.prepare('SELECT * FROM resource_movements WHERE id = ? AND resource_type = ? AND resource_id = ?').get(Number(req.params.mid), resourceType, row.id);
+    if (!m) return res.status(404).json({ error: 'Movimentação não encontrada.' });
+    const r = inSavepoint(() => resMov.cancelMovement(db, m.id, { user: req.user, reason: req.body?.reason, canAccess: accessFor(req) }));
+    if (r.error) return res.status(r.status || 400).json({ error: r.error });
+    afterChange([...(r.projects || []), row.project_id]);
+    res.json({
+      movement: r.movement,
+      warnings: movementWarnings(r.projects || [], m.effective_date),
+      ...resMov.movementHistory(db, resourceType, row.id, accessFor(req))
+    });
+  });
+}
+registerMovementRoutes('/api/employees', 'EMPLOYEE');
+registerMovementRoutes('/api/equipments', 'EQUIPMENT');
+
 // CPF válido (dígitos verificadores) e sem duplicado, comparando só os números.
 function checkEmployeeCpf(cpf, ignoreId) {
   if (!isValidCpf(cpf)) return 'CPF inválido. Confira os números digitados.';
@@ -1569,7 +1698,7 @@ app.get('/api/employees', authenticate, (req, res) => {
   }
 
   query += ' ORDER BY e.name ASC';
-  const rows = db.prepare(query).all(...params);
+  const rows = withMovementInfo('EMPLOYEE', db.prepare(query).all(...params));
   res.json(rows.map((r) => hideCosts(req, 'EMPLOYEES', r, 'daily_rate')));
 });
 
@@ -1604,31 +1733,40 @@ app.post('/api/employees', authenticate, (req, res) => {
   }
 
   try {
-    const info = db
-      .prepare(`
-        INSERT INTO employees (name, cpf, registration_number, role, contract_type, company, phone, daily_rate, aso_expiry, nr_certifications, status, project_id, start_date, end_date)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        name.trim(),
-        formatCpf(cpf),
-        registration_number || `FUNC-${Math.floor(100 + Math.random() * 900)}`,
-        role.trim(),
-        contract_type || 'CLT',
-        company || 'Axis Construtora',
-        phone || '',
-        can(req, 'EMPLOYEES', 'view_costs') ? Number(daily_rate) || 0 : 0,
-        aso_expiry || null,
-        nr_certifications || 'NR-18',
-        status || 'ATIVO',
-        project_id ? Number(project_id) : null,
-        start_date || '',
-        end_date || ''
-      );
+    const out = inSavepoint(() => {
+      const info = db
+        .prepare(`
+          INSERT INTO employees (name, cpf, registration_number, role, contract_type, company, phone, daily_rate, aso_expiry, nr_certifications, status, project_id, start_date, end_date)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          name.trim(),
+          formatCpf(cpf),
+          registration_number || `FUNC-${Math.floor(100 + Math.random() * 900)}`,
+          role.trim(),
+          contract_type || 'CLT',
+          company || 'Axis Construtora',
+          phone || '',
+          can(req, 'EMPLOYEES', 'view_costs') ? Number(daily_rate) || 0 : 0,
+          aso_expiry || null,
+          nr_certifications || 'NR-18',
+          status || 'ATIVO',
+          project_id ? Number(project_id) : null,
+          start_date || '',
+          end_date || ''
+        );
 
-    const created = db.prepare('SELECT * FROM employees WHERE id = ?').get(Number(info.lastInsertRowid));
-    syncRdoWorkForce([created.project_id]);
-    res.status(201).json(created);
+      const created = db.prepare('SELECT * FROM employees WHERE id = ?').get(Number(info.lastInsertRowid));
+      // Obra + data de início viram a movimentação de entrada (com data de fim, também a saída).
+      const plan = resMov.planCadastroChange(db, 'EMPLOYEE', null, created, { notes: req.body.movement_notes });
+      if (plan.error) return plan;
+      const applied = resMov.applyPlan(db, 'EMPLOYEE', created.id, plan.plan, { user: req.user, source: 'CADASTRO', canAccess: accessFor(req) });
+      if (applied.error) return applied;
+      return { row: db.prepare('SELECT * FROM employees WHERE id = ?').get(created.id) };
+    });
+    if (out.error) return res.status(out.status || 400).json({ error: out.error });
+    syncRdoWorkForce([out.row.project_id]);
+    res.status(201).json(out.row);
   } catch (err) {
     res.status(400).json({ error: err.message.includes('UNIQUE') ? 'CPF já cadastrado no sistema.' : err.message });
   }
@@ -1672,33 +1810,52 @@ app.put('/api/employees/:id', authenticate, (req, res) => {
   const nextEnd = end_date !== undefined ? end_date || '' : existing.end_date || '';
   const periodError = validateEmployeePeriod(nextStart, nextEnd);
   if (periodError) return res.status(400).json({ error: periodError });
+  const nextProject = project_id ? Number(project_id) : null;
+  if (nextProject && nextProject !== Number(existing.project_id) && !canUserAccessProject(req.user, nextProject)) {
+    return res.status(403).json({ error: 'Sem permissão para alocar funcionário nesta obra.' });
+  }
 
   try {
-    db.prepare(`
-      UPDATE employees
-      SET name = ?, cpf = ?, registration_number = ?, role = ?, contract_type = ?,
-          company = ?, phone = ?, daily_rate = ?, aso_expiry = ?, nr_certifications = ?,
-          status = ?, project_id = ?, start_date = ?, end_date = ?
-      WHERE id = ?
-    `).run(
-      name,
-      nextCpf,
-      registration_number,
-      role,
-      contract_type || 'CLT',
-      company || 'Axis Construtora',
-      phone || '',
-      can(req, 'EMPLOYEES', 'view_costs') ? Number(daily_rate) || 0 : existing.daily_rate,
-      aso_expiry || null,
-      nr_certifications || '',
-      status || 'ATIVO',
-      project_id ? Number(project_id) : null,
-      nextStart,
-      nextEnd,
-      empId
+    // Mudança de obra ou de datas vira movimentação (data efetiva = movement_date, padrão hoje).
+    const plan = resMov.planCadastroChange(
+      db,
+      'EMPLOYEE',
+      existing,
+      { ...existing, project_id: nextProject, start_date: nextStart, end_date: nextEnd, status: status || 'ATIVO' },
+      { date: req.body.movement_date, notes: req.body.movement_notes }
     );
-
-    const updated = db.prepare('SELECT * FROM employees WHERE id = ?').get(empId);
+    if (plan.error) return res.status(plan.status || 400).json({ error: plan.error });
+    const out = inSavepoint(() => {
+      db.prepare(`
+        UPDATE employees
+        SET name = ?, cpf = ?, registration_number = ?, role = ?, contract_type = ?,
+            company = ?, phone = ?, daily_rate = ?, aso_expiry = ?, nr_certifications = ?,
+            status = ?, project_id = ?, start_date = ?, end_date = ?
+        WHERE id = ?
+      `).run(
+        name,
+        nextCpf,
+        registration_number,
+        role,
+        contract_type || 'CLT',
+        company || 'Axis Construtora',
+        phone || '',
+        can(req, 'EMPLOYEES', 'view_costs') ? Number(daily_rate) || 0 : existing.daily_rate,
+        aso_expiry || null,
+        nr_certifications || '',
+        status || 'ATIVO',
+        project_id ? Number(project_id) : null,
+        nextStart,
+        nextEnd,
+        empId
+      );
+      const applied = resMov.applyPlan(db, 'EMPLOYEE', empId, plan.plan, { user: req.user, source: 'CADASTRO', canAccess: accessFor(req) });
+      if (applied.error) return applied;
+      resMov.recomputeMirror(db, 'EMPLOYEE', empId);
+      return { row: db.prepare('SELECT * FROM employees WHERE id = ?').get(empId) };
+    });
+    if (out.error) return res.status(out.status || 400).json({ error: out.error });
+    const updated = out.row;
     syncRdoWorkForce([existing.project_id, updated.project_id]);
     res.json(updated);
   } catch (err) {
@@ -1715,8 +1872,11 @@ app.delete('/api/employees/:id', authenticate, (req, res) => {
     return res.status(403).json({ error: 'Sem permissão.' });
   }
 
+  const touched = db.prepare("SELECT from_project_id, to_project_id FROM resource_movements WHERE resource_type = 'EMPLOYEE' AND resource_id = ?").all(empId);
   db.prepare('DELETE FROM employees WHERE id = ?').run(empId);
-  syncRdoWorkForce([existing.project_id]);
+  // Folhas finalizadas e meses fechados guardam a própria cópia; o histórico do cadastro sai junto.
+  db.prepare("DELETE FROM resource_movements WHERE resource_type = 'EMPLOYEE' AND resource_id = ?").run(empId);
+  syncRdoWorkForce([existing.project_id, ...touched.flatMap((m) => [m.from_project_id, m.to_project_id])]);
   res.json({ success: true });
 });
 
@@ -1766,7 +1926,7 @@ app.get('/api/equipments', authenticate, (req, res) => {
   }
 
   query += ' ORDER BY eq.code ASC';
-  const rows = db.prepare(query).all(...params);
+  const rows = withMovementInfo('EQUIPMENT', db.prepare(query).all(...params));
   res.json(rows.map((r) => hideCosts(req, 'EQUIPMENTS', r, 'daily_cost')));
 });
 
@@ -1801,32 +1961,41 @@ app.post('/api/equipments', authenticate, (req, res) => {
   }
 
   try {
-    const info = db
-      .prepare(`
-        INSERT INTO equipments (code, name, category, brand, model, serial_number, ownership, supplier, daily_cost, status, last_maintenance, next_maintenance, project_id, notes, mobilized_at, demobilized_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        code.trim().toUpperCase(),
-        name.trim(),
-        category,
-        brand || '',
-        model || '',
-        serial_number || '',
-        ownership || 'PROPRIO',
-        supplier || '',
-        can(req, 'EQUIPMENTS', 'view_costs') ? Number(daily_cost) || 0 : 0,
-        status || 'OPERACIONAL',
-        last_maintenance || null,
-        next_maintenance || null,
-        project_id ? Number(project_id) : null,
-        notes || '',
-        mobilized_at || '',
-        demobilized_at || ''
-      );
+    const out = inSavepoint(() => {
+      const info = db
+        .prepare(`
+          INSERT INTO equipments (code, name, category, brand, model, serial_number, ownership, supplier, daily_cost, status, last_maintenance, next_maintenance, project_id, notes, mobilized_at, demobilized_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          code.trim().toUpperCase(),
+          name.trim(),
+          category,
+          brand || '',
+          model || '',
+          serial_number || '',
+          ownership || 'PROPRIO',
+          supplier || '',
+          can(req, 'EQUIPMENTS', 'view_costs') ? Number(daily_cost) || 0 : 0,
+          status || 'OPERACIONAL',
+          last_maintenance || null,
+          next_maintenance || null,
+          project_id ? Number(project_id) : null,
+          notes || '',
+          mobilized_at || '',
+          demobilized_at || ''
+        );
 
-    const created = db.prepare('SELECT * FROM equipments WHERE id = ?').get(Number(info.lastInsertRowid));
-    res.status(201).json(created);
+      const created = db.prepare('SELECT * FROM equipments WHERE id = ?').get(Number(info.lastInsertRowid));
+      // Obra + data de mobilização viram a movimentação de mobilização (com desmobilização, também a saída).
+      const plan = resMov.planCadastroChange(db, 'EQUIPMENT', null, created, { notes: req.body.movement_notes });
+      if (plan.error) return plan;
+      const applied = resMov.applyPlan(db, 'EQUIPMENT', created.id, plan.plan, { user: req.user, source: 'CADASTRO', canAccess: accessFor(req) });
+      if (applied.error) return applied;
+      return { row: db.prepare('SELECT * FROM equipments WHERE id = ?').get(created.id) };
+    });
+    if (out.error) return res.status(out.status || 400).json({ error: out.error });
+    res.status(201).json(out.row);
   } catch (err) {
     res.status(400).json({ error: err.message.includes('UNIQUE') ? 'Código/TAG de equipamento já cadastrado.' : err.message });
   }
@@ -1862,37 +2031,58 @@ app.put('/api/equipments/:id', authenticate, (req, res) => {
 
   const paramError = equipmentParamError(category, status || existing.status || 'OPERACIONAL');
   if (paramError) return res.status(400).json({ error: paramError });
+  const nextProject = project_id ? Number(project_id) : null;
+  if (nextProject && nextProject !== Number(existing.project_id) && !canUserAccessProject(req.user, nextProject)) {
+    return res.status(403).json({ error: 'Sem permissão para alocar equipamento nesta obra.' });
+  }
+  const nextMob = mobilized_at !== undefined ? mobilized_at || '' : existing.mobilized_at || '';
+  const nextDemob = demobilized_at !== undefined ? demobilized_at || '' : existing.demobilized_at || '';
+  if (nextMob && nextDemob && nextDemob < nextMob) return res.status(400).json({ error: 'A desmobilização não pode ser antes da mobilização.' });
 
   try {
-    db.prepare(`
-      UPDATE equipments
-      SET code = ?, name = ?, category = ?, brand = ?, model = ?, serial_number = ?,
-          ownership = ?, supplier = ?, daily_cost = ?, status = ?,
-          last_maintenance = ?, next_maintenance = ?, project_id = ?, notes = ?,
-          mobilized_at = ?, demobilized_at = ?
-      WHERE id = ?
-    `).run(
-      code,
-      name,
-      category,
-      brand || '',
-      model || '',
-      serial_number || '',
-      ownership || 'PROPRIO',
-      supplier || '',
-      can(req, 'EQUIPMENTS', 'view_costs') ? Number(daily_cost) || 0 : existing.daily_cost,
-      status || 'OPERACIONAL',
-      last_maintenance || null,
-      next_maintenance || null,
-      project_id ? Number(project_id) : null,
-      notes || '',
-      mobilized_at !== undefined ? mobilized_at || '' : existing.mobilized_at || '',
-      demobilized_at !== undefined ? demobilized_at || '' : existing.demobilized_at || '',
-      eqId
+    // Mudança de obra, datas ou situação (manutenção) vira movimentação, sem apagar o histórico.
+    const plan = resMov.planCadastroChange(
+      db,
+      'EQUIPMENT',
+      existing,
+      { ...existing, project_id: nextProject, mobilized_at: nextMob, demobilized_at: nextDemob, status: status || 'OPERACIONAL' },
+      { date: req.body.movement_date, notes: req.body.movement_notes }
     );
-
-    const updated = db.prepare('SELECT * FROM equipments WHERE id = ?').get(eqId);
-    res.json(updated);
+    if (plan.error) return res.status(plan.status || 400).json({ error: plan.error });
+    const out = inSavepoint(() => {
+      db.prepare(`
+        UPDATE equipments
+        SET code = ?, name = ?, category = ?, brand = ?, model = ?, serial_number = ?,
+            ownership = ?, supplier = ?, daily_cost = ?, status = ?,
+            last_maintenance = ?, next_maintenance = ?, project_id = ?, notes = ?,
+            mobilized_at = ?, demobilized_at = ?
+        WHERE id = ?
+      `).run(
+        code,
+        name,
+        category,
+        brand || '',
+        model || '',
+        serial_number || '',
+        ownership || 'PROPRIO',
+        supplier || '',
+        can(req, 'EQUIPMENTS', 'view_costs') ? Number(daily_cost) || 0 : existing.daily_cost,
+        status || 'OPERACIONAL',
+        last_maintenance || null,
+        next_maintenance || null,
+        project_id ? Number(project_id) : null,
+        notes || '',
+        nextMob,
+        nextDemob,
+        eqId
+      );
+      const applied = resMov.applyPlan(db, 'EQUIPMENT', eqId, plan.plan, { user: req.user, source: 'CADASTRO', canAccess: accessFor(req) });
+      if (applied.error) return applied;
+      resMov.recomputeMirror(db, 'EQUIPMENT', eqId);
+      return { row: db.prepare('SELECT * FROM equipments WHERE id = ?').get(eqId) };
+    });
+    if (out.error) return res.status(out.status || 400).json({ error: out.error });
+    res.json(out.row);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1908,6 +2098,8 @@ app.delete('/api/equipments/:id', authenticate, (req, res) => {
   }
 
   db.prepare('DELETE FROM equipments WHERE id = ?').run(eqId);
+  // Folhas finalizadas e meses fechados guardam a própria cópia; o histórico do cadastro sai junto.
+  db.prepare("DELETE FROM resource_movements WHERE resource_type = 'EQUIPMENT' AND resource_id = ?").run(eqId);
   res.json({ success: true });
 });
 
@@ -3382,94 +3574,67 @@ setTimeout(checkOverdueSteps, 10 * 1000).unref();
 // RDO - REGISTRO DIÁRIO DE OBRAS (MÓDULO 2)
 // ============================================================================
 
-// Efetivo do dia: profissionais da obra ativos na data (início <= data e fim vazio ou >= data).
-// Cadastro antigo sem data de início: conta apenas se o status atual for ATIVO.
-const countActiveEmployees = (projectId, date) =>
-  db
-    .prepare(`
-      SELECT COUNT(*) as c FROM employees
-      WHERE project_id = ?
-        AND (
-          (COALESCE(start_date, '') <> '' AND start_date <= ?)
-          OR (COALESCE(start_date, '') = '' AND status = 'ATIVO')
-        )
-        AND (COALESCE(end_date, '') = '' OR end_date >= ?)
-    `)
-    .get(projectId, date, date).c;
+// Recursos do dia (Módulos 4 e 5): calculados pelas movimentações com vigência (resourceMovements.js).
+// Regra das datas: a data efetiva de uma movimentação é o primeiro dia na nova situação
+// (entrada conta no dia; saída em D = último dia na obra é D - 1).
+// Folha FINALIZADA usa a relação congelada na finalização (rdo_records.resources_snapshot);
+// rascunho usa sempre a relação atual. Cadastro sem nenhuma data continua pela regra antiga
+// (funcionário ATIVO / equipamento Em Operação na obra) e aparece como histórico incompleto.
+const countActiveEmployees = (projectId, date) => resMov.resourcesAt(db, projectId, date).totals.employees;
 
-// O efetivo do RDO é dinâmico: toda leitura usa o quadro atual do Módulo 4 (rascunhos e finalizadas).
-// Profissionais do dia agrupados por função, e quem entrou ou saiu naquele dia.
-function workForceDetail(projectId, date) {
-  const rows = db
-    .prepare(`
-      SELECT role, start_date, end_date FROM employees
-      WHERE project_id = ?
-        AND (
-          (COALESCE(start_date, '') <> '' AND start_date <= ?)
-          OR (COALESCE(start_date, '') = '' AND status = 'ATIVO')
-        )
-        AND (COALESCE(end_date, '') = '' OR end_date >= ?)
-    `)
-    .all(projectId, date, date);
-  const byRole = {};
-  for (const r of rows) {
-    const key = String(r.role || 'Sem função').trim() || 'Sem função';
-    byRole[key] = (byRole[key] || 0) + 1;
+const parseResourcesSnapshot = (rdo) => {
+  if (!rdo || rdo.status !== 'final' || !rdo.resources_snapshot) return null;
+  try {
+    const snap = JSON.parse(rdo.resources_snapshot);
+    return snap && snap.version ? snap : null;
+  } catch {
+    return null;
   }
-  return {
-    by_role: Object.entries(byRole)
-      .map(([label, count]) => ({ label, count }))
-      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
-    started_today: rows.filter((r) => r.start_date === date).length,
-    last_day_today: rows.filter((r) => r.end_date === date).length
-  };
+};
+
+// Relação de recursos de uma folha: congelada (finalizada) ou atual (rascunho / dia sem folha).
+function rdoResources(rdo) {
+  const frozen = parseResourcesSnapshot(rdo);
+  if (frozen) return { ...frozen, frozen: true, snapshot_missing: false };
+  const live = resMov.resourcesAt(db, rdo.project_id, rdo.rdo_date);
+  // Folha finalizada antes desta versão: não tem relação congelada (mostra a atual e avisa).
+  return { ...live, frozen: false, snapshot_missing: rdo.status === 'final' };
 }
 
-// Equipamentos do dia (Módulo 5): da obra, mobilizados até a data e não desmobilizados antes dela.
-// Sem data de mobilização, conta se o status atual for Em Operação. Em manutenção ou indisponível
-// hoje não conta nas folhas de hoje em diante (o status não guarda histórico).
-function activeEquipments(projectId, date) {
-  const today = new Date().toISOString().slice(0, 10);
-  const operating = new Set(equipmentParams.statusCodes(db, 'OPERACAO'));
-  const stopped = new Set([...equipmentParams.statusCodes(db, 'MANUTENCAO'), ...equipmentParams.statusCodes(db, 'INDISPONIVEL')]);
-  return db
-    .prepare(`
-      SELECT id, code, name, category, status, mobilized_at FROM equipments
-      WHERE project_id = ?
-        AND (COALESCE(mobilized_at, '') = '' OR mobilized_at <= ?)
-        AND (COALESCE(demobilized_at, '') = '' OR demobilized_at >= ?)
-    `)
-    .all(projectId, date, date)
-    .filter((e) => String(e.mobilized_at || '') !== '' || operating.has(e.status))
-    .filter((e) => !(date >= today && stopped.has(e.status)))
-    .map(({ mobilized_at, ...e }) => e);
-}
-
-function equipmentDetail(projectId, date) {
-  const list = activeEquipments(projectId, date);
+// Resumos usados na folha e no painel "Fontes deste dia", a partir da relação.
+function resourceSummaries(res) {
+  const available = (res.equipments || []).filter((e) => e.available);
   const byCat = {};
-  for (const e of list) {
-    const key = String(e.category || '').trim() ? equipmentParams.labelOf(db, 'CATEGORY', e.category).split(' (')[0] : 'Outros';
-    byCat[key] = (byCat[key] || 0) + 1;
-  }
-  const maintCodes = equipmentParams.statusCodes(db, 'MANUTENCAO');
-  const inMaintenance = db
-    .prepare(`SELECT COUNT(*) as c FROM equipments WHERE project_id = ? AND status IN (${maintCodes.map(() => '?').join(',')})`)
-    .get(projectId, ...maintCodes).c;
+  for (const e of available) byCat[e.category_label] = (byCat[e.category_label] || 0) + 1;
+  const empMoves = (res.movements || []).filter((m) => m.resource_type === 'EMPLOYEE');
   return {
-    count: list.length,
-    by_category: Object.entries(byCat)
-      .map(([label, count]) => ({ label, count }))
-      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
-    in_maintenance_now: inMaintenance
+    work_force_detail: {
+      by_role: res.totals?.employees_by_role || [],
+      started_today: empMoves.filter((m) => m.direction === 'IN').length,
+      left_today: empMoves.filter((m) => m.direction === 'OUT').length
+    },
+    equipment_detail: {
+      count: available.length,
+      by_category: Object.entries(byCat)
+        .map(([label, count]) => ({ label, count }))
+        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
+      in_maintenance_today: res.totals?.equipments_unavailable || 0
+    }
   };
 }
 
-// Dia paralisado: ninguém em atividade.
-const withLiveWorkForce = (rdo) =>
-  rdo
-    ? { ...rdo, work_force_count: rdo.day_status === 'PARALISADO' ? 0 : countActiveEmployees(rdo.project_id, rdo.rdo_date) }
-    : rdo;
+// Congela a relação de recursos na folha (chamado ao finalizar).
+function freezeRdoResources(rdoId) {
+  const r = db.prepare('SELECT * FROM rdo_records WHERE id = ?').get(Number(rdoId));
+  if (!r) return;
+  const live = resMov.resourcesAt(db, r.project_id, r.rdo_date);
+  const snap = { ...live, frozen_at: new Date().toISOString() };
+  db.prepare('UPDATE rdo_records SET resources_snapshot = ?, work_force_count = ? WHERE id = ?').run(
+    JSON.stringify(snap),
+    r.day_status === 'PARALISADO' ? 0 : live.totals.employees,
+    r.id
+  );
+}
 
 // ----------------------------------------------------------------------------
 // RESPONSÁVEIS POR OBRA COM VIGÊNCIA (assinaturas do RDO)
@@ -3638,20 +3803,22 @@ const withLiveWeather = (rdo) => {
 
 const withSignatories = (rdo) => (rdo ? { ...rdo, signatories: signatoriesAt(rdo.project_id, rdo.rdo_date) } : rdo);
 
-// Equipamentos em atividade e detalhamento do efetivo (por função) e dos equipamentos (por tipo).
+// Efetivo, equipamentos em atividade e relação detalhada do dia. Dia paralisado: ninguém em atividade.
 const withLiveResources = (rdo) => {
   if (!rdo) return rdo;
+  const { resources_snapshot: _snap, ...rest } = rdo;
   const stopped = rdo.day_status === 'PARALISADO';
-  const eq = equipmentDetail(rdo.project_id, rdo.rdo_date);
+  const res = rdoResources(rdo);
   return {
-    ...rdo,
-    equipment_count: stopped ? 0 : eq.count,
-    equipment_detail: eq,
-    work_force_detail: workForceDetail(rdo.project_id, rdo.rdo_date)
+    ...rest,
+    work_force_count: stopped ? 0 : res.totals.employees,
+    equipment_count: stopped ? 0 : res.totals.equipments_available,
+    ...resourceSummaries(res),
+    resources: res
   };
 };
 
-const withLiveRdo = (rdo) => withLiveResources(withSignatories(withLiveWeather(withLiveWorkForce(rdo))));
+const withLiveRdo = (rdo) => withLiveResources(withSignatories(withLiveWeather(rdo)));
 
 // Ao lançar ou alterar a pluviometria, regrava o clima das folhas em rascunho daquele dia que não foram ajustadas à mão.
 function syncRdoWeather(projectId, date) {
@@ -3758,6 +3925,21 @@ function pendingUpdatesFor(rdo) {
       });
     }
   }
+  // Movimentações registradas depois da finalização: a folha mantém a relação emitida e avisa.
+  const frozen = parseResourcesSnapshot(rdo);
+  if (frozen) {
+    const live = resMov.resourcesAt(db, rdo.project_id, rdo.rdo_date);
+    const sigLive = resMov.resourcesSignature(live);
+    if (resMov.resourcesSignature(frozen) !== sigLive) {
+      const hash = crypto.createHash('sha1').update(sigLive).digest('hex').slice(0, 10);
+      items.push({
+        key: `recursos:${hash}`,
+        kind: 'recursos',
+        text: `Funcionários/equipamentos do dia mudaram depois da finalização (agora: ${live.totals.employees} funcionário(s), ${live.totals.equipments} equipamento(s)); a folha mantém a relação emitida`,
+        value: null
+      });
+    }
+  }
   return items.filter((item) => !dismissed.has(item.key));
 }
 
@@ -3768,8 +3950,12 @@ function syncRdoWorkForce(projectIds) {
   if (ids.length === 0) return;
   const update = db.prepare('UPDATE rdo_records SET work_force_count = ? WHERE id = ?');
   for (const pid of ids) {
-    const rows = db.prepare('SELECT id, rdo_date FROM rdo_records WHERE project_id = ?').all(pid);
-    for (const r of rows) update.run(countActiveEmployees(pid, r.rdo_date), r.id);
+    // Folha finalizada com relação congelada não muda; meses fechados usam a cópia da emissão.
+    const rows = db.prepare('SELECT id, rdo_date, status, resources_snapshot, day_status FROM rdo_records WHERE project_id = ?').all(pid);
+    for (const r of rows) {
+      if (parseResourcesSnapshot(r)) continue;
+      update.run(r.day_status === 'PARALISADO' ? 0 : countActiveEmployees(pid, r.rdo_date), r.id);
+    }
   }
 }
 
@@ -4171,7 +4357,9 @@ function buildMonthSnapshot(projectId, month, signatoriesOverride = null) {
       ORDER BY ph.taken_at ASC, ph.id ASC
     `)
     .all(pid, month);
-  return { version: 1, month, project, settings, rdos, photos, generated_at: new Date().toISOString() };
+  // Relatório EQUIPAMENTOS E MÁQUINAS do mês, calculado pelas movimentações no momento da emissão.
+  const equipment_report = resMov.equipmentMonthReport(db, pid, month);
+  return { version: 2, month, project, settings, rdos, photos, equipment_report, generated_at: new Date().toISOString() };
 }
 
 function monthChecklist(projectId, month) {
@@ -4216,6 +4404,13 @@ function monthChecklist(projectId, month) {
     if (pl) totalMm += Number(pl.rainfall_mm) || 0;
   }
   const signatoriesAtEnd = signatoriesAt(pid, days[days.length - 1]);
+  // Folhas finalizadas cuja relação congelada difere das movimentações atuais (aviso, não bloqueia).
+  const resourcesOutdated = rdos
+    .filter((r) => parseResourcesSnapshot(r) && pendingUpdatesFor(r).some((it) => it.kind === 'recursos'))
+    .map((r) => r.rdo_date)
+    .sort();
+  const finalWithoutResources = rdos.filter((r) => r.status === 'final' && !parseResourcesSnapshot(r)).map((r) => r.rdo_date).sort();
+  const eqReport = resMov.equipmentMonthReport(db, pid, month);
 
   return {
     month,
@@ -4228,6 +4423,10 @@ function monthChecklist(projectId, month) {
     missing_signatories_count: missingSignatories.length,
     photos_count: photosCount,
     can_close: missingRdo.length === 0 && missingPrecipitation.length === 0 && missingSignatories.length === 0,
+    resources_outdated: resourcesOutdated,
+    final_without_resources: finalWithoutResources,
+    equipment_report_rows: eqReport.rows.length,
+    equipment_report_incomplete: eqReport.rows.filter((r) => r.incomplete).map((r) => r.code),
     summary: {
       precipitation_mm: Number(totalMm.toFixed(1)),
       weather: weatherCounts,
@@ -4262,6 +4461,39 @@ app.get('/api/rdo/months/:id/snapshot', authenticate, (req, res) => {
   if (!c) return res.status(404).json({ error: 'Emissão não encontrada.' });
   if (!canUserAccessProject(req.user, c.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
   res.json({ ...closureMeta(c), snapshot: parseSnapshot(c) });
+});
+
+// Relatório EQUIPAMENTOS E MÁQUINAS de uma emissão: só a cópia gravada no fechamento.
+// Emissões antigas (sem o relatório na cópia) não são reconstruídas com o cadastro atual.
+app.get('/api/rdo/months/:id/equipment-report', authenticate, (req, res) => {
+  const c = db.prepare('SELECT * FROM rdo_month_closures WHERE id = ?').get(Number(req.params.id));
+  if (!c) return res.status(404).json({ error: 'Emissão não encontrada.' });
+  if (!canUserAccessProject(req.user, c.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const snap = parseSnapshot(c);
+  const meta = closureMeta(c);
+  if (!snap.equipment_report) {
+    return res.json({
+      available: false,
+      closure: meta,
+      reason:
+        'Esta emissão foi fechada antes do relatório Equipamentos e Máquinas existir e não guardou a situação dos equipamentos. ' +
+        'Para emitir o relatório, reabra o mês (com motivo) e feche de novo: sai uma nova revisão e esta continua no histórico.'
+    });
+  }
+  res.json({ available: true, preview: false, closure: meta, report: snap.equipment_report, settings: snap.settings || {}, project: snap.project || null });
+});
+
+// Prévia do relatório de um mês ainda aberto (calculada agora; sai marcada como PRÉVIA).
+app.get('/api/rdo/equipment-report', authenticate, (req, res) => {
+  const pid = Number(req.query.projectId);
+  const month = String(req.query.month || '');
+  if (!pid || !isMonth(month)) return res.status(400).json({ error: 'Informe a obra e o mês (AAAA-MM).' });
+  if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const closure = getActiveClosure(pid, month);
+  if (closure) return res.status(409).json({ error: 'Mês fechado: abra o relatório pela emissão no Fechamento do mês.', closure_id: closure.id });
+  const settings = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
+  const project = db.prepare('SELECT id, code, name, address, city, state FROM projects WHERE id = ?').get(pid);
+  res.json({ available: true, preview: true, closure: null, report: resMov.equipmentMonthReport(db, pid, month), settings, project });
 });
 
 function insertClosure(pid, month, user, snapshot, retroactive) {
@@ -4299,6 +4531,7 @@ app.post('/api/rdo/months/close', authenticate, (req, res) => {
       const r = db.prepare('SELECT id FROM rdo_records WHERE project_id = ? AND rdo_date = ?').get(pid, date);
       db.prepare("UPDATE rdo_records SET status = 'final', final_signature = ?, finalized_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.user.name || '', now, r.id);
       logRdoHistory(r.id, req.user, 'FINALIZADO', `Fechamento do mês ${month}`);
+      freezeRdoResources(r.id);
     }
     closure = insertClosure(pid, month, req.user, buildMonthSnapshot(pid, month), false);
     db.exec('COMMIT');
@@ -4469,11 +4702,9 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
     suggested_weather: pluv ? autoWeather : null,
     precipitation_mm: pluv ? Number(pluv.rainfall_mm) || 0 : null,
     work_code: project?.code || settings.contract_number || '',
-    work_force_count: dayDefaults.day_status === 'PARALISADO' ? 0 : countActiveEmployees(pid, date),
     ...dayDefaults,
-    equipment_count: dayDefaults.day_status === 'PARALISADO' ? 0 : equipmentDetail(pid, date).count,
-    equipment_detail: equipmentDetail(pid, date),
-    work_force_detail: workForceDetail(pid, date),
+    ...withLiveResources({ project_id: pid, rdo_date: date, status: 'draft', day_status: dayDefaults.day_status }),
+    id: null,
     month_closure: closureMeta(getActiveClosure(pid, monthOf(date))),
     work_force_sufficient: 1,
     representative_engineer: signatoriesAt(pid, date).REPRESENTATIVE || settings.contractor_representative || '',
@@ -4705,6 +4936,11 @@ app.post('/api/rdo', authenticate, (req, res) => {
     db.prepare('UPDATE rdo_records SET recurring_ignored = ? WHERE project_id = ? AND rdo_date = ?').run(JSON.stringify([...ignored]), pid, rdo_date);
   }
   if (!existing) renumberRdoMonth(pid, monthOf(rdo_date));
+  // Finalizar congela a relação de recursos do dia: mudanças posteriores no cadastro não alteram a folha.
+  if (requestedStatus === 'final') {
+    const row = db.prepare('SELECT id FROM rdo_records WHERE project_id = ? AND rdo_date = ?').get(pid, rdo_date);
+    if (row) freezeRdoResources(row.id);
+  }
   const saved = getRdoFull(pid, rdo_date);
   if (!existing) logRdoHistory(saved.id, req.user, 'CRIADO', '');
   if (requestedStatus === 'final') logRdoHistory(saved.id, req.user, 'FINALIZADO', '');

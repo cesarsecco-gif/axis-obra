@@ -33,6 +33,9 @@ import { SkeletonBlock, LoadError, RefreshingBadge, EmptyState } from './LoadSta
 import RdoBatchConfirmModal from './RdoBatchConfirmModal';
 import MonthClosingModal from './MonthClosingModal';
 import RecurringRdoActivitiesModal from './RecurringRdoActivitiesModal';
+import RdoResourcesPanel from './RdoResourcesPanel';
+import { rdoResourcesAnnexHtml, ANNEX_CSS } from '../lib/resourceReports';
+import { createLatestGate } from '../lib/latestGate';
 
 const WEEKDAYS = [
   { key: 0, label: 'DOM' },
@@ -233,10 +236,10 @@ function SourcesPanel({ rdo, isLocked, missingPhotoServices, onInclude }) {
               ))}
               {(wf.by_role || []).length === 0 && <span className="text-[11px] text-slate-500">Ninguém ativo na obra nesta data.</span>}
             </div>
-            {(wf.started_today > 0 || wf.last_day_today > 0) && (
+            {(wf.started_today > 0 || wf.left_today > 0) && (
               <p className="text-[10px] text-slate-500">
-                {wf.started_today > 0 ? `${plural(wf.started_today, 'começou', 'começaram')} hoje. ` : ''}
-                {wf.last_day_today > 0 ? `${plural(wf.last_day_today, 'tem', 'têm')} hoje o último dia.` : ''}
+                {wf.started_today > 0 ? `${plural(wf.started_today, 'entrou', 'entraram')} hoje. ` : ''}
+                {wf.left_today > 0 ? `${plural(wf.left_today, 'saiu', 'saíram')} hoje (ontem foi o último dia).` : ''}
               </p>
             )}
           </div>
@@ -257,8 +260,10 @@ function SourcesPanel({ rdo, isLocked, missingPhotoServices, onInclude }) {
                 <span className="text-[11px] text-slate-500">Nenhum equipamento mobilizado nesta data.</span>
               )}
             </div>
-            {eq.in_maintenance_now > 0 && (
-              <p className="text-[10px] text-amber-700">{plural(eq.in_maintenance_now, 'equipamento', 'equipamentos')} em manutenção agora.</p>
+            {eq.in_maintenance_today > 0 && (
+              <p className="text-[10px] text-amber-700">
+                {plural(eq.in_maintenance_today, 'equipamento', 'equipamentos')} da obra em manutenção / indisponível neste dia.
+              </p>
             )}
           </div>
 
@@ -403,6 +408,8 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   // Export Modal State
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportScope, setExportScope] = useState('period'); // 'month' | 'period' | 'current'
+  // Anexo com a relação de recursos de cada folha: sai junto por padrão.
+  const [exportAnnex, setExportAnnex] = useState(true);
 
   // Sync calMonth/calYear when currentDate changes
   useEffect(() => {
@@ -467,14 +474,21 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     [runRdoListLoad]
   );
 
+  // Só a resposta da última obra/data pedida pode preencher a tela: uma resposta antiga que chega
+  // depois (troca rápida de dia ou de obra) é descartada.
+  const dayGateRef = useRef(null);
+  if (!dayGateRef.current) dayGateRef.current = createLatestGate();
+
   // Load RDO detail for current date
   const loadRdoForDate = useCallback(async (date, pid) => {
     if (!pid || !date) return;
+    const ticket = dayGateRef.current.next(`${pid}|${date}`);
     setLoading(true);
     setErrorMessage('');
     setValidationIssues([]);
     try {
       const data = await apiRequest(`/api/rdo/by-date?projectId=${pid}&date=${date}`);
+      if (!dayGateRef.current.isCurrent(ticket)) return;
       setDayExists(Boolean(data.exists));
 
       const parsedServices = parseServices(data.services_developed);
@@ -495,9 +509,10 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       });
       setServicesLines(initialSlots);
     } catch (err) {
+      if (!dayGateRef.current.isCurrent(ticket)) return;
       setErrorMessage(err.message || 'Erro ao carregar RDO desta data.');
     } finally {
-      setLoading(false);
+      if (dayGateRef.current.isCurrent(ticket)) setLoading(false);
     }
   }, []);
 
@@ -520,10 +535,13 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     if (!targetProjectId || !currentDate) return undefined;
     const refreshWorkForce = async () => {
       if (document.visibilityState === 'hidden') return;
+      const key = `${targetProjectId}|${currentDate}`;
       try {
         const data = await apiRequest(`/api/rdo/by-date?projectId=${targetProjectId}&date=${currentDate}`);
+        // Resposta de outra obra/data (o usuário já trocou): descarta.
+        if (dayGateRef.current.currentKey() !== key) return;
         setRdoData((prev) => {
-          if (prev.rdo_date !== currentDate) return prev;
+          if (prev.rdo_date !== currentDate || String(prev.project_id) !== String(targetProjectId)) return prev;
           // Pluviometria lançada ou alterada em outra tela: atualiza a precipitação e, se o clima
           // não foi ajustado à mão, também o clima sugerido.
           const followsPluviometry = prev.status !== 'final' && !prev.weather_manual && data.suggested_weather;
@@ -533,6 +551,8 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             work_force_detail: data.work_force_detail,
             equipment_count: data.equipment_count,
             equipment_detail: data.equipment_detail,
+            resources: data.resources,
+            pending_updates: data.pending_updates || prev.pending_updates,
             precipitation_mm: data.precipitation_mm,
             suggested_weather: data.suggested_weather,
             pluviometry: data.pluviometry,
@@ -1190,7 +1210,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   // ============================================================================
   // PRINT / EXPORT A4 SHEET (FAITHFUL OFFICIAL DER/PR APPROVED LAYOUT)
   // ============================================================================
-  const handlePrintA4Rdo = (customRecords = null) => {
+  const handlePrintA4Rdo = (customRecords = null, { includeAnnex = true } = {}) => {
     const printWin = window.open('', '_blank', 'width=1120,height=880');
     if (!printWin) {
       alert('Habilite pop-ups para gerar a impressão do Diário de Obras.');
@@ -1464,10 +1484,23 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             </div>
 
             <div class="page-footer-note">
-              ${isFinal ? '' : 'RASCUNHO - '}FOLHA ${rdo.folio_number || 1} - ${emissionTag}PÁGINA ${pIdx + 1} DE ${pCount}
+              ${isFinal ? '' : 'RASCUNHO - '}FOLHA ${rdo.folio_number || 1} - ${emissionTag}PÁGINA ${pIdx + 1} DE ${pCount}${
+                includeAnnex ? ' + ANEXO (RELAÇÃO DE RECURSOS)' : ''
+              }
             </div>
           </div>
         `;
+      }
+
+      // Anexo da folha: relação de funcionários, equipamentos e movimentações do dia (sai junto por padrão).
+      if (includeAnnex) {
+        fullHtmlPages += rdoResourcesAnnexHtml({
+          rdo,
+          date,
+          projectLabel: [rdo.project_code || currentProject.code, rdo.project_name || currentProject.name].filter(Boolean).join(' - '),
+          contractNumber,
+          emissionTag: [rdo.status === 'final' ? '' : 'RASCUNHO', emissionTag.replace(/ - $/, '')].filter(Boolean).join(' - ')
+        });
       }
     });
 
@@ -1861,13 +1894,16 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
               margin-top: 1px;
               font-style: italic;
             }
+            ${ANNEX_CSS}
           </style>
         </head>
         <body>
           <div class="toolbar no-print">
             <div>
               <strong>AXIS OBRA • Diário de Obras Oficial (Padrão DER/PR)</strong>
-              <span style="margin-left: 12px; font-size: 11px; opacity: 0.8;">${recordsToPrint.length} folha(s) gerada(s)</span>
+              <span style="margin-left: 12px; font-size: 11px; opacity: 0.8;">${recordsToPrint.length} folha(s) gerada(s)${
+                includeAnnex ? ' + anexo com a relação de recursos de cada folha' : ' (sem o anexo de recursos)'
+              }</span>
             </div>
             <button onclick="window.print()">Imprimir / Salvar em PDF</button>
           </div>
@@ -1931,7 +1967,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     }
 
     if (fmt === 'pdf') {
-      handlePrintA4Rdo(records);
+      handlePrintA4Rdo(records, { includeAnnex: exportAnnex });
       setExportModalOpen(false);
     } else if (fmt === 'xlsx') {
       let csv = '\uFEFF';
@@ -2759,6 +2795,10 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         />
       )}
 
+      {rdoData.resources && String(rdoData.project_id) === String(targetProjectId) && rdoData.rdo_date === currentDate && (
+        <RdoResourcesPanel resources={rdoData.resources} dayStatus={rdoData.day_status} />
+      )}
+
       {dayExists && (
         <div className="bg-slate-100 p-2 sm:p-6 rounded-2xl border border-slate-300 flex justify-center">
           <div className="bg-white w-full max-w-[850px] p-3 sm:p-8 rounded-xl shadow-md border border-slate-300 space-y-3 font-sans text-xs">
@@ -3403,6 +3443,16 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                   No formato PDF, cada folha segue o modelo oficial padrão DER/PR em formato A4.
                 </div>
               </div>
+              <label className="flex items-start gap-2 p-3 rounded-xl border border-slate-200 cursor-pointer">
+                <input type="checkbox" checked={exportAnnex} onChange={(e) => setExportAnnex(e.target.checked)} className="mt-0.5" />
+                <span>
+                  <span className="font-bold text-slate-800">Incluir anexo com a relação de recursos</span>
+                  <span className="block text-slate-500">
+                    Funcionários, equipamentos e movimentações de cada dia, numa página logo após a folha. Sem o anexo, o rodapé da folha não
+                    menciona a relação.
+                  </span>
+                </span>
+              </label>
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">

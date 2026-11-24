@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { X, Lock, CheckCircle2, AlertTriangle, XCircle, RefreshCw, Printer, Camera, Unlock, History } from 'lucide-react';
+import { X, Lock, CheckCircle2, AlertTriangle, XCircle, RefreshCw, Printer, Camera, Unlock, History, Truck } from 'lucide-react';
 import { apiRequest } from '../api';
 import PhotoReportModal from './PhotoReportModal';
+import { equipmentReportHtml } from '../lib/resourceReports';
 
-// Fechamento do mês do RDO: confere o mês, congela a emissão (RDO + relatório fotográfico)
-// e guarda as revisões. Mês fechado não muda mais, mesmo se responsáveis, cabeçalho,
+// Fechamento do mês do RDO: confere o mês, congela a emissão (RDO + relatório fotográfico +
+// relatório Equipamentos e Máquinas) e guarda as revisões. Mês fechado não muda mais, mesmo se responsáveis, cabeçalho,
 // efetivo ou pluviometria forem alterados depois.
 
 const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
@@ -79,6 +80,7 @@ export default function MonthClosingModal({
   const [showRegister, setShowRegister] = useState(false);
   const [registerSig, setRegisterSig] = useState({});
   const [photoReport, setPhotoReport] = useState(null); // { snapshot, meta }
+  const [eqUnavailable, setEqUnavailable] = useState(null); // { closure, reason }
 
   useEffect(() => {
     if (isOpen) setMonth(initialMonth);
@@ -108,6 +110,7 @@ export default function MonthClosingModal({
       setShowReopen(false);
       setShowRegister(false);
       setNotice('');
+      setEqUnavailable(null);
       load();
     }
   }, [isOpen, load]);
@@ -191,6 +194,33 @@ export default function MonthClosingModal({
     }
   };
 
+  // Relatório EQUIPAMENTOS E MÁQUINAS: de uma emissão (só a cópia gravada) ou prévia do mês aberto.
+  const openEquipmentReport = async (closureRow) => {
+    setError('');
+    setEqUnavailable(null);
+    // Abre a janela antes da busca para o navegador não bloquear o pop-up.
+    const win = window.open('', '_blank', 'width=1000,height=880');
+    if (!win) {
+      setError('Habilite pop-ups para abrir o relatório Equipamentos e Máquinas.');
+      return;
+    }
+    try {
+      const res = closureRow
+        ? await apiRequest(`/api/rdo/months/${closureRow.id}/equipment-report`)
+        : await apiRequest(`/api/rdo/equipment-report?projectId=${projectId}&month=${month}`);
+      if (!res.available) {
+        win.close();
+        setEqUnavailable({ closure: closureRow, reason: res.reason });
+        return;
+      }
+      win.document.write(equipmentReportHtml(res, { origin: window.location.origin }));
+      win.document.close();
+    } catch (err) {
+      win.close();
+      setError(err.message || 'Erro ao abrir o relatório Equipamentos e Máquinas.');
+    }
+  };
+
   const closure = data?.closure || null;
   const history = data?.history || [];
   const missingRdo = data?.missing_rdo || [];
@@ -199,6 +229,9 @@ export default function MonthClosingModal({
   const s = data?.summary || {};
   const blockers = [missingRdo.length > 0, missingPrec.length > 0, (data?.missing_signatories_count || 0) > 0].filter(Boolean).length;
   const okCount = data ? 6 - blockers - (drafts.length > 0 ? 1 : 0) : 0;
+  const outdated = data?.resources_outdated || [];
+  const noResources = data?.final_without_resources || [];
+  const eqIncomplete = data?.equipment_report_incomplete || [];
 
   const dayLinks = (dates) => (
     <div className="flex flex-wrap gap-1 mt-1">
@@ -228,7 +261,7 @@ export default function MonthClosingModal({
           <div className="min-w-0">
             <h2 className="text-base font-bold text-slate-900">Fechamento do mês</h2>
             <p className="text-[11px] text-slate-500">
-              Confere o mês, emite o RDO e o relatório fotográfico juntos e congela o que foi entregue.
+              Confere o mês, emite o RDO, o relatório fotográfico e o Equipamentos e Máquinas juntos e congela o que foi entregue.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -248,6 +281,16 @@ export default function MonthClosingModal({
         <div className="p-5 space-y-4">
           {notice && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">{notice}</div>}
           {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">{error}</div>}
+          {eqUnavailable && (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs space-y-1" role="alert">
+              <div className="font-bold flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4" /> Relatório Equipamentos e Máquinas indisponível para{' '}
+                {eqUnavailable.closure ? `${monthName(eqUnavailable.closure.month)} · ${rev(eqUnavailable.closure.revision)}` : monthName(month)}
+              </div>
+              <p>{eqUnavailable.reason}</p>
+              <p>Nenhum relatório foi gerado com os cadastros de hoje, para não parecer um registro daquele mês.</p>
+            </div>
+          )}
 
           {loading || !data ? (
             <div className="text-xs text-slate-500 flex items-center gap-2">
@@ -268,6 +311,13 @@ export default function MonthClosingModal({
                   </button>
                   <button type="button" onClick={() => openPhotoReport(closure)} className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 font-bold inline-flex items-center gap-1">
                     <Camera className="w-3.5 h-3.5" /> Fotográfico
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEquipmentReport(closure)}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 font-bold inline-flex items-center gap-1"
+                  >
+                    <Truck className="w-3.5 h-3.5" /> Equipamentos e Máquinas
                   </button>
                   {canReopen && (
                     <button
@@ -320,6 +370,33 @@ export default function MonthClosingModal({
                       )}
                     </CheckRow>
                     <CheckRow state="ok" label="Fotos do mês" detail={`${data.photos_count} fotos`} />
+                    <CheckRow
+                      state={eqIncomplete.length ? 'warn' : 'ok'}
+                      label={
+                        eqIncomplete.length
+                          ? 'Equipamentos e Máquinas: equipamento sem data de mobilização (sai marcado como histórico incompleto)'
+                          : 'Equipamentos e Máquinas: gerado junto com a emissão'
+                      }
+                      detail={`${data.equipment_report_rows ?? 0} equip.`}
+                    >
+                      {eqIncomplete.length > 0 && <div className="text-[10px] text-amber-800 mt-0.5">{eqIncomplete.slice(0, 10).join(', ')} · registre a mobilização em Equipamentos › Movimentações</div>}
+                      <button type="button" onClick={() => openEquipmentReport(null)} className="mt-1 text-[10px] font-bold text-sky-700 hover:underline">
+                        Ver prévia
+                      </button>
+                    </CheckRow>
+                    {(outdated.length > 0 || noResources.length > 0) && (
+                      <CheckRow
+                        state="warn"
+                        label={
+                          outdated.length
+                            ? 'Folhas finalizadas com relação de recursos diferente das movimentações atuais (a emissão usa a relação congelada de cada folha)'
+                            : 'Folhas finalizadas antes do registro da relação de recursos (a emissão grava a relação atual)'
+                        }
+                        detail={`${outdated.length + noResources.length} folha(s)`}
+                      >
+                        {dayLinks([...outdated, ...noResources].sort())}
+                      </CheckRow>
+                    )}
                     <CheckRow state="ok" label="Cabeçalho e logos" detail="atuais" />
                     <div className="flex flex-wrap justify-end gap-2 mt-3">
                       {canFinalize && (
@@ -503,8 +580,11 @@ export default function MonthClosingModal({
                               <button type="button" onClick={() => printRdo(h)} className="px-2 py-1 rounded border border-slate-300 font-semibold mr-1">
                                 RDO
                               </button>
-                              <button type="button" onClick={() => openPhotoReport(h)} className="px-2 py-1 rounded border border-slate-300 font-semibold">
+                              <button type="button" onClick={() => openPhotoReport(h)} className="px-2 py-1 rounded border border-slate-300 font-semibold mr-1">
                                 Fotográfico
+                              </button>
+                              <button type="button" onClick={() => openEquipmentReport(h)} className="px-2 py-1 rounded border border-slate-300 font-semibold">
+                                Equip. e Máquinas
                               </button>
                             </td>
                           </tr>

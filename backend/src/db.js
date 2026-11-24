@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const { SYSTEM_ROLES, normalizePermissions } = require('./permissions');
 const { ensureRainStationTables, migratePluviometryToStations } = require('./rainStations');
 const { ensureEquipmentParams } = require('./equipmentParams');
+const { ensureResourceMovements } = require('./resourceMovements');
 
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, '..', 'data');
 const uploadsDir = process.env.UPLOADS_DIR
@@ -340,6 +341,8 @@ function initDatabase() {
   ensureEquipmentParams(db);
   // Bases pluviométricas compartilhadas: leva a chuva já gravada nas obras para as bases (uma vez só)
   migratePluviometryToStations(db);
+  // Movimentações de funcionários e equipamentos entre obras (aproveita as datas já cadastradas, uma vez só)
+  ensureResourceMovements(db);
   ensureMainAdmin();
 }
 
