@@ -12,6 +12,18 @@
   }
 }
 
+/* Barra inferior fixa (celular/tablet): respeita a área segura do aparelho
+   (barra de gestos do Android, indicador de início do iPhone) e reserva espaço
+   no fim do conteúdo para que nada fique escondido atrás dela. */
+@layer utilities {
+  .pb-safe-nav {
+    padding-bottom: calc(0.375rem + env(safe-area-inset-bottom, 0px));
+  }
+  .pb-mobile-nav {
+    padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 /* Hide scrollbar for horizontal pill/tab containers on mobile & tablet */
 .no-scrollbar::-webkit-scrollbar {
   display: none;

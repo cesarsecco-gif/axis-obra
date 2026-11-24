@@ -1756,12 +1756,12 @@ export default function OccurrencesView({
          ===================================================================== */}
       {activeView === 'LIST' && (
         <div className="no-print space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 lg:gap-3.5">
             {/* KPI 1: Total Registradas */}
             <button
               type="button"
               onClick={() => setStatusFilter('ALL')}
-              className={`text-left bg-white p-4 rounded-xl border transition shadow-xs hover:shadow-md ${
+              className={`text-left bg-white p-3 lg:p-4 rounded-xl border transition shadow-xs hover:shadow-md ${
                 statusFilter === 'ALL' ? 'border-slate-900 ring-1 ring-slate-900/10' : 'border-slate-200'
               }`}
             >
@@ -1769,12 +1769,12 @@ export default function OccurrencesView({
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   Total de Ocorrências
                 </span>
-                <div className="p-2 rounded-lg bg-slate-100 text-slate-700">
+                <div className="hidden sm:block p-1.5 lg:p-2 rounded-lg bg-slate-100 text-slate-700">
                   <BarChart3 className="w-4 h-4" />
                 </div>
               </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-extrabold text-slate-900">{kpiMetrics.total}</span>
+              <div className="mt-1.5 lg:mt-2 flex items-baseline gap-2">
+                <span className="text-xl lg:text-2xl font-extrabold text-slate-900">{kpiMetrics.total}</span>
                 <span className="text-xs text-slate-500 font-medium">registradas</span>
               </div>
               <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
@@ -1791,7 +1791,7 @@ export default function OccurrencesView({
               onClick={() =>
                 setStatusFilter(statusFilter === 'RESOLVED_ONLY' ? 'ALL' : 'RESOLVED_ONLY')
               }
-              className={`text-left bg-white p-4 rounded-xl border transition shadow-xs hover:shadow-md ${
+              className={`text-left bg-white p-3 lg:p-4 rounded-xl border transition shadow-xs hover:shadow-md ${
                 statusFilter === 'RESOLVED_ONLY'
                   ? 'border-emerald-600 ring-2 ring-emerald-500/20'
                   : 'border-slate-200'
@@ -1801,13 +1801,13 @@ export default function OccurrencesView({
                 <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
                   Já Atendidas / Resolvidas
                 </span>
-                <div className="p-2 rounded-lg bg-emerald-50 text-emerald-600">
+                <div className="hidden sm:block p-1.5 lg:p-2 rounded-lg bg-emerald-50 text-emerald-600">
                   <CheckCircle2 className="w-4 h-4" />
                 </div>
               </div>
-              <div className="mt-2 flex items-baseline justify-between">
+              <div className="mt-1.5 lg:mt-2 flex items-baseline justify-between">
                 <div className="flex items-baseline gap-2">
-                  <span className="text-2xl font-extrabold text-emerald-600">
+                  <span className="text-xl lg:text-2xl font-extrabold text-emerald-600">
                     {kpiMetrics.resolvedCount}
                   </span>
                   <span className="text-xs text-slate-500">de {kpiMetrics.total}</span>
@@ -1828,7 +1828,7 @@ export default function OccurrencesView({
             <button
               type="button"
               onClick={() => setStatusFilter(statusFilter === 'OPEN_ONLY' ? 'ALL' : 'OPEN_ONLY')}
-              className={`text-left bg-white p-4 rounded-xl border transition shadow-xs hover:shadow-md ${
+              className={`text-left bg-white p-3 lg:p-4 rounded-xl border transition shadow-xs hover:shadow-md ${
                 statusFilter === 'OPEN_ONLY'
                   ? 'border-rose-600 ring-2 ring-rose-500/20'
                   : 'border-slate-200'
@@ -1838,13 +1838,13 @@ export default function OccurrencesView({
                 <span className="text-[11px] font-bold uppercase tracking-wider text-rose-700">
                   Ainda em Aberto
                 </span>
-                <div className="p-2 rounded-lg bg-rose-50 text-rose-600">
+                <div className="hidden sm:block p-1.5 lg:p-2 rounded-lg bg-rose-50 text-rose-600">
                   <AlertOctagon className="w-4 h-4" />
                 </div>
               </div>
-              <div className="mt-2 flex items-baseline justify-between">
+              <div className="mt-1.5 lg:mt-2 flex items-baseline justify-between">
                 <div className="flex items-baseline gap-2">
-                  <span className="text-2xl font-extrabold text-rose-600">
+                  <span className="text-xl lg:text-2xl font-extrabold text-rose-600">
                     {kpiMetrics.openCount}
                   </span>
                   <span className="text-xs text-slate-500">
@@ -1867,17 +1867,17 @@ export default function OccurrencesView({
             </button>
 
             {/* KPI 4: Prazo Médio de Atendimento */}
-            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+            <div className="bg-white p-3 lg:p-4 rounded-xl border border-slate-200 shadow-xs">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700">
                   Prazo Médio Atendimento
                 </span>
-                <div className="p-2 rounded-lg bg-amber-50 text-amber-600">
+                <div className="hidden sm:block p-1.5 lg:p-2 rounded-lg bg-amber-50 text-amber-600">
                   <Timer className="w-4 h-4" />
                 </div>
               </div>
-              <div className="mt-2 flex items-baseline gap-1.5">
-                <span className="text-2xl font-extrabold text-slate-900">
+              <div className="mt-1.5 lg:mt-2 flex items-baseline gap-1.5">
+                <span className="text-xl lg:text-2xl font-extrabold text-slate-900">
                   {kpiMetrics.avgResolutionDays !== null
                     ? String(kpiMetrics.avgResolutionDays).replace('.', ',')
                     : '—'}
@@ -1895,13 +1895,13 @@ export default function OccurrencesView({
             </div>
 
             {/* KPI 5: Tipo que Demora Mais Tempo (Gargalo) */}
-            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col justify-between">
+            <div className="col-span-2 lg:col-span-1 bg-white p-3 lg:p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-purple-700">
                     Tipo Mais Demorado
                   </span>
-                  <div className="p-2 rounded-lg bg-purple-50 text-purple-600">
+                  <div className="hidden sm:block p-1.5 lg:p-2 rounded-lg bg-purple-50 text-purple-600">
                     <Flame className="w-4 h-4" />
                   </div>
                 </div>
@@ -2856,8 +2856,8 @@ export default function OccurrencesView({
                 <strong className="text-slate-800">{filtered.length}</strong> ocorrência(s)
                 {sortedFiltered.some((oc) => isOccOverdue(oc)) && ' · atrasadas primeiro'}
               </span>
-              <div className="flex items-center gap-2">
-                <label className="flex items-center gap-1.5 text-xs text-slate-500">
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <label className="flex flex-1 sm:flex-none min-w-0 items-center gap-1.5 text-xs text-slate-500">
                   <ArrowUpDown className="w-3.5 h-3.5" />
                   <select
                     value={`${sortKey}:${sortDir}`}
@@ -2866,7 +2866,7 @@ export default function OccurrencesView({
                       setSortKey(k);
                       setSortDir(d);
                     }}
-                    className="px-2 py-1.5 rounded-lg border border-slate-300 text-xs bg-white outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full sm:w-auto min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 text-xs bg-white outline-none focus:ring-2 focus:ring-amber-500"
                     aria-label="Ordenar ocorrências"
                   >
                     <option value="DUE:asc">Prazo mais próximo</option>
@@ -2877,12 +2877,12 @@ export default function OccurrencesView({
                     <option value="DATE:asc">Mais antigas</option>
                   </select>
                 </label>
-                <div className="inline-flex rounded-lg border border-slate-300 bg-white overflow-hidden" role="group" aria-label="Modo de exibição">
+                <div className="inline-flex shrink-0 rounded-lg border border-slate-300 bg-white overflow-hidden" role="group" aria-label="Modo de exibição">
                   <button
                     type="button"
                     onClick={() => setListMode('LIST')}
                     aria-pressed={listMode === 'LIST'}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition ${
+                    className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-semibold transition ${
                       listMode === 'LIST' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
                     }`}
                   >
@@ -2892,7 +2892,7 @@ export default function OccurrencesView({
                     type="button"
                     onClick={() => setListMode('CARDS')}
                     aria-pressed={listMode === 'CARDS'}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition ${
+                    className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-semibold transition ${
                       listMode === 'CARDS' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
                     }`}
                   >
@@ -2902,7 +2902,7 @@ export default function OccurrencesView({
                     type="button"
                     onClick={() => setListMode('MAP')}
                     aria-pressed={listMode === 'MAP'}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold transition ${
+                    className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-semibold transition ${
                       listMode === 'MAP' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
                     }`}
                     title="Ver as ocorrências no mapa pela localização das fotos"
@@ -3113,16 +3113,16 @@ export default function OccurrencesView({
                           toggleExpanded(item.id);
                         }
                       }}
-                      className="p-3.5 space-y-2.5 flex-1 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-inset"
+                      className="p-3 lg:p-3.5 space-y-2 lg:space-y-2.5 flex-1 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-inset"
                     >
-                      <div className="flex gap-3">
-                        {renderOccThumb(item, v.photos, 'w-16 h-16')}
+                      <div className="flex gap-2.5 lg:gap-3">
+                        {renderOccThumb(item, v.photos, 'w-12 h-12 sm:w-14 sm:h-14 lg:w-16 lg:h-16')}
                         <div className="min-w-0">
                           <h3 className="text-sm font-bold text-slate-900 truncate">{item.title}</h3>
-                          <p className="text-[13px] text-slate-600 line-clamp-2">{item.description}</p>
+                          <p className="text-[13px] leading-snug text-slate-600 line-clamp-2">{item.description}</p>
                         </div>
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="flex flex-wrap gap-1">
                         <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${v.sev.badge}`}>{v.sev.label}</span>
                         {renderStatusChip(item, v)}
                         <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${v.tp.badge}`}>{v.tp.label}</span>
@@ -3151,7 +3151,7 @@ export default function OccurrencesView({
                       </dl>
                     </div>
                     {open && renderOccDetail(item, v, { inCard: true })}
-                    <div className="flex items-center gap-1.5 px-3.5 py-2.5 border-t border-slate-100 bg-slate-50">
+                    <div className="flex items-center gap-1.5 px-3 py-2 lg:px-3.5 lg:py-2.5 border-t border-slate-100 bg-slate-50">
                       {renderOccActions(item, v, { compact: false })}
                     </div>
                   </article>
