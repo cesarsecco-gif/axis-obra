@@ -364,6 +364,70 @@ test('regra recorrente pode ser aplicada em folhas existentes com prévia, sem m
   assert.ok(dia05b.data.recurring_suggestions.some((r) => r.id === regra2.data.id));
 });
 
+test('rotina atualiza rascunhos com fotos e pluviometria e avisa nas folhas finalizadas', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const photo = (date, title) => api('/api/photos', {
+    method: 'POST', token: admin,
+    body: { project_id: 1, title, stage: 'ESTRUTURA', taken_at: date, image_base64: `data:image/png;base64,${png}` }
+  });
+  const day = async (date) => (await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token: admin })).data;
+  const draftDate = '2028-08-08';
+  const finalDate = '2028-08-09';
+  await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: draftDate, services_developed: ['LIMPEZA'] } });
+  await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: finalDate, status: 'final', services_developed: ['LIMPEZA'] } });
+
+  // Rascunho: foto nova entra na hora e aparece como mudança automática.
+  const p1 = await photo(draftDate, 'Drenagem tubo dn 800');
+  let d = await day(draftDate);
+  assert.ok(JSON.parse(d.services_developed).includes('DRENAGEM TUBO DN 800'));
+  assert.ok(d.auto_changes.some((c) => c.kind === 'servico'));
+  // Excluir a foto retira o serviço que só vinha dela; LIMPEZA (digitada) fica.
+  await api(`/api/photos/${p1.data.id}`, { method: 'DELETE', token: admin });
+  d = await day(draftDate);
+  assert.deepEqual(JSON.parse(d.services_developed).filter(Boolean), ['LIMPEZA']);
+
+  // Pluviometria muda o clima do rascunho e registra a mudança.
+  await api('/api/pluviometry', { method: 'POST', token: admin, body: { project_id: 1, record_date: draftDate, morning_weather: 'CHUVA_FRACA', afternoon_weather: 'CHUVA_FRACA', rainfall_mm: 12.5 } });
+  d = await day(draftDate);
+  assert.equal(d.weather_condition, 'CHUVOSO');
+  assert.ok(d.auto_changes.some((c) => c.kind === 'clima'));
+  // Salvar a folha limpa a lista de mudanças automáticas.
+  await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: draftDate, services_developed: JSON.parse(d.services_developed) } });
+  assert.equal((await day(draftDate)).auto_changes.length, 0);
+
+  // Finalizada: não muda, mas mostra aviso.
+  await photo(finalDate, 'Compactação de aterro');
+  let f = await day(finalDate);
+  assert.equal(f.status, 'final');
+  assert.ok(!JSON.parse(f.services_developed).includes('COMPACTAÇÃO DE ATERRO'));
+  assert.equal(f.pending_updates.length, 1);
+  const list = await api('/api/rdo?projectId=1&date=' + finalDate, { token: admin });
+  assert.equal(list.data[0].pending_updates.length, 1, 'lista do calendário também traz o aviso');
+
+  // Reabrir e aplicar exige motivo e reabre a folha com o serviço.
+  assert.equal((await api(`/api/rdo/${f.id}/apply-updates`, { method: 'POST', token: admin, body: {} })).status, 400);
+  const aplicado = await api(`/api/rdo/${f.id}/apply-updates`, { method: 'POST', token: admin, body: { reason: 'Foto enviada depois' } });
+  assert.equal(aplicado.status, 200);
+  f = await day(finalDate);
+  assert.equal(f.status, 'draft');
+  assert.ok(JSON.parse(f.services_developed).includes('COMPACTAÇÃO DE ATERRO'));
+  assert.equal(f.pending_updates.length, 0);
+
+  // Manter como está: aviso some e não volta.
+  await api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: finalDate, status: 'final', services_developed: JSON.parse(f.services_developed) } });
+  await photo(finalDate, 'Sinalização');
+  f = await day(finalDate);
+  assert.equal(f.pending_updates.length, 1);
+  await api(`/api/rdo/${f.id}/dismiss-updates`, { method: 'POST', token: admin });
+  assert.equal((await day(finalDate)).pending_updates.length, 0);
+
+  // Atualizar folhas do mês.
+  const refresh = await api('/api/rdo/refresh-month', { method: 'POST', token: admin, body: { project_id: 1, month: '2028-08' } });
+  assert.equal(refresh.status, 200);
+  assert.equal(refresh.data.checked, 2);
+});
+
 test('bloco de efetivo e preposto do RDO começa oculto e pode ser ligado nas configurações', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const inicial = await api('/api/report-settings', { token: admin });
