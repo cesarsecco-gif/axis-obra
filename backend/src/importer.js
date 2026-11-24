@@ -9,6 +9,7 @@
 const ExcelJS = require('exceljs');
 const multer = require('multer');
 const equipmentParams = require('./equipmentParams');
+const resMov = require('./resourceMovements');
 
 const MAX_ROWS = 5000;
 
@@ -1010,6 +1011,29 @@ function registerImportRoutes(app, deps) {
           return res.status(403).json({ error: 'Seu perfil não pode alterar cadastros existentes. Use "Ignorar" para os duplicados.' });
         }
 
+        const resType = (ent) => (ent.moduleKey === 'EMPLOYEES' ? 'EMPLOYEE' : 'EQUIPMENT');
+        const canAccess = (pid) => canUserAccessProject(req.user, pid);
+        // Grava a linha e as movimentações dela juntas; se algo falhar, desfaz só esta linha.
+        const withMovements = (fn) => {
+          db.exec('SAVEPOINT import_row');
+          try {
+            const planned = fn();
+            let error = planned.error || null;
+            const id = planned.id;
+            if (!error) {
+              const applied = resMov.applyPlan(db, resType(entity), id, planned.plan, { user: req.user, source: 'IMPORTACAO', canAccess });
+              error = applied.error || null;
+              if (!error) resMov.recomputeMirror(db, resType(entity), id);
+            }
+            if (error) db.exec('ROLLBACK TO import_row');
+            db.exec('RELEASE import_row');
+            return error;
+          } catch (err) {
+            db.exec('ROLLBACK TO import_row');
+            db.exec('RELEASE import_row');
+            throw err;
+          }
+        };
         const counts = { created: 0, updated: 0, ignored: 0, error: 0 };
         const results = [];
         const touchedProjects = new Set();
@@ -1037,7 +1061,16 @@ function registerImportRoutes(app, deps) {
                 results.push({ line: row.line, action: 'ERROR', message: msg });
                 continue;
               }
-              insertRecord(entity, d);
+              const movErr = withMovements(() => {
+                const newId = insertRecord(entity, d);
+                const created = db.prepare(`SELECT * FROM ${entity.table} WHERE id = ?`).get(newId);
+                return { ...resMov.planCadastroChange(db, resType(entity), null, created, {}), id: newId };
+              });
+              if (movErr) {
+                counts.error++;
+                results.push({ line: row.line, action: 'ERROR', message: movErr });
+                continue;
+              }
               touchedProjects.add(d.project_id);
               counts.created++;
               results.push({ line: row.line, action: 'CREATE', message: '' });
@@ -1051,7 +1084,23 @@ function registerImportRoutes(app, deps) {
               results.push({ line: row.line, action: 'ERROR', message: msg });
               continue;
             }
-            if (changes.length) updateRecord(entity, existing.id, next);
+            if (changes.length) {
+              // Mudança de obra/datas/status vira movimentação; a data efetiva é a nova data de
+              // entrada da planilha quando ela mudou, senão o dia da importação.
+              const startCol = entity.moduleKey === 'EMPLOYEES' ? 'start_date' : 'mobilized_at';
+              const date = next[startCol] && next[startCol] !== existing[startCol] ? next[startCol] : undefined;
+              const movErr = withMovements(() => {
+                const planned = resMov.planCadastroChange(db, resType(entity), existing, { ...next, id: existing.id }, { date });
+                if (planned.error) return planned;
+                updateRecord(entity, existing.id, next);
+                return { ...planned, id: existing.id };
+              });
+              if (movErr) {
+                counts.error++;
+                results.push({ line: row.line, action: 'ERROR', message: movErr });
+                continue;
+              }
+            }
             touchedProjects.add(existing.project_id);
             touchedProjects.add(next.project_id);
             counts.updated++;

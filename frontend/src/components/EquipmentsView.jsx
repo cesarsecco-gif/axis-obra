@@ -9,10 +9,12 @@ import {
   CheckCircle2,
   AlertCircle,
   Settings,
-  Truck
+  Truck,
+  History
 } from 'lucide-react';
 import { apiRequest, can, formatCurrency, formatDateBR } from '../api';
 import SpreadsheetActions from './SpreadsheetImport';
+import ResourceMovementsModal from './ResourceMovementsModal';
 import { useEquipmentParams, badgeClass, shortLabel } from '../lib/equipmentParams';
 
 export default function EquipmentsView({ projects, selectedProjectId, currentUser, onRefreshDashboard }) {
@@ -29,6 +31,8 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
   const [showModal, setShowModal] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   const [error, setError] = useState('');
+  // Histórico de movimentações (mobilização, transferência, empréstimo, manutenção...) do equipamento escolhido
+  const [movementsFor, setMovementsFor] = useState(null);
   // Categorias e status vêm de Configurações > Campos de Equipamentos
   const { categories, statuses, reload: reloadParams } = useEquipmentParams();
   const statusByCode = Object.fromEntries(statuses.map((s) => [s.code, s]));
@@ -106,10 +110,19 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
       project_id: eq.project_id || '',
       mobilized_at: eq.mobilized_at || '',
       demobilized_at: eq.demobilized_at || '',
-      notes: eq.notes || ''
+      notes: eq.notes || '',
+      movement_date: new Date().toISOString().slice(0, 10),
+      movement_notes: ''
     });
     setShowModal(true);
   };
+
+  // Mudança de obra ou de situação (em operação x manutenção) num cadastro existente vira movimentação
+  // com data, para não perder o histórico.
+  const projectChanged = Boolean(editingItem && editingItem.project_id && String(form.project_id || '') !== String(editingItem.project_id));
+  const isStopped = (code) => ['MANUTENCAO', 'INDISPONIVEL'].includes(behaviorOf(code));
+  const situationChanged = Boolean(editingItem && isStopped(editingItem.status) !== isStopped(form.status));
+  const datesFromMovements = Boolean(editingItem && editingItem.movement_count > 0 && !projectChanged);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -366,6 +379,17 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
                         ) : (
                           <span className="text-xs text-slate-400 italic">Pátio Central</span>
                         )}
+                        {eq.mobilized_at && (
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            Desde {formatDateBR(eq.mobilized_at)}
+                            {eq.demobilized_at ? ` até ${formatDateBR(eq.demobilized_at)}` : ''}
+                          </div>
+                        )}
+                        {eq.history_incomplete && (
+                          <div className="text-[10px] font-semibold text-amber-700 mt-0.5" title="Sem data de mobilização registrada: registre em Movimentações">
+                            Histórico incompleto
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4 text-xs">
@@ -395,6 +419,14 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
 
                       <td className="py-3.5 px-4 text-right">
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            onClick={() => setMovementsFor(eq)}
+                            className="p-1.5 text-slate-500 hover:text-sky-700 hover:bg-sky-50 rounded-lg transition"
+                            title="Movimentações (mobilização, transferência, empréstimo, manutenção)"
+                            aria-label={`Movimentações de ${eq.code}`}
+                          >
+                            <History className="w-4 h-4" />
+                          </button>
                           {canEdit && (
                             <button
                               onClick={() => openEditModal(eq)}
@@ -607,11 +639,43 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
                 </div>
               </div>
 
+              {(projectChanged || situationChanged) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3 rounded-lg bg-sky-50 border border-sky-200">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {projectChanged ? 'Data da transferência *' : 'Data da mudança de situação *'}
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={form.movement_date}
+                      onChange={(e) => setForm({ ...form, movement_date: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {projectChanged
+                        ? 'Primeiro dia na nova obra. A obra anterior fica no histórico até o dia anterior.'
+                        : 'Primeiro dia na nova situação. A manutenção não tira o equipamento da obra, só o deixa indisponível.'}
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Motivo / observação</label>
+                    <input
+                      type="text"
+                      value={form.movement_notes}
+                      onChange={(e) => setForm({ ...form, movement_notes: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Mobilizado na obra em</label>
                   <input
                     type="date"
+                    disabled={datesFromMovements}
                     value={form.mobilized_at}
                     onChange={(e) => setForm({ ...form, mobilized_at: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
@@ -622,14 +686,18 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
                   <input
                     type="date"
                     min={form.mobilized_at || undefined}
+                    disabled={datesFromMovements && Boolean(editingItem?.demobilized_at)}
                     value={form.demobilized_at}
                     onChange={(e) => setForm({ ...form, demobilized_at: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
                   />
                 </div>
                 <p className="sm:col-span-2 text-[11px] text-slate-500 -mt-2">
-                  O RDO conta o equipamento em atividade nos dias entre a mobilização e a desmobilização. Deixe a
+                  O RDO conta o equipamento em atividade nos dias entre a mobilização e a desmobilização (último dia na obra). Deixe a
                   desmobilização em branco enquanto ele estiver na obra.
+                  {datesFromMovements
+                    ? ' As datas deste cadastro vêm das movimentações: para corrigir, use o botão Movimentações na lista.'
+                    : ''}
                 </p>
               </div>
 
@@ -663,6 +731,19 @@ export default function EquipmentsView({ projects, selectedProjectId, currentUse
           </div>
         </div>
       )}
+      <ResourceMovementsModal
+        isOpen={Boolean(movementsFor)}
+        onClose={() => setMovementsFor(null)}
+        resourceType="EQUIPMENT"
+        resource={movementsFor}
+        projects={projects}
+        statuses={statuses}
+        canEdit={canEdit}
+        onChanged={() => {
+          loadEquipments();
+          if (onRefreshDashboard) onRefreshDashboard();
+        }}
+      />
     </div>
   );
 }

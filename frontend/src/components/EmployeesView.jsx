@@ -10,10 +10,12 @@ import {
   X,
   UserCheck,
   Users,
-  Briefcase
+  Briefcase,
+  History
 } from 'lucide-react';
 import { apiRequest, can, formatCurrency, formatDateBR } from '../api';
 import SpreadsheetActions from './SpreadsheetImport';
+import ResourceMovementsModal from './ResourceMovementsModal';
 
 const COMMON_ROLES = [
   'Mestre de Obras',
@@ -52,6 +54,8 @@ export default function EmployeesView({ projects, selectedProjectId, currentUser
   const [showModal, setShowModal] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   const [error, setError] = useState('');
+  // Histórico de movimentações (entrada, transferência, saída) do funcionário escolhido
+  const [movementsFor, setMovementsFor] = useState(null);
 
   const initialForm = {
     name: '',
@@ -118,10 +122,16 @@ export default function EmployeesView({ projects, selectedProjectId, currentUser
       status: emp.status || 'ATIVO',
       start_date: emp.start_date || '',
       end_date: emp.end_date || '',
-      project_id: emp.project_id || ''
+      project_id: emp.project_id || '',
+      movement_date: new Date().toISOString().slice(0, 10),
+      movement_notes: ''
     });
     setShowModal(true);
   };
+
+  // Mudança de obra num cadastro existente vira transferência com data (preserva o período anterior).
+  const projectChanged = Boolean(editingItem && editingItem.project_id && String(form.project_id || '') !== String(editingItem.project_id));
+  const datesFromMovements = Boolean(editingItem && editingItem.movement_count > 0 && !projectChanged);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -376,6 +386,11 @@ export default function EmployeesView({ projects, selectedProjectId, currentUser
                       ) : (
                         <span className="text-slate-400 italic">Início não informado</span>
                       )}
+                      {emp.history_incomplete && (
+                        <div className="mt-0.5 text-[10px] font-semibold text-amber-700" title="Sem data de entrada registrada: registre a entrada em Movimentações">
+                          Histórico incompleto
+                        </div>
+                      )}
                     </td>
 
                     <td className="py-3.5 px-4">
@@ -414,6 +429,14 @@ export default function EmployeesView({ projects, selectedProjectId, currentUser
 
                     <td className="py-3.5 px-4 text-right">
                       <div className="inline-flex items-center gap-1">
+                        <button
+                          onClick={() => setMovementsFor(emp)}
+                          className="p-1.5 text-slate-500 hover:text-sky-700 hover:bg-sky-50 rounded-lg transition"
+                          title="Movimentações (entrada, transferência, saída)"
+                          aria-label={`Movimentações de ${emp.name}`}
+                        >
+                          <History className="w-4 h-4" />
+                        </button>
                         {canEdit && (
                           <button
                             onClick={() => openEditModal(emp)}
@@ -615,12 +638,38 @@ export default function EmployeesView({ projects, selectedProjectId, currentUser
                 </div>
               </div>
 
+              {projectChanged && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3 rounded-lg bg-sky-50 border border-sky-200">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Data da transferência *</label>
+                    <input
+                      type="date"
+                      required
+                      value={form.movement_date}
+                      onChange={(e) => setForm({ ...form, movement_date: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">Primeiro dia na nova obra. A obra anterior fica no histórico até o dia anterior.</p>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Motivo / observação</label>
+                    <input
+                      type="text"
+                      value={form.movement_notes}
+                      onChange={(e) => setForm({ ...form, movement_notes: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Início das Atividades *</label>
                   <input
                     type="date"
-                    required
+                    required={!datesFromMovements}
+                    disabled={datesFromMovements}
                     value={form.start_date}
                     onChange={(e) => setForm({ ...form, start_date: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
@@ -631,6 +680,7 @@ export default function EmployeesView({ projects, selectedProjectId, currentUser
                   <input
                     type="date"
                     min={form.start_date || undefined}
+                    disabled={datesFromMovements && Boolean(editingItem?.end_date)}
                     value={form.end_date}
                     onChange={(e) => setForm({ ...form, end_date: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
@@ -640,6 +690,9 @@ export default function EmployeesView({ projects, selectedProjectId, currentUser
               </div>
               <p className="text-[11px] text-slate-500 -mt-2">
                 O período de atividade alimenta automaticamente o campo "Profissionais em Atividade" do Diário de Obras (RDO).
+                {datesFromMovements
+                  ? ' As datas deste cadastro vêm das movimentações: para corrigir, use o botão Movimentações na lista. A data de fim pode ser informada aqui (último dia na obra).'
+                  : ''}
               </p>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
@@ -661,6 +714,18 @@ export default function EmployeesView({ projects, selectedProjectId, currentUser
           </div>
         </div>
       )}
+      <ResourceMovementsModal
+        isOpen={Boolean(movementsFor)}
+        onClose={() => setMovementsFor(null)}
+        resourceType="EMPLOYEE"
+        resource={movementsFor}
+        projects={projects}
+        canEdit={canEdit}
+        onChanged={() => {
+          loadEmployees();
+          if (onRefreshDashboard) onRefreshDashboard();
+        }}
+      />
     </div>
   );
 }

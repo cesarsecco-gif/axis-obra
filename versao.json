@@ -2,6 +2,27 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 38,
+      "data": "2026-11-24",
+      "modulos": [
+        "rdo",
+        "cadastros"
+      ],
+      "novidades": [
+        "Funcionários e Equipamentos: novo botão Movimentações com o histórico por obra (entrada, saída, transferência, empréstimo, devolução, manutenção e retorno à operação), com data efetiva, motivo e quem lançou",
+        "Movimentação pode ser lançada com data retroativa; o sistema impede o mesmo funcionário ou equipamento em duas obras ao mesmo tempo e só aceita obras a que o usuário tem acesso",
+        "Mudar a obra ou colocar em manutenção pelo formulário do cadastro pede a data e vira movimentação, sem apagar o período anterior",
+        "Regra das datas: a data efetiva é o primeiro dia na nova situação (na saída em 16/03, o último dia na obra é 15/03); a data de fim do cadastro continua sendo o último dia",
+        "As datas de início/fim e de mobilização/desmobilização já cadastradas viraram o histórico inicial; cadastros sem data aparecem como histórico incompleto",
+        "RDO: relação do dia com funcionários (nome, função, empresa), equipamentos (código, descrição, situação no dia), totais por função e por categoria e movimentações do dia",
+        "RDO finalizado guarda a relação de recursos da finalização; mudanças posteriores nos cadastros não alteram a folha e aparecem como aviso (Reabrir e aplicar)",
+        "Impressão do RDO sai com um anexo da relação de recursos depois de cada folha, sem mudar a folha oficial",
+        "Fechamento do mês: novo relatório Equipamentos e Máquinas (código, descrição, período anterior, período atual, mobilizado, desmobilizado), gravado na emissão e reimpresso igual nas revisões",
+        "Emissões fechadas antes desta versão avisam que o relatório Equipamentos e Máquinas não foi gravado e explicam como reemitir",
+        "Troca rápida de dia ou obra no RDO não deixa mais uma resposta antiga substituir a folha da tela"
+      ]
+    },
+    {
       "pr": 37,
       "data": "2026-11-24",
       "modulos": [
