@@ -20,6 +20,17 @@
       ]
     },
     {
+      "pr": 42,
+      "data": "2026-11-24",
+      "modulos": [
+        "geral"
+      ],
+      "novidades": [
+        "No computador, o menu lateral fica parado ao rolar a página; se a tela for baixa, o próprio menu rola",
+        "A barra do topo (filtro de obra e usuário) também fica fixa ao rolar, como já era previsto"
+      ]
+    },
+    {
       "pr": 41,
       "data": "2026-11-24",
       "modulos": [
