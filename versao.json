@@ -18,6 +18,20 @@
       ]
     },
     {
+      "pr": 34,
+      "data": "2026-11-23",
+      "modulos": [
+        "rdo"
+      ],
+      "novidades": [
+        "Rotina de atualização do RDO: foto nova, editada ou excluída atualiza na hora os serviços da folha em rascunho; serviço que só vinha de uma foto excluída sai da folha",
+        "Pluviometria lançada ou corrigida atualiza o clima do rascunho (salvo clima ajustado à mão) e a folha mostra o que mudou até ser salva",
+        "Folha finalizada não muda sozinha: mostra o aviso com as atualizações disponíveis e os botões Reabrir e aplicar (com motivo) ou Manter como está",
+        "Ponto laranja no calendário do RDO marca as folhas com atualização para revisar",
+        "Novo botão Atualizar folhas do mês aplica fotos e chuvas lançadas antes desta versão; meses fechados não mudam"
+      ]
+    },
+    {
       "pr": 33,
       "data": "2026-11-23",
       "modulos": [
