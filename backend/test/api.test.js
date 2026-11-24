@@ -1587,3 +1587,88 @@ test('painel de usuário sem obra traz contadores de RDO zerados com o mesmo for
   );
   assert.ok(Array.isArray(dash.data.alerts.expiringAso));
 });
+
+test('bases pluviométricas: migração cria bases a partir da chuva que já estava nas obras', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const st = await api('/api/rain-stations', { token: admin });
+  assert.equal(st.status, 200);
+  const ownOfP1 = st.data.find((s) => s.kind === 'OBRA' && s.links.some((l) => l.project_id === 1));
+  assert.ok(ownOfP1, 'obra 1 (só lançamentos manuais) ganha o pluviômetro da obra');
+  assert.ok(ownOfP1.days >= 5);
+  // Nenhum número mudou: a chuva da obra continua a mesma
+  const rows = (await api('/api/pluviometry?projectId=1', { token: admin })).data;
+  const d27 = rows.find((r) => r.record_date === '2026-10-27');
+  assert.equal(d27.rainfall_mm, 34.5);
+  assert.equal(d27.station_id, ownOfP1.id);
+});
+
+test('bases pluviométricas: importa uma vez e as obras vinculadas recebem; ajuste local prevalece', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const created = await api('/api/rain-stations', { method: 'POST', token: admin, body: { name: 'INMET - A835 Maringá (PR)', kind: 'INMET' } });
+  assert.equal(created.status, 201);
+  assert.equal(created.data.code, 'A835');
+  const sid = created.data.id;
+  assert.equal((await api('/api/rain-stations', { method: 'POST', token: admin, body: { name: 'Outra', code: 'A835' } })).status, 409);
+
+  for (const pid of [2, 3]) {
+    const l = await api(`/api/rain-stations/project/${pid}`, { method: 'POST', token: admin, body: { station_id: sid, valid_from: '2031-01-01' } });
+    assert.equal(l.status, 201);
+  }
+
+  const records = [
+    { record_date: '2031-01-05', rainfall_mm: 5 },
+    { record_date: '2031-01-06', rainfall_mm: 0, no_data: true },
+    { record_date: '2031-01-07', rainfall_mm: 32, morning_mm: 2, afternoon_mm: 30, night_mm: 0 }
+  ];
+  const prev = await api(`/api/rain-stations/${sid}/import/preview`, { method: 'POST', token: admin, body: { records } });
+  assert.equal(prev.status, 200);
+  assert.deepEqual(prev.data.counts, { new: 2, diff: 0, same: 0, no_data: 1 });
+  assert.deepEqual(prev.data.projects.map((p) => p.id).sort(), [2, 3]);
+
+  const imp = await api(`/api/rain-stations/${sid}/import`, { method: 'POST', token: admin, body: { records, mode: 'KEEP' } });
+  assert.equal(imp.status, 201);
+  assert.equal(imp.data.created, 2);
+  assert.equal(imp.data.no_data, 1);
+  assert.equal(imp.data.project_list.length, 2);
+
+  const dayOf = async (pid, date) => (await api(`/api/pluviometry?projectId=${pid}`, { token: admin })).data.find((r) => r.record_date === date);
+  const p2 = await dayOf(2, '2031-01-07');
+  assert.equal(p2.rainfall_mm, 32);
+  assert.equal(p2.work_impact, 'PARALISACAO_TOTAL');
+  assert.equal(await dayOf(2, '2031-01-06'), undefined, 'dia sem dado do INMET não é gravado como 0 mm');
+  // Dia diário (sem turnos) vai para a Tarde
+  assert.equal((await dayOf(3, '2031-01-05')).afternoon_mm, 5);
+
+  // Obra 2 mediu outro valor no canteiro: vira ajuste local
+  await api(`/api/pluviometry/${(await dayOf(2, '2031-01-05')).id}`, { method: 'PUT', token: admin, body: { rainfall_mm: 9, notes: 'Pluviômetro do km 12' } });
+  assert.equal((await dayOf(2, '2031-01-05')).local_override, 1);
+
+  // Reimporta com valor diferente: KEEP mantém a base; UPDATE troca e chega só em quem não ajustou
+  const changed = [{ record_date: '2031-01-05', rainfall_mm: 7 }];
+  const keep = await api(`/api/rain-stations/${sid}/import`, { method: 'POST', token: admin, body: { records: changed, mode: 'KEEP' } });
+  assert.equal(keep.data.kept, 1);
+  assert.equal((await dayOf(3, '2031-01-05')).rainfall_mm, 5);
+  const upd = await api(`/api/rain-stations/${sid}/import`, { method: 'POST', token: admin, body: { records: changed, mode: 'UPDATE' } });
+  assert.equal(upd.data.updated, 1);
+  assert.equal((await dayOf(3, '2031-01-05')).rainfall_mm, 7);
+  const p2after = await dayOf(2, '2031-01-05');
+  assert.equal(p2after.rainfall_mm, 9);
+  assert.equal(p2after.notes, 'Pluviômetro do km 12');
+
+  // Base em uso não pode ser excluída
+  assert.equal((await api(`/api/rain-stations/${sid}`, { method: 'DELETE', token: admin })).status, 409);
+
+  // Tirar o vínculo da obra 3 remove os dias que vieram dessa base
+  const links3 = (await api('/api/rain-stations/project/3', { token: admin })).data;
+  const link = links3.find((l) => l.station_id === sid);
+  const del = await api(`/api/rain-stations/project/3/${link.id}`, { method: 'DELETE', token: admin });
+  assert.equal(del.status, 200);
+  assert.equal(await dayOf(3, '2031-01-05'), undefined);
+  // A obra 3 continua com a chuva anterior (seed) da base própria
+  assert.ok(await dayOf(3, '2026-10-29'));
+});
+
+test('bases pluviométricas: perfil sem pluviometria não importa', async () => {
+  const tst = await login('rafael@exemplo.com', 'tecnico123');
+  assert.equal((await api('/api/rain-stations/1/import', { method: 'POST', token: tst, body: { records: [{ record_date: '2031-02-01', rainfall_mm: 1 }] } })).status, 403);
+});

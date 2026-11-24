@@ -19,6 +19,7 @@ const mailer = require('./mailer');
 const perms = require('./permissions');
 const { registerImportRoutes, isValidCpf, formatCpf } = require('./importer');
 const { readGpsFromFile } = require('./exifGps');
+const { createRainStationService, registerRainStationRoutes } = require('./rainStations');
 
 initDatabase();
 
@@ -1080,6 +1081,7 @@ app.delete('/api/projects/:id', authenticate, (req, res) => {
     run('DELETE FROM rdo_history WHERE rdo_id IN (SELECT id FROM rdo_records WHERE project_id = ?)');
     run('DELETE FROM rdo_records WHERE project_id = ?');
     run('DELETE FROM pluviometry WHERE project_id = ?');
+    run('DELETE FROM project_rain_stations WHERE project_id = ?');
     run('DELETE FROM project_signatories WHERE project_id = ?');
     run('DELETE FROM rdo_month_closures WHERE project_id = ?');
     run('DELETE FROM project_users WHERE project_id = ?');
@@ -5109,6 +5111,10 @@ app.get('/api/pluviometry', authenticate, (req, res) => {
   res.json(rows);
 });
 
+// Bases pluviométricas compartilhadas entre obras (ver rainStations.js)
+const rainStations = createRainStationService(db, { getActiveClosure, syncRdoWeather, monthOf });
+registerRainStationRoutes(app, { db, authenticate, canUserAccessProject, service: rainStations });
+
 app.post('/api/pluviometry', authenticate, (req, res) => {
   const {
     project_id,
@@ -5146,15 +5152,24 @@ app.post('/api/pluviometry', authenticate, (req, res) => {
   // Se o usuário preencheu apenas o total diário (ou fonte 12 UTC), aloca no turno correspondente caso os turnos estejam zerados
   const finalAfternoonMm = shiftSum === 0 && totalMm > 0 ? totalMm : aMm;
 
+  // Um registro por obra e dia: se o dia já veio da base pluviométrica, o lançamento completa esse registro
+  const sameDay = getDayPluviometry(pid, record_date);
   const info = db
-    .prepare(`
+    .prepare(
+      sameDay
+        ? `UPDATE pluviometry SET project_id = ?, user_id = ?, record_date = ?, morning_weather = ?, afternoon_weather = ?, night_weather = ?,
+             rainfall_mm = ?, morning_mm = ?, afternoon_mm = ?, night_mm = ?, work_impact = ?, hours_lost = ?,
+             production_tons = ?, station_name = ?, temperature_min = ?, temperature_max = ?, notes = ?
+           WHERE id = ${Number(sameDay.id)}`
+        : `
       INSERT INTO pluviometry (
         project_id, user_id, record_date, morning_weather, afternoon_weather, night_weather,
         rainfall_mm, morning_mm, afternoon_mm, night_mm, work_impact, hours_lost,
         production_tons, station_name, temperature_min, temperature_max, notes
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
+    `
+    )
     .run(
       pid,
       req.user.id,
@@ -5174,6 +5189,8 @@ app.post('/api/pluviometry', authenticate, (req, res) => {
       temperature_max !== '' && temperature_max !== undefined && temperature_max !== null ? Number(temperature_max) : null,
       notes || ''
     );
+  const newId = sameDay ? Number(sameDay.id) : Number(info.lastInsertRowid);
+  rainStations.afterManualSave(newId, req.user.id);
 
   const created = db
     .prepare(`
@@ -5183,7 +5200,7 @@ app.post('/api/pluviometry', authenticate, (req, res) => {
       LEFT JOIN users u ON u.id = pl.user_id
       WHERE pl.id = ?
     `)
-    .get(Number(info.lastInsertRowid));
+    .get(newId);
 
   syncRdoWeather(pid, record_date);
   res.status(201).json(created);
@@ -5251,6 +5268,7 @@ app.put('/api/pluviometry/:id', authenticate, (req, res) => {
     notes !== undefined ? notes : existing.notes,
     pluvId
   );
+  rainStations.afterManualSave(pluvId, req.user.id);
 
   const updated = db
     .prepare(`
@@ -5266,71 +5284,6 @@ app.put('/api/pluviometry/:id', authenticate, (req, res) => {
   res.json(updated);
 });
 
-app.post('/api/pluviometry/batch', authenticate, (req, res) => {
-  const { project_id, station_name, records, overwrite_existing } = req.body;
-  if (!project_id || !Array.isArray(records) || records.length === 0) {
-    return res.status(400).json({ error: 'Informe a obra e a lista de registros para importação.' });
-  }
-
-  const pid = Number(project_id);
-  if (!canUserAccessProject(req.user, pid)) {
-    return res.status(403).json({ error: 'Sem permissão para importar dados nesta obra.' });
-  }
-
-  const checkExisting = db.prepare('SELECT id FROM pluviometry WHERE project_id = ? AND record_date = ?');
-  const deleteExisting = db.prepare('DELETE FROM pluviometry WHERE project_id = ? AND record_date = ?');
-  const insertStmt = db.prepare(`
-    INSERT INTO pluviometry (
-      project_id, user_id, record_date, morning_weather, afternoon_weather, night_weather,
-      rainfall_mm, morning_mm, afternoon_mm, night_mm, work_impact, hours_lost,
-      production_tons, station_name, temperature_min, temperature_max, notes
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  let importedCount = 0;
-  for (const r of records) {
-    if (!r.record_date) continue;
-    const exists = checkExisting.get(pid, r.record_date);
-    if (exists) {
-      if (overwrite_existing !== false) {
-        deleteExisting.run(pid, r.record_date);
-      } else {
-        continue;
-      }
-    }
-
-    const totalMm = Number(r.rainfall_mm) || 0;
-    const mMm = Number(r.morning_mm) || 0;
-    const aMm = Number(r.afternoon_mm) || (mMm === 0 && Number(r.night_mm || 0) === 0 ? totalMm : 0);
-    const nMm = Number(r.night_mm) || 0;
-
-    insertStmt.run(
-      pid,
-      req.user.id,
-      r.record_date,
-      r.morning_weather || (mMm >= 10 ? 'CHUVA_FORTE' : mMm > 0 ? 'CHUVA_FRACA' : 'SOL'),
-      r.afternoon_weather || (aMm >= 25 ? 'IMPRATICAVEL' : aMm >= 10 ? 'CHUVA_FORTE' : aMm > 0 ? 'CHUVA_FRACA' : 'SOL'),
-      r.night_weather || (nMm >= 10 ? 'CHUVA_FORTE' : nMm > 0 ? 'CHUVA_FRACA' : 'SEM_EXPEDIENTE'),
-      totalMm,
-      mMm,
-      aMm,
-      nMm,
-      r.work_impact || (totalMm >= 30 ? 'PARALISACAO_TOTAL' : totalMm >= 10 ? 'IMPACTO_PARCIAL' : 'SEM_IMPACTO'),
-      Number(r.hours_lost) || (totalMm >= 30 ? 8 : totalMm >= 10 ? 3 : 0),
-      Number(r.production_tons) || 0,
-      r.station_name || station_name || 'INMET CSV',
-      r.temperature_min !== null && r.temperature_min !== undefined && r.temperature_min !== '' ? Number(r.temperature_min) : null,
-      r.temperature_max !== null && r.temperature_max !== undefined && r.temperature_max !== '' ? Number(r.temperature_max) : null,
-      r.notes || `Importado via CSV (${r.station_name || station_name || 'INMET'})`
-    );
-    importedCount++;
-    syncRdoWeather(pid, r.record_date);
-  }
-
-  res.status(201).json({ success: true, importedCount });
-});
-
 app.delete('/api/pluviometry/:id', authenticate, (req, res) => {
   const pluvId = Number(req.params.id);
   const existing = db.prepare('SELECT * FROM pluviometry WHERE id = ?').get(pluvId);
@@ -5340,6 +5293,7 @@ app.delete('/api/pluviometry/:id', authenticate, (req, res) => {
     return res.status(403).json({ error: 'Sem permissão.' });
   }
 
+  rainStations.beforeDelete(existing);
   db.prepare('DELETE FROM pluviometry WHERE id = ?').run(pluvId);
   res.json({ success: true });
 });

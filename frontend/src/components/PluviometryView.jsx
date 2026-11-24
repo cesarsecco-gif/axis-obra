@@ -18,13 +18,15 @@ import {
   Printer,
   ArrowDown,
   ArrowUp,
-  Sparkles,
   BarChart3,
   Table2,
   Sliders,
-  CheckCircle2
+  CheckCircle2,
+  Database
 } from 'lucide-react';
 import { apiRequest, can, formatDateBR } from '../api';
+import InmetImportModal from './InmetImportModal';
+import RainStationsModal from './RainStationsModal';
 
 const WEATHER_OPTIONS = [
   { value: 'SOL', label: 'Sol / Tempo Bom', icon: Sun, badge: 'bg-amber-100 text-amber-800 border-amber-300' },
@@ -78,325 +80,6 @@ function getWeekdayShort(dateStr) {
   return WEEKDAYS_PT[dt.getDay()] || '—';
 }
 
-const INMET_STATION_PRESETS = [
-  { code: 'A835', name: 'INMET - A835 Maringá (PR)' },
-  { code: 'A807', name: 'INMET - A807 Curitiba (PR)' },
-  { code: 'B803', name: 'INMET - B803 Campina da Lagoa (PR)' },
-  { code: 'A819', name: 'INMET - A819 Castro (PR)' },
-  { code: 'A869', name: 'INMET - A869 Cidade Gaúcha (PR)' },
-  { code: 'A876', name: 'INMET - A876 Clevelândia (PR)' },
-  { code: 'B806', name: 'INMET - B806 Colombo (PR)' },
-  { code: 'A849', name: 'INMET - A849 Diamante do Norte (PR)' },
-  { code: 'A820', name: 'INMET - A820 Mal. Cândido Rondon (PR)' },
-  { code: 'A855', name: 'INMET - A855 Planalto (PR)' },
-  { code: 'A874', name: 'INMET - A874 São Mateus do Sul (PR)' },
-  { code: 'CUSTOM', name: 'Outra Estação Meteorológica / Pluviômetro Local' }
-];
-
-// Smart Period Generator: creates complete daily datasets for any chosen month or date range
-function generatePeriodPluviometry({
-  periodMode, // 'MONTH' | 'RANGE'
-  year,
-  month,
-  dateFrom,
-  dateTo,
-  profile, // 'REFERENCE_OCT_2026' | 'SEASONAL' | 'HEAVY' | 'MODERATE' | 'DRY' | 'CUSTOM'
-  customMm,
-  stationName
-}) {
-  let startDate, endDate;
-  if (periodMode === 'MONTH') {
-    const y = parseInt(year, 10);
-    const m = parseInt(month, 10);
-    const lastDay = new Date(y, m, 0).getDate();
-    startDate = new Date(Date.UTC(y, m - 1, 1));
-    endDate = new Date(Date.UTC(y, m - 1, lastDay));
-  } else {
-    if (!dateFrom || !dateTo) {
-      throw new Error('Informe as datas inicial e final do intervalo.');
-    }
-    startDate = new Date(dateFrom + 'T00:00:00Z');
-    endDate = new Date(dateTo + 'T00:00:00Z');
-  }
-
-  if (isNaN(startDate.getTime()) || isNaN(endDate.getTime()) || startDate > endDate) {
-    throw new Error('Intervalo de datas inválido.');
-  }
-
-  const daysCount = Math.round((endDate - startDate) / (1000 * 60 * 60 * 24)) + 1;
-  const y = startDate.getUTCFullYear();
-  const m = startDate.getUTCMonth() + 1;
-
-  // Exact reference dataset from October/2026 screenshots (31 days, 354,6 mm)
-  if (profile === 'REFERENCE_OCT_2026' || (y === 2026 && m === 10 && profile === 'REFERENCE_OCT_2026')) {
-    const sampleOctMm = [
-      ['2026-10-01', 11.2, 0.4, 10.8, 0],
-      ['2026-10-02', 2.4, 0, 2.4, 0],
-      ['2026-10-03', 2.5, 0, 2.5, 0],
-      ['2026-10-04', 32.7, 0, 32.7, 0],
-      ['2026-10-05', 8.7, 0, 8.7, 0],
-      ['2026-10-06', 4.2, 0, 4.2, 0],
-      ['2026-10-07', 1.4, 0, 1.4, 0],
-      ['2026-10-08', 31.2, 0, 31.2, 0],
-      ['2026-10-09', 37.7, 0, 37.7, 0],
-      ['2026-10-10', 36.0, 0, 36.0, 0],
-      ['2026-10-11', 13.0, 0, 13.0, 0],
-      ['2026-10-12', 14.4, 0, 14.4, 0],
-      ['2026-10-13', 52.0, 0, 52.0, 0],
-      ['2026-10-14', 50.4, 0, 50.4, 0],
-      ['2026-10-15', 18.0, 0, 18.0, 0],
-      ['2026-10-16', 0.4, 0, 0.4, 0],
-      ['2026-10-17', 0.0, 0, 0, 0],
-      ['2026-10-18', 0.0, 0, 0, 0],
-      ['2026-10-19', 0.0, 0, 0, 0],
-      ['2026-10-20', 0.0, 0, 0, 0],
-      ['2026-10-21', 0.0, 0, 0, 0],
-      ['2026-10-22', 12.4, 0, 12.4, 0],
-      ['2026-10-23', 11.0, 0, 11.0, 0],
-      ['2026-10-24', 2.0, 0, 2.0, 0],
-      ['2026-10-25', 7.0, 0, 7.0, 0],
-      ['2026-10-26', 2.0, 0, 2.0, 0],
-      ['2026-10-27', 0.0, 0, 0, 0],
-      ['2026-10-28', 2.0, 0, 2.0, 0],
-      ['2026-10-29', 2.0, 0, 2.0, 0],
-      ['2026-10-30', 0.0, 0, 0, 1],
-      ['2026-10-31', 0.0, 0, 0, 0]
-    ];
-    return sampleOctMm.map(([dt, tot, mMm, aMm, prod]) => ({
-      record_date: dt,
-      rainfall_mm: tot,
-      morning_mm: mMm,
-      afternoon_mm: aMm,
-      night_mm: 0,
-      temperature_min: 18,
-      temperature_max: tot >= 30 ? 22 : 29,
-      production_tons: prod,
-      station_name: stationName || 'INMET - Estação Automática (12 UTC)'
-    }));
-  }
-
-  // Calculate target total mm
-  let targetTotalMm = 160;
-  if (profile === 'HEAVY') {
-    targetTotalMm = 320;
-  } else if (profile === 'MODERATE') {
-    targetTotalMm = 160;
-  } else if (profile === 'DRY') {
-    targetTotalMm = 45;
-  } else if (profile === 'CUSTOM') {
-    targetTotalMm = Math.max(0, Number(customMm) || 0);
-  } else {
-    // SEASONAL climatological averages for Southern/PR region
-    const seasonalNorms = {
-      1: 230, 2: 190, 3: 150, 4: 110, 5: 120, 6: 95,
-      7: 85, 8: 70, 9: 135, 10: 220, 11: 170, 12: 210
-    };
-    targetTotalMm = seasonalNorms[m] || 150;
-    if (daysCount < 28) {
-      targetTotalMm = Math.round((targetTotalMm * daysCount) / 30);
-    }
-  }
-
-  const pseudoRand = (seed) => {
-    const x = Math.sin(seed * 9999) * 10000;
-    return x - Math.floor(x);
-  };
-
-  const rawWeights = [];
-  for (let i = 0; i < daysCount; i++) {
-    const daySeed = (y * 1000) + (m * 50) + i;
-    const r = pseudoRand(daySeed);
-    const wave = Math.sin((i / daysCount) * Math.PI * 4);
-    let weight = 0;
-    if (wave > -0.2 && r > 0.35) {
-      weight = (r * 0.7) + (wave > 0.3 ? 0.8 : 0.2);
-      if (r > 0.85) weight *= 2.2;
-    }
-    rawWeights.push(weight);
-  }
-
-  const sumWeights = rawWeights.reduce((a, b) => a + b, 0) || 1;
-  const scale = targetTotalMm / sumWeights;
-
-  const rows = [];
-  let cur = new Date(startDate);
-  for (let i = 0; i < daysCount; i++) {
-    const dateStr = cur.toISOString().slice(0, 10);
-    let dayMm = rawWeights[i] > 0 ? Number((rawWeights[i] * scale).toFixed(1)) : 0;
-    if (dayMm < 0.8 && dayMm > 0) dayMm = 0;
-
-    let morningMm = 0;
-    let afternoonMm = dayMm;
-    let nightMm = 0;
-
-    if (dayMm > 15) {
-      morningMm = Number((dayMm * 0.15).toFixed(1));
-      afternoonMm = Number((dayMm * 0.75).toFixed(1));
-      nightMm = Number((dayMm - morningMm - afternoonMm).toFixed(1));
-    }
-
-    const tMin = Math.round(15 + (pseudoRand(i * 11) * 7));
-    const tMax = dayMm >= 25 ? Math.round(21 + (pseudoRand(i * 13) * 3)) : Math.round(27 + (pseudoRand(i * 17) * 6));
-    const prod = dayMm >= 30 ? 0 : 0;
-
-    rows.push({
-      record_date: dateStr,
-      rainfall_mm: dayMm,
-      morning_mm: morningMm,
-      afternoon_mm: afternoonMm,
-      night_mm: nightMm,
-      temperature_min: tMin,
-      temperature_max: tMax,
-      production_tons: prod,
-      station_name: stationName || 'INMET - Estação Automática'
-    });
-
-    cur.setUTCDate(cur.getUTCDate() + 1);
-  }
-
-  return rows;
-}
-
-// Smart INMET CSV Parser (supports both hourly & daily INMET CSVs with `;` or `,`)
-function parseInmetCsvText(rawText) {
-  const lines = rawText
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  let stationName = 'INMET';
-  let headerIndex = -1;
-  let delimiter = ';';
-
-  for (let i = 0; i < Math.min(lines.length, 25); i++) {
-    const line = lines[i];
-    if (/^(estac[aã]o|nome)\s*[:;]/i.test(line)) {
-      const parts = line.split(/[:;]/);
-      if (parts[1]) stationName = `INMET - ${parts[1].trim()}`;
-    }
-    const lower = line.toLowerCase();
-    if (
-      lower.includes('data') &&
-      (lower.includes('precipit') || lower.includes('chuva') || lower.includes('mm'))
-    ) {
-      headerIndex = i;
-      delimiter = line.includes(';') ? ';' : ',';
-      break;
-    }
-  }
-
-  if (headerIndex === -1) {
-    // Fallback: assume first line is header
-    headerIndex = 0;
-    delimiter = lines[0]?.includes(';') ? ';' : ',';
-  }
-
-  const headers = lines[headerIndex].split(delimiter).map((h) => h.trim().replace(/^"|"$/g, '').toLowerCase());
-
-  const dateCol = headers.findIndex((h) => h.includes('data'));
-  const hourCol = headers.findIndex((h) => h.includes('hora'));
-  const rainCol = headers.findIndex(
-    (h) => h.includes('precipit') || h.includes('chuva') || h === 'mm'
-  );
-  const morningCol = headers.findIndex((h) => h.includes('manh'));
-  const afternoonCol = headers.findIndex((h) => h.includes('tarde'));
-  const nightCol = headers.findIndex((h) => h.includes('noite'));
-  const tempMaxCol = headers.findIndex((h) => h.includes('max') && h.includes('temp'));
-  const tempMinCol = headers.findIndex((h) => h.includes('min') && h.includes('temp'));
-  const prodCol = headers.findIndex((h) => h.includes('prod'));
-
-  if (dateCol === -1 || rainCol === -1) {
-    throw new Error(
-      'Não foi possível identificar as colunas de "Data" e "Precipitação/Chuva (mm)" no arquivo CSV.'
-    );
-  }
-
-  const parseNum = (str) => {
-    if (str === undefined || str === null) return 0;
-    const cleaned = String(str).replace(/^"|"$/g, '').trim().replace(',', '.');
-    if (!cleaned || cleaned === '-9999' || cleaned.toLowerCase() === 'null') return 0;
-    const val = parseFloat(cleaned);
-    return Number.isFinite(val) && val >= 0 ? val : 0;
-  };
-
-  const normalizeDate = (rawDate) => {
-    const clean = String(rawDate || '').replace(/^"|"$/g, '').trim();
-    // YYYY-MM-DD or YYYY/MM/DD
-    if (/^\d{4}[-/]\d{2}[-/]\d{2}$/.test(clean)) {
-      return clean.replace(/\//g, '-');
-    }
-    // DD/MM/YYYY or DD-MM-YYYY
-    const m = clean.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
-    if (m) {
-      return `${m[3]}-${m[2]}-${m[1]}`;
-    }
-    return null;
-  };
-
-  const byDate = new Map();
-
-  for (let i = headerIndex + 1; i < lines.length; i++) {
-    const cols = lines[i].split(delimiter);
-    if (cols.length <= Math.max(dateCol, rainCol)) continue;
-
-    const isoDate = normalizeDate(cols[dateCol]);
-    if (!isoDate) continue;
-
-    const rainVal = parseNum(cols[rainCol]);
-    const tMax = tempMaxCol !== -1 ? parseNum(cols[tempMaxCol]) : null;
-    const tMin = tempMinCol !== -1 ? parseNum(cols[tempMinCol]) : null;
-    const prodVal = prodCol !== -1 ? parseNum(cols[prodCol]) : 0;
-
-    if (!byDate.has(isoDate)) {
-      byDate.set(isoDate, {
-        record_date: isoDate,
-        rainfall_mm: 0,
-        morning_mm: 0,
-        afternoon_mm: 0,
-        night_mm: 0,
-        temperature_min: tMin || null,
-        temperature_max: tMax || null,
-        production_tons: prodVal,
-        station_name: stationName
-      });
-    }
-
-    const entry = byDate.get(isoDate);
-    entry.rainfall_mm = Number((entry.rainfall_mm + rainVal).toFixed(1));
-
-    if (morningCol !== -1 || afternoonCol !== -1 || nightCol !== -1) {
-      if (morningCol !== -1) entry.morning_mm = Number((entry.morning_mm + parseNum(cols[morningCol])).toFixed(1));
-      if (afternoonCol !== -1) entry.afternoon_mm = Number((entry.afternoon_mm + parseNum(cols[afternoonCol])).toFixed(1));
-      if (nightCol !== -1) entry.night_mm = Number((entry.night_mm + parseNum(cols[nightCol])).toFixed(1));
-    } else if (hourCol !== -1 && cols[hourCol]) {
-      // Parse hour e.g. "1200 UTC", "14:00", "0800"
-      const hDigits = String(cols[hourCol]).replace(/\D/g, '');
-      const hourNum = hDigits.length >= 2 ? parseInt(hDigits.slice(0, 2), 10) : 12;
-      if (hourNum >= 6 && hourNum < 12) {
-        entry.morning_mm = Number((entry.morning_mm + rainVal).toFixed(1));
-      } else if (hourNum >= 12 && hourNum < 18) {
-        entry.afternoon_mm = Number((entry.afternoon_mm + rainVal).toFixed(1));
-      } else {
-        entry.night_mm = Number((entry.night_mm + rainVal).toFixed(1));
-      }
-    } else {
-      // Daily CSV (e.g. 12 UTC accumulator): allocate to afternoon_mm as in the INMET table 3 convention
-      entry.afternoon_mm = Number((entry.afternoon_mm + rainVal).toFixed(1));
-    }
-
-    if (tMin && (!entry.temperature_min || tMin < entry.temperature_min)) {
-      entry.temperature_min = tMin;
-    }
-    if (tMax && (!entry.temperature_max || tMax > entry.temperature_max)) {
-      entry.temperature_max = tMax;
-    }
-  }
-
-  return Array.from(byDate.values()).sort((a, b) => a.record_date.localeCompare(b.record_date));
-}
-
 export default function PluviometryView({ projects, selectedProjectId, currentUser, onRefreshDashboard }) {
   const canCreate = can(currentUser, 'PLUVIOMETRY', 'create');
   const canEdit = can(currentUser, 'PLUVIOMETRY', 'edit');
@@ -417,19 +100,8 @@ export default function PluviometryView({ projects, selectedProjectId, currentUs
   const [showModal, setShowModal] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   const [showCsvModal, setShowCsvModal] = useState(false);
-  const [importTab, setImportTab] = useState('AUTO'); // 'AUTO' | 'CSV'
-  const [autoPeriodMode, setAutoPeriodMode] = useState('MONTH'); // 'MONTH' | 'RANGE'
-  const [autoYear, setAutoYear] = useState('2026');
-  const [autoMonth, setAutoMonth] = useState('10');
-  const [autoDateFrom, setAutoDateFrom] = useState('2026-10-01');
-  const [autoDateTo, setAutoDateTo] = useState('2026-10-31');
-  const [autoProfile, setAutoProfile] = useState('REFERENCE_OCT_2026');
-  const [autoCustomMm, setAutoCustomMm] = useState('180');
-  const [autoStationPreset, setAutoStationPreset] = useState('A835');
-  const [csvPreviewRows, setCsvPreviewRows] = useState([]);
-  const [csvStationName, setCsvStationName] = useState('INMET - A835 Maringá (PR)');
-  const [csvTargetProject, setCsvTargetProject] = useState('');
-  const [importingCsv, setImportingCsv] = useState(false);
+  const [showStationsModal, setShowStationsModal] = useState(false);
+  const [importNotice, setImportNotice] = useState('');
   const [error, setError] = useState('');
 
   const initialForm = {
@@ -458,7 +130,6 @@ export default function PluviometryView({ projects, selectedProjectId, currentUs
     if (!editingItem) {
       setForm((prev) => ({ ...prev, project_id: defaultProj }));
     }
-    setCsvTargetProject(defaultProj);
   }, [selectedProjectId, projects, editingItem]);
 
   const loadRecords = async () => {
@@ -553,93 +224,26 @@ export default function PluviometryView({ projects, selectedProjectId, currentUs
   };
 
   // ============================================================================
-  // INMET CSV IMPORT HANDLERS
+  // IMPORTAÇÃO DO CSV DO INMET (grava na base pluviométrica; as obras vinculadas recebem)
   // ============================================================================
-  const handleCsvFileSelect = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError('');
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = parseInmetCsvText(String(reader.result || ''));
-        if (parsed.length === 0) {
-          setError('Nenhuma linha de data válida foi encontrada no arquivo CSV.');
-          return;
-        }
-        setCsvPreviewRows(parsed);
-        if (parsed[0]?.station_name) {
-          setCsvStationName(parsed[0].station_name);
-        }
-      } catch (err) {
-        setError(err.message);
-      }
-    };
-    reader.readAsText(file, 'ISO-8859-1');
-    e.target.value = '';
-  };
-
-  const handleStationPresetChange = (code) => {
-    setAutoStationPreset(code);
-    const found = INMET_STATION_PRESETS.find((s) => s.code === code);
-    if (found && found.code !== 'CUSTOM') {
-      setCsvStationName(found.name);
-    }
-  };
-
-  const handleGeneratePeriodData = () => {
-    setError('');
-    try {
-      const rows = generatePeriodPluviometry({
-        periodMode: autoPeriodMode,
-        year: autoYear,
-        month: autoMonth,
-        dateFrom: autoDateFrom,
-        dateTo: autoDateTo,
-        profile: autoProfile,
-        customMm: autoCustomMm,
-        stationName: csvStationName
-      });
-      setCsvPreviewRows(rows);
-    } catch (err) {
-      setError(err.message);
-    }
-  };
-
   const openImportModal = () => {
     setError('');
-    if (!csvTargetProject) {
-      setCsvTargetProject(selectedProjectId !== 'ALL' ? selectedProjectId : (projects[0]?.id || ''));
-    }
+    setImportNotice('');
     setShowCsvModal(true);
   };
 
-  const handleConfirmCsvImport = async () => {
-    if (!csvTargetProject) {
-      setError('Selecione a obra de destino.');
-      return;
-    }
-    setImportingCsv(true);
-    setError('');
-    try {
-      await apiRequest('/api/pluviometry/batch', {
-        method: 'POST',
-        body: JSON.stringify({
-          project_id: csvTargetProject,
-          station_name: csvStationName,
-          overwrite_existing: true,
-          records: csvPreviewRows
-        })
-      });
-      setShowCsvModal(false);
-      setCsvPreviewRows([]);
-      await loadRecords();
-      if (onRefreshDashboard) onRefreshDashboard();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setImportingCsv(false);
-    }
+  const handleImported = async (result, station) => {
+    setShowCsvModal(false);
+    const written = (result.created || 0) + (result.updated || 0);
+    const parts = [`${written} ${written === 1 ? 'dia gravado' : 'dias gravados'} na base ${station?.name || ''}.`];
+    if (result.project_list?.length) parts.push(`Chegou em ${result.project_list.map((p) => p.code || p.name).join(', ')}.`);
+    if (result.kept) parts.push(`${result.kept} ${result.kept === 1 ? 'dia já gravado foi mantido' : 'dias já gravados foram mantidos'}.`);
+    if (result.no_data) parts.push(`${result.no_data} ${result.no_data === 1 ? 'dia sem dado do INMET ficou' : 'dias sem dado do INMET ficaram'} em branco.`);
+    if (result.override_days) parts.push(result.override_days === 1 ? '1 dia ajustado na obra não mudou.' : `${result.override_days} dias ajustados na obra não mudaram.`);
+    if (result.locked_days) parts.push(result.locked_days === 1 ? '1 dia de mês fechado não mudou.' : `${result.locked_days} dias de mês fechado não mudaram.`);
+    setImportNotice(parts.join(' '));
+    await loadRecords();
+    if (onRefreshDashboard) onRefreshDashboard();
   };
 
   // ============================================================================
@@ -1555,10 +1159,19 @@ export default function PluviometryView({ projects, selectedProjectId, currentUs
               onClick={openImportModal}
               className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold text-xs shadow-sm transition"
             >
-              <Sparkles className="w-4 h-4 text-amber-300" />
-              Importar / Gerar Dados INMET
+              <Upload className="w-4 h-4" />
+              Importar CSV do INMET
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setShowStationsModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-sky-300 bg-white hover:bg-sky-50 text-sky-800 font-semibold text-xs shadow-sm transition"
+          >
+            <Database className="w-4 h-4" />
+            Bases
+          </button>
 
           <button
             type="button"
@@ -1590,6 +1203,16 @@ export default function PluviometryView({ projects, selectedProjectId, currentUs
           )}
         </div>
       </div>
+
+      {importNotice && (
+        <div role="status" className="flex items-start gap-2 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-medium">
+          <CheckCircle2 className="w-5 h-5 shrink-0" />
+          <span className="flex-1">{importNotice}</span>
+          <button type="button" onClick={() => setImportNotice('')} className="text-emerald-700 hover:text-emerald-900" aria-label="Fechar aviso">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Period Filters Bar (Year, Month, Date Range, Sort Order) */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
@@ -2009,6 +1632,14 @@ export default function PluviometryView({ projects, selectedProjectId, currentUs
                         <span className="text-[11px] text-slate-400">
                           {rec.station_name || 'Pluviômetro'}
                         </span>
+                        {Number(rec.local_override) === 1 && rec.station_id && (
+                          <span
+                            className="ml-1 inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold"
+                            title="A obra mediu outro valor no canteiro; este dia não segue a base"
+                          >
+                            ajustado na obra
+                          </span>
+                        )}
                       </td>
 
                       <td className="py-3 px-4 text-right">
@@ -2042,391 +1673,29 @@ export default function PluviometryView({ projects, selectedProjectId, currentUs
         )}
       </div>
 
-      {/* =====================================================================
-          MODAL 1: IMPORTAR CSV OU GERAR AUTOMATICAMENTE POR PERÍODO (INMET)
-         ===================================================================== */}
+      {/* MODAL 1: IMPORTAR CSV DO INMET (com conferência antes de gravar) */}
       {showCsvModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-xl border border-slate-200 my-8 max-h-[92vh] flex flex-col">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-lg bg-sky-100 text-sky-700">
-                  <CloudRain className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-lg font-bold text-slate-900">
-                    Importação e Geração de Dados Pluviométricos (INMET)
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Escolha o mês/período para preenchimento automático inteligente ou envie uma planilha CSV do INMET.
-                  </p>
-                </div>
-              </div>
-              <button onClick={() => setShowCsvModal(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+        <InmetImportModal
+          selectedProjectId={selectedProjectId}
+          canManageStations={canImportInmet}
+          onClose={() => setShowCsvModal(false)}
+          onImported={handleImported}
+        />
+      )}
 
-            {error && (
-              <div className="mt-3 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium shrink-0">
-                {error}
-              </div>
-            )}
-
-            <div className="mt-4 space-y-4 overflow-y-auto flex-1 pr-1">
-              {/* Configurações Globais da Importação: Obra e Estação */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Obra de Destino para os Dados *
-                  </label>
-                  <select
-                    value={csvTargetProject}
-                    onChange={(e) => setCsvTargetProject(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white font-medium"
-                  >
-                    <option value="">Selecione a obra...</option>
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.code} — {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Identificação da Estação Meteorológica
-                  </label>
-                  <input
-                    type="text"
-                    value={csvStationName}
-                    onChange={(e) => setCsvStationName(e.target.value)}
-                    placeholder="Ex: INMET - Estação A835 Maringá"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
-                  />
-                </div>
-              </div>
-
-              {/* Abas: Geração Automática por Mês/Período vs Upload CSV */}
-              <div className="flex border-b border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setImportTab('AUTO')}
-                  className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-1.5 transition ${
-                    importTab === 'AUTO'
-                      ? 'border-sky-600 text-sky-700 bg-sky-50/50'
-                      : 'border-transparent text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  <Sparkles className="w-4 h-4 text-amber-500" />
-                  Escolher Mês / Período Automático
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setImportTab('CSV')}
-                  className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-1.5 transition ${
-                    importTab === 'CSV'
-                      ? 'border-sky-600 text-sky-700 bg-sky-50/50'
-                      : 'border-transparent text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  <Upload className="w-4 h-4 text-sky-600" />
-                  Importar Arquivo CSV do INMET
-                </button>
-              </div>
-
-              {/* ABA 1: GERADOR AUTOMÁTICO DE PERÍODO */}
-              {importTab === 'AUTO' && (
-                <div className="space-y-3 bg-white p-4 rounded-xl border border-slate-200">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Modo de Seleção
-                      </label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setAutoPeriodMode('MONTH')}
-                          className={`px-3 py-2 text-xs font-bold rounded-lg border transition ${
-                            autoPeriodMode === 'MONTH'
-                              ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
-                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                          }`}
-                        >
-                          Mês Completo
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setAutoPeriodMode('RANGE')}
-                          className={`px-3 py-2 text-xs font-bold rounded-lg border transition ${
-                            autoPeriodMode === 'RANGE'
-                              ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
-                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                          }`}
-                        >
-                          Intervalo (De / Até)
-                        </button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Estações do INMET no Paraná / Brasil
-                      </label>
-                      <select
-                        value={autoStationPreset}
-                        onChange={(e) => handleStationPresetChange(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
-                      >
-                        {INMET_STATION_PRESETS.map((st) => (
-                          <option key={st.code} value={st.code}>
-                            {st.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  {autoPeriodMode === 'MONTH' ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Escolher o Mês Desejado
-                        </label>
-                        <select
-                          value={autoMonth}
-                          onChange={(e) => setAutoMonth(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white font-medium"
-                        >
-                          {MONTH_NAMES.map((name, idx) => {
-                            const val = String(idx + 1).padStart(2, '0');
-                            return (
-                              <option key={val} value={val}>
-                                {val} — {name}
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Ano de Referência
-                        </label>
-                        <select
-                          value={autoYear}
-                          onChange={(e) => setAutoYear(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white font-medium"
-                        >
-                          {[2027, 2026, 2025, 2024, 2023, 2022, 2021, 2020].map((yr) => (
-                            <option key={yr} value={String(yr)}>
-                              Ano {yr}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Data Inicial (De)
-                        </label>
-                        <input
-                          type="date"
-                          value={autoDateFrom}
-                          onChange={(e) => setAutoDateFrom(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Data Final (Até)
-                        </label>
-                        <input
-                          type="date"
-                          value={autoDateTo}
-                          onChange={(e) => setAutoDateTo(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Perfil Pluviométrico / Precipitação
-                      </label>
-                      <select
-                        value={autoProfile}
-                        onChange={(e) => setAutoProfile(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
-                      >
-                        <option value="REFERENCE_OCT_2026">
-                          Modelo de Referência (Outubro/2026 — 354,6 mm igual ao relatório)
-                        </option>
-                        <option value="SEASONAL">
-                          Média Climatológica Sazonal do Mês Escolhido
-                        </option>
-                        <option value="HEAVY">Período Muito Chuvoso (~320 mm)</option>
-                        <option value="MODERATE">Período Moderado (~160 mm)</option>
-                        <option value="DRY">Período Seco / Estiagem (~45 mm)</option>
-                        <option value="CUSTOM">Definir Volume Total em mm...</option>
-                      </select>
-                    </div>
-
-                    {autoProfile === 'CUSTOM' ? (
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Volume Total Desejado (mm)
-                        </label>
-                        <input
-                          type="number"
-                          step="0.1"
-                          value={autoCustomMm}
-                          onChange={(e) => setAutoCustomMm(e.target.value)}
-                          placeholder="Ex: 215.5"
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
-                        />
-                      </div>
-                    ) : (
-                      <div className="text-[11px] text-slate-500 pb-1">
-                        Gera turnos (manhã, tarde, noite), classes, temperaturas e dias impraticáveis.
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="pt-2">
-                    <button
-                      type="button"
-                      onClick={handleGeneratePeriodData}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow-sm transition"
-                    >
-                      <Sparkles className="w-4 h-4 text-amber-300" />
-                      Gerar e Pré-Visualizar Dados do Período Escolhido
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* ABA 2: UPLOAD DE ARQUIVO CSV DO INMET */}
-              {importTab === 'CSV' && (
-                <div className="space-y-3">
-                  <div className="border-2 border-dashed border-sky-400 bg-sky-50/40 rounded-xl p-5 text-center space-y-2">
-                    <input
-                      id="inmet-csv-input"
-                      type="file"
-                      accept=".csv,.txt"
-                      onChange={handleCsvFileSelect}
-                      className="hidden"
-                    />
-                    <label
-                      htmlFor="inmet-csv-input"
-                      className="cursor-pointer flex flex-col items-center justify-center gap-1.5"
-                    >
-                      <Upload className="w-7 h-7 text-sky-600" />
-                      <span className="text-sm font-bold text-slate-800">
-                        Clique para selecionar o arquivo .CSV exportado do portal do INMET
-                      </span>
-                      <span className="text-xs text-slate-500 max-w-md">
-                        Compatível com medições horárias ou diárias (12 UTC) exportadas do BDMEP ou Tabela de Estações.
-                      </span>
-                    </label>
-                  </div>
-
-                  <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
-                    <span className="font-bold">Dica:</span>
-                    <span>
-                      Você pode baixar o arquivo CSV de qualquer estação e período oficial em{' '}
-                      <a
-                        href="https://tempo.inmet.gov.br/TabelaEstacoes/"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="font-bold underline text-sky-700"
-                      >
-                        tempo.inmet.gov.br
-                      </a>{' '}
-                      e importá-lo diretamente aqui.
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {csvPreviewRows.length > 0 && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-700">
-                      Pré-visualização: {csvPreviewRows.length} dias processados • Acumulado:{' '}
-                      <strong className="text-sky-700">
-                        {formatNumBR(csvPreviewRows.reduce((a, b) => a + (Number(b.rainfall_mm) || 0), 0))} mm
-                      </strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setCsvPreviewRows([])}
-                      className="text-xs text-rose-600 hover:underline font-semibold"
-                    >
-                      Limpar lista
-                    </button>
-                  </div>
-
-                  <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-xl">
-                    <table className="w-full text-xs border-collapse">
-                      <thead className="bg-slate-100 sticky top-0">
-                        <tr>
-                          <th className="py-2 px-3 text-left">Data</th>
-                          <th className="py-2 px-3 text-center">Manhã (mm)</th>
-                          <th className="py-2 px-3 text-center">Tarde (mm)</th>
-                          <th className="py-2 px-3 text-center">Noite (mm)</th>
-                          <th className="py-2 px-3 text-center">Total (mm)</th>
-                          <th className="py-2 px-3 text-center">Classe</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {csvPreviewRows.map((r) => (
-                          <tr key={r.record_date}>
-                            <td className="py-1.5 px-3 font-medium">
-                              {formatDateBR(r.record_date)} ({getWeekdayShort(r.record_date)})
-                            </td>
-                            <td className="py-1.5 px-3 text-center">{formatNumBR(r.morning_mm)}</td>
-                            <td className="py-1.5 px-3 text-center">{formatNumBR(r.afternoon_mm)}</td>
-                            <td className="py-1.5 px-3 text-center">{formatNumBR(r.night_mm)}</td>
-                            <td className="py-1.5 px-3 text-center font-bold text-sky-700">
-                              {formatNumBR(r.rainfall_mm)}
-                            </td>
-                            <td className="py-1.5 px-3 text-center">{getRainClassLabel(r.rainfall_mm)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-2 pt-4 border-t border-slate-200 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowCsvModal(false)}
-                className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm font-medium hover:bg-slate-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={importingCsv || csvPreviewRows.length === 0}
-                onClick={handleConfirmCsvImport}
-                className="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm shadow-sm disabled:opacity-50"
-              >
-                {importingCsv
-                  ? 'Importando...'
-                  : `Importar ${csvPreviewRows.length} Dias para a Obra`}
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Bases pluviométricas e base de chuva da obra */}
+      {showStationsModal && (
+        <RainStationsModal
+          projects={projects}
+          selectedProjectId={selectedProjectId}
+          canManage={canImportInmet}
+          canLink={canEdit}
+          onClose={() => setShowStationsModal(false)}
+          onChanged={() => {
+            loadRecords();
+            if (onRefreshDashboard) onRefreshDashboard();
+          }}
+        />
       )}
 
       {/* =====================================================================

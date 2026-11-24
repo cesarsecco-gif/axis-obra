@@ -3,6 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { SYSTEM_ROLES, normalizePermissions } = require('./permissions');
+const { ensureRainStationTables, migratePluviometryToStations } = require('./rainStations');
 
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, '..', 'data');
 const uploadsDir = process.env.UPLOADS_DIR
@@ -314,6 +315,7 @@ function initDatabase() {
   ensureSamplePhotos();
   ensurePhotoGpsColumns();
   ensurePluviometryColumns();
+  ensureRainStationTables(db);
   ensureReportSettingsColumns();
   ensureRdoColumns();
   ensureRdoRecurringActivitiesTable();
@@ -333,6 +335,8 @@ function initDatabase() {
   const freshDatabase = seedIfEmpty();
   // Dados extras de demonstração só são criados em banco novo — nunca alteram dados reais de produção.
   if (freshDatabase) ensureOccurrenceSeedExtras();
+  // Bases pluviométricas compartilhadas: leva a chuva já gravada nas obras para as bases (uma vez só)
+  migratePluviometryToStations(db);
   ensureMainAdmin();
 }
 
