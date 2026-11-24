@@ -40,6 +40,17 @@ if (process.env.CORS_ORIGIN) {
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
+// Lançamentos (RDO, fotos, ocorrências, chuva, recursos e movimentações) ficam sempre numa
+// sub-obra: a obra principal só agrupa. Cadastro de obras e contas ficam de fora da regra.
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'POST' && req.method !== 'PUT') return next();
+  if (/^\/(projects|users|auth|roles|signatories|rain-stations|report-settings)\b/.test(req.path)) return next();
+  const b = req.body || {};
+  const targets = [b.project_id, b.to_project_id].filter((v) => v !== undefined && v !== null && v !== '');
+  if (targets.some((t) => isGroupProject(t))) return res.status(400).json({ error: GROUP_TARGET_ERROR });
+  next();
+});
+
 // Arquivos enviados: nunca executam scripts (protege contra SVG/HTML malicioso aberto diretamente).
 app.use(
   '/uploads',
@@ -149,11 +160,41 @@ function getUserAccessibleProjectIds(user) {
   if (perms.hasAllProjects(getRole(user.role))) {
     return db.prepare('SELECT id FROM projects').all().map((r) => Number(r.id));
   }
-  return db
+  const direct = db
     .prepare('SELECT project_id FROM project_users WHERE user_id = ?')
     .all(user.id)
     .map((r) => Number(r.project_id));
+  if (direct.length === 0) return direct;
+  // Acesso à obra principal vale para todas as sub-obras dela (inclusive as criadas depois)
+  const ph = direct.map(() => '?').join(',');
+  const children = db
+    .prepare(`SELECT id FROM projects WHERE parent_id IN (${ph})`)
+    .all(...direct)
+    .map((r) => Number(r.id));
+  return [...new Set([...direct, ...children])];
 }
+
+// ----------------------------------------------------------------------------
+// Obra principal e sub-obras
+// ----------------------------------------------------------------------------
+const isGroupProject = (projectId) =>
+  Boolean(projectId) && Boolean(db.prepare('SELECT is_group FROM projects WHERE id = ?').get(Number(projectId))?.is_group);
+
+// Sub-obras de uma obra principal que estão dentro de uma lista de obras acessíveis
+function groupChildIds(groupId, accessibleIds) {
+  const allowed = new Set((accessibleIds || []).map(Number));
+  return db
+    .prepare('SELECT id FROM projects WHERE parent_id = ? ORDER BY id')
+    .all(Number(groupId))
+    .map((r) => Number(r.id))
+    .filter((id) => allowed.has(id));
+}
+
+// Filtro de obra: uma obra principal vira a lista das sub-obras que o usuário vê
+const expandProjectTarget = (req, pid) => (isGroupProject(pid) ? groupChildIds(pid, req.accessibleProjectIds) : [pid]);
+
+const GROUP_TARGET_ERROR =
+  'A obra principal só agrupa as sub-obras. Escolha em qual sub-obra registrar.';
 
 function canUserAccessProject(user, projectId) {
   if (!user) return false;
@@ -189,6 +230,13 @@ function authenticate(req, res, next) {
   req.impersonatorId = decoded.impersonatorId || null;
   req.accessibleProjectIds = getUserAccessibleProjectIds(user);
   req.allProjects = perms.hasAllProjects(req.role);
+
+  // Filtro global numa obra principal: as listas ("todas") ficam limitadas às sub-obras dela
+  const scope = Number(req.headers['x-obra-scope']);
+  if (scope && isGroupProject(scope)) {
+    req.accessibleProjectIds = groupChildIds(scope, req.accessibleProjectIds);
+    req.obraScope = scope;
+  }
 
   // Permissões do perfil de acesso para a rota chamada
   const denied = perms.checkRoutePermission(req.role, req.method, req.originalUrl.split('?')[0]);
@@ -588,7 +636,7 @@ app.get('/api/dashboard', authenticate, (req, res) => {
     if (!canUserAccessProject(req.user, pid)) {
       return res.status(403).json({ error: 'Sem permissão para acessar esta obra.' });
     }
-    targetProjectIds = [pid];
+    targetProjectIds = expandProjectTarget(req, pid);
   }
 
   if (targetProjectIds.length === 0) {
@@ -622,7 +670,7 @@ app.get('/api/dashboard', authenticate, (req, res) => {
   const placeholders = targetProjectIds.map(() => '?').join(',');
 
   const projectsSummary = db
-    .prepare(`SELECT * FROM projects WHERE id IN (${placeholders}) ORDER BY id ASC`)
+    .prepare(`SELECT * FROM projects WHERE id IN (${placeholders}) AND COALESCE(is_group, 0) = 0 ORDER BY id ASC`)
     .all(...targetProjectIds)
     .map((p) => {
       const empCount = db.prepare('SELECT COUNT(*) as c FROM employees WHERE project_id = ? AND status = ?').get(p.id, 'ATIVO').c;
@@ -836,7 +884,8 @@ app.get('/api/dashboard', authenticate, (req, res) => {
 // ============================================================================
 
 app.get('/api/projects', authenticate, (req, res) => {
-  const ids = req.accessibleProjectIds;
+  // A lista de obras ignora o filtro de obra principal: o filtro global precisa da árvore inteira
+  const ids = getUserAccessibleProjectIds(req.user);
   if (ids.length === 0) return res.json([]);
 
   const placeholders = ids.map(() => '?').join(',');
@@ -861,18 +910,49 @@ app.get('/api/projects', authenticate, (req, res) => {
     return { ...p, assignedUsers: users, employeesCount, equipmentsCount };
   });
 
+  // Quem vê só a sub-obra recebe o nome da obra principal para montar a árvore
+  const byId = new Map(result.map((p) => [Number(p.id), p]));
+  const parentInfo = db.prepare('SELECT id, code, name FROM projects WHERE id = ?');
+  for (const p of result) {
+    if (!p.parent_id) continue;
+    const parent = byId.get(Number(p.parent_id)) || parentInfo.get(Number(p.parent_id));
+    p.parent_code = parent?.code || '';
+    p.parent_name = parent?.name || '';
+    p.parent_accessible = byId.has(Number(p.parent_id));
+  }
+
   res.json(result);
 });
+
+// Valida a obra principal escolhida para uma obra (só dois níveis)
+function validateParent(req, projectId, parentId) {
+  if (!parentId) return null;
+  const parent = db.prepare('SELECT id, is_group FROM projects WHERE id = ?').get(Number(parentId));
+  if (!parent || !parent.is_group) return 'A obra escolhida como principal não é uma obra principal.';
+  if (!getUserAccessibleProjectIds(req.user).includes(Number(parentId))) return 'Sem acesso à obra principal escolhida.';
+  if (projectId) {
+    if (Number(projectId) === Number(parentId)) return 'Uma obra não pode ser principal dela mesma.';
+    const self = db.prepare('SELECT is_group FROM projects WHERE id = ?').get(Number(projectId));
+    if (self?.is_group) return 'Uma obra principal não pode ficar dentro de outra.';
+  }
+  return null;
+}
+
+// Cliente e local que a sub-obra acompanha quando usa os dados da principal
+const INHERITED_INFO = ['client', 'address', 'city', 'state'];
+function propagateGroupInfo(groupId) {
+  const g = db.prepare('SELECT * FROM projects WHERE id = ?').get(Number(groupId));
+  if (!g || !g.is_group) return;
+  db.prepare(
+    `UPDATE projects SET client = ?, address = ?, city = ?, state = ? WHERE parent_id = ? AND COALESCE(inherit_info, 0) = 1`
+  ).run(g.client, g.address, g.city, g.state, g.id);
+}
 
 app.post('/api/projects', authenticate, (req, res) => {
 
   const {
     code,
     name,
-    client,
-    address,
-    city,
-    state,
     start_date,
     expected_end_date,
     status,
@@ -882,6 +962,17 @@ app.post('/api/projects', authenticate, (req, res) => {
     description,
     assignedUserIds
   } = req.body;
+  let { client, address, city, state } = req.body;
+  const isGroup = req.body.is_group ? 1 : 0;
+  const parentId = !isGroup && req.body.parent_id ? Number(req.body.parent_id) : null;
+  const inheritInfo = parentId && req.body.inherit_info !== false && req.body.inherit_info !== 0 ? 1 : 0;
+
+  const parentError = validateParent(req, null, parentId);
+  if (parentError) return res.status(400).json({ error: parentError });
+  if (inheritInfo) {
+    const parent = db.prepare('SELECT * FROM projects WHERE id = ?').get(parentId);
+    ({ client, address, city, state } = parent);
+  }
 
   if (!code || !name || !client || !address || !city || !state) {
     return res.status(400).json({ error: 'Preencha todos os campos obrigatórios da obra.' });
@@ -890,23 +981,26 @@ app.post('/api/projects', authenticate, (req, res) => {
   try {
     const info = db
       .prepare(`
-        INSERT INTO projects (code, name, client, address, city, state, start_date, expected_end_date, status, progress, budget, area_m2, description)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO projects (code, name, client, address, city, state, start_date, expected_end_date, status, progress, budget, area_m2, description, is_group, parent_id, inherit_info)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         code.trim().toUpperCase(),
         name.trim(),
-        client.trim(),
-        address.trim(),
-        city.trim(),
-        state.trim().toUpperCase(),
+        String(client).trim(),
+        String(address).trim(),
+        String(city).trim(),
+        String(state).trim().toUpperCase(),
         start_date || null,
         expected_end_date || null,
         status || 'EM_ANDAMENTO',
         Number(progress) || 0,
         Number(budget) || 0,
         Number(area_m2) || 0,
-        description || ''
+        description || '',
+        isGroup,
+        parentId,
+        inheritInfo
       );
 
     const projectId = Number(info.lastInsertRowid);
@@ -916,7 +1010,9 @@ app.post('/api/projects', authenticate, (req, res) => {
       INSERT OR IGNORE INTO project_users (project_id, user_id, role_in_project, can_edit)
       VALUES (?, ?, ?, 1)
     `);
-    insertLink.run(projectId, req.user.id, 'Gestor / Administrador');
+    // Quem cria uma sub-obra a partir da principal já tem acesso por ela; não duplica o vínculo
+    const inheritedAccess = parentId && getUserAccessibleProjectIds(req.user).includes(projectId);
+    if (!inheritedAccess || perms.hasAllProjects(req.role)) insertLink.run(projectId, req.user.id, 'Gestor / Administrador');
 
     if (Array.isArray(assignedUserIds)) {
       for (const uid of assignedUserIds) {
@@ -940,10 +1036,6 @@ app.put('/api/projects/:id', authenticate, (req, res) => {
   const {
     code,
     name,
-    client,
-    address,
-    city,
-    state,
     start_date,
     expected_end_date,
     status,
@@ -952,13 +1044,29 @@ app.put('/api/projects/:id', authenticate, (req, res) => {
     area_m2,
     description
   } = req.body;
+  let { client, address, city, state } = req.body;
+
+  const current = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+  if (!current) return res.status(404).json({ error: 'Obra não encontrada.' });
+  let parentId = current.parent_id ? Number(current.parent_id) : null;
+  if (req.body.parent_id !== undefined) parentId = req.body.parent_id ? Number(req.body.parent_id) : null;
+  if (current.is_group) parentId = null;
+  if (parentId !== (current.parent_id ? Number(current.parent_id) : null)) {
+    const parentError = validateParent(req, projectId, parentId);
+    if (parentError) return res.status(400).json({ error: parentError });
+  }
+  let inheritInfo = req.body.inherit_info !== undefined ? (req.body.inherit_info ? 1 : 0) : Number(current.inherit_info || 0);
+  if (!parentId) inheritInfo = 0;
+  if (inheritInfo) {
+    ({ client, address, city, state } = db.prepare('SELECT * FROM projects WHERE id = ?').get(parentId));
+  }
 
   try {
     db.prepare(`
       UPDATE projects
       SET code = ?, name = ?, client = ?, address = ?, city = ?, state = ?,
           start_date = ?, expected_end_date = ?, status = ?, progress = ?,
-          budget = ?, area_m2 = ?, description = ?
+          budget = ?, area_m2 = ?, description = ?, parent_id = ?, inherit_info = ?
       WHERE id = ?
     `).run(
       code,
@@ -974,8 +1082,11 @@ app.put('/api/projects/:id', authenticate, (req, res) => {
       Number(budget) || 0,
       Number(area_m2) || 0,
       description || '',
+      parentId,
+      inheritInfo,
       projectId
     );
+    if (current.is_group) propagateGroupInfo(projectId);
 
     const updated = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
     res.json(updated);
@@ -1069,6 +1180,13 @@ app.delete('/api/projects/:id', authenticate, (req, res) => {
   if (!project) return res.status(404).json({ error: 'Obra não encontrada.' });
 
   // Confirmação forte: o código da obra precisa ser digitado exatamente
+  const childCount = db.prepare('SELECT COUNT(*) AS c FROM projects WHERE parent_id = ?').get(projectId).c;
+  if (childCount > 0) {
+    return res.status(400).json({
+      error: `Esta obra principal tem ${childCount} sub-obra(s). Tire as sub-obras dela (ou exclua-as) antes de excluir a principal.`
+    });
+  }
+
   const typed = String((req.body && req.body.confirm_code) || '').trim().toUpperCase();
   if (typed !== String(project.code).trim().toUpperCase()) {
     return res.status(400).json({ error: `Para confirmar, digite o código da obra (${project.code}).` });
@@ -1117,6 +1235,64 @@ app.delete('/api/projects/:id', authenticate, (req, res) => {
     `Obra excluída: ${project.code} — ${project.name} (id ${project.id}) por ${req.user.email}; ${filesDeleted} arquivo(s) removido(s).`
   );
   res.json({ success: true, project, summary: { ...summary, files_deleted: filesDeleted } });
+});
+
+// ----------------------------------------------------------------------------
+// Assistente "Organizar em obra principal" (somente Administrador)
+// Cria a obra principal e põe obras existentes dentro dela. Nenhum RDO, foto, folha,
+// fechamento ou movimentação muda: as obras só ganham a principal acima delas.
+// ----------------------------------------------------------------------------
+app.post('/api/projects/group', authenticate, (req, res) => {
+  if (!perms.isAdminRole(req.role)) {
+    return res.status(403).json({ error: 'Somente o Administrador pode organizar obras em uma obra principal.' });
+  }
+  const body = req.body || {};
+  const code = String(body.code || '').trim().toUpperCase();
+  const name = String(body.name || '').trim();
+  const childIds = [...new Set((body.child_ids || []).map(Number).filter(Boolean))];
+  if (!code || !name) return res.status(400).json({ error: 'Informe o código e o nome da obra principal.' });
+  if (childIds.length === 0) return res.status(400).json({ error: 'Escolha ao menos uma obra para colocar dentro da principal.' });
+
+  const children = childIds.map((id) => db.prepare('SELECT * FROM projects WHERE id = ?').get(id));
+  if (children.some((c) => !c)) return res.status(404).json({ error: 'Obra não encontrada.' });
+  const blocked = children.find((c) => c.is_group || c.parent_id);
+  if (blocked) {
+    return res.status(400).json({
+      error: `${blocked.code} já ${blocked.is_group ? 'é uma obra principal' : 'está dentro de uma obra principal'}.`
+    });
+  }
+  const source = children.find((c) => Number(c.id) === Number(body.copy_from_id)) || children[0];
+  const dates = (k) => children.map((c) => c[k]).filter(Boolean).sort();
+  const starts = dates('start_date');
+  const ends = dates('expected_end_date');
+  const renames = body.renames && typeof body.renames === 'object' ? body.renames : {};
+  const grantIds = [...new Set((body.grant_user_ids || []).map(Number).filter(Boolean))];
+
+  db.exec('BEGIN');
+  try {
+    const info = db
+      .prepare(`
+        INSERT INTO projects (code, name, client, address, city, state, start_date, expected_end_date, status, progress, budget, area_m2, description, is_group)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'EM_ANDAMENTO', 0, 0, 0, ?, 1)
+      `)
+      .run(code, name, source.client, source.address, source.city, source.state, starts[0] || null, ends[ends.length - 1] || null, String(body.description || ''));
+    const groupId = Number(info.lastInsertRowid);
+    const same = (c) => INHERITED_INFO.every((k) => String(c[k] || '') === String(source[k] || ''));
+    for (const c of children) {
+      const newName = String(renames[c.id] || '').trim() || c.name;
+      db.prepare('UPDATE projects SET parent_id = ?, inherit_info = ?, name = ? WHERE id = ?').run(groupId, same(c) ? 1 : 0, newName, c.id);
+    }
+    const link = db.prepare(
+      "INSERT OR IGNORE INTO project_users (project_id, user_id, role_in_project, can_edit) VALUES (?, ?, 'Gestor / Administrador', 1)"
+    );
+    for (const uid of grantIds) link.run(groupId, uid);
+    db.exec('COMMIT');
+    console.log(`Obra principal ${code} criada por ${req.user.email} com ${children.map((c) => c.code).join(', ')}.`);
+    res.status(201).json(db.prepare('SELECT * FROM projects WHERE id = ?').get(groupId));
+  } catch (err) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: String(err.message).includes('UNIQUE') ? 'Código de obra já cadastrado.' : err.message });
+  }
 });
 
 // Manage users linked to a project
@@ -2511,7 +2687,7 @@ app.get('/api/photos', authenticate, (req, res) => {
     if (!canUserAccessProject(req.user, pid)) {
       return res.status(403).json({ error: 'Sem acesso a esta obra.' });
     }
-    targetIds = [pid];
+    targetIds = expandProjectTarget(req, pid);
   }
 
   const placeholders = targetIds.map(() => '?').join(',');
@@ -2610,6 +2786,7 @@ app.post('/api/photos', authenticate, upload.single('image'), (req, res) => {
   if (!canUserAccessProject(req.user, pid)) {
     return res.status(403).json({ error: 'Sem permissão para registrar fotos nesta obra.' });
   }
+  if (isGroupProject(pid)) return res.status(400).json({ error: GROUP_TARGET_ERROR });
 
   let imageUrl = '';
   if (req.file) {
@@ -2679,6 +2856,7 @@ app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
   if (!canUserAccessProject(req.user, existing.project_id)) {
     return res.status(403).json({ error: 'Sem permissão para editar este registro.' });
   }
+  if (req.body?.project_id && isGroupProject(req.body.project_id)) return res.status(400).json({ error: GROUP_TARGET_ERROR });
 
   const {
     project_id,
@@ -3054,7 +3232,7 @@ app.get('/api/occurrences', authenticate, (req, res) => {
     if (!canUserAccessProject(req.user, pid)) {
       return res.status(403).json({ error: 'Sem acesso a esta obra.' });
     }
-    targetIds = [pid];
+    targetIds = expandProjectTarget(req, pid);
   }
 
   const placeholders = targetIds.map(() => '?').join(',');
@@ -4789,7 +4967,7 @@ app.get('/api/rdo', authenticate, (req, res) => {
     if (!canUserAccessProject(req.user, pid)) {
       return res.status(403).json({ error: 'Sem acesso a esta obra.' });
     }
-    targetIds = [pid];
+    targetIds = expandProjectTarget(req, pid);
   }
 
   const placeholders = targetIds.map(() => '?').join(',');
@@ -5548,7 +5726,7 @@ app.get('/api/pluviometry', authenticate, (req, res) => {
     if (!canUserAccessProject(req.user, pid)) {
       return res.status(403).json({ error: 'Sem acesso a esta obra.' });
     }
-    targetIds = [pid];
+    targetIds = expandProjectTarget(req, pid);
   }
 
   const placeholders = targetIds.map(() => '?').join(',');

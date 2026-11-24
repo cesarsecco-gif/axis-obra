@@ -328,6 +328,7 @@ function initDatabase() {
   ensureOccurrenceFlowTables();
   ensureUserColumns();
   ensureProjectUserColumns();
+  ensureProjectHierarchyColumns();
   ensureSystemRoles();
   migrateRdoStatus();
   ensureRdoFolioIndex();
@@ -398,6 +399,17 @@ function ensureUserColumns() {
 function ensureProjectUserColumns() {
   const cols = db.prepare("PRAGMA table_info('project_users')").all().map((c) => c.name);
   if (!cols.includes('since_date')) db.exec("ALTER TABLE project_users ADD COLUMN since_date TEXT DEFAULT '';");
+}
+
+// Obra principal e sub-obras: a sub-obra é uma obra normal com parent_id apontando
+// para a obra principal (is_group = 1). Só dois níveis. inherit_info = 1 faz a
+// sub-obra acompanhar cliente e local da principal.
+function ensureProjectHierarchyColumns() {
+  const cols = db.prepare("PRAGMA table_info('projects')").all().map((c) => c.name);
+  if (!cols.includes('parent_id')) db.exec('ALTER TABLE projects ADD COLUMN parent_id INTEGER DEFAULT NULL;');
+  if (!cols.includes('is_group')) db.exec('ALTER TABLE projects ADD COLUMN is_group INTEGER DEFAULT 0;');
+  if (!cols.includes('inherit_info')) db.exec('ALTER TABLE projects ADD COLUMN inherit_info INTEGER DEFAULT 0;');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_projects_parent ON projects(parent_id);');
 }
 
 // Perfis padrão: criados se não existirem. Ajustes feitos pelo usuário são preservados.

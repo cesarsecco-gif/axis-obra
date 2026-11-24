@@ -27,8 +27,10 @@ import {
   setAuthSession,
   clearAuthSession,
   UNAUTHORIZED_EVENT,
-  can
+  can,
+  setObraScope
 } from './api';
+import { buildProjectTree, operationalProjects, resolveProjectScope } from './lib/projectTree';
 import LoginView from './components/LoginView';
 import ChangePasswordModal from './components/ChangePasswordModal';
 import DashboardView from './components/DashboardView';
@@ -193,9 +195,15 @@ export default function App() {
   const mustChangePassword = Boolean(currentUser.must_change_password) && !impersonator;
   const canSee = (moduleKey) => can(currentUser, moduleKey);
 
+  // Filtro global: obra principal = todas as sub-obras dela; os módulos só recebem obras de lançamento
+  const { viewProjectId, scopeProjects, scopeGroupId } = resolveProjectScope(selectedProjectId, projects);
+  setObraScope(scopeGroupId);
+  const projectTree = buildProjectTree(projects);
+  const nbsp = '\u00a0';
+
   // Alerta clicado: abre o módulo de ocorrências já na ocorrência (troca a obra do filtro se preciso).
   const openOccurrenceFromAlert = (occurrenceId, projectId) => {
-    if (projectId && selectedProjectId !== 'ALL' && String(selectedProjectId) !== String(projectId)) {
+    if (projectId && viewProjectId !== 'ALL' && String(viewProjectId) !== String(projectId)) {
       setSelectedProjectId(String(projectId));
     }
     setActiveNav('OCCURRENCES');
@@ -238,8 +246,8 @@ export default function App() {
           <p className="text-xs text-slate-400 truncate">{currentUser.email}</p>
           <p className="text-[11px] text-amber-400/90 mt-1.5 font-medium">
             {allProjectsAccess
-              ? `Acesso Global (${projects.length} obras)`
-              : `${projects.length} obra(s) vinculada(s) ao usuário`}
+              ? `Acesso Global (${operationalProjects(projects).length} obras)`
+              : `${operationalProjects(projects).length} obra(s) vinculada(s) ao usuário`}
           </p>
         </div>
 
@@ -352,9 +360,22 @@ export default function App() {
                   className="w-full md:w-auto max-w-full truncate font-bold text-xs sm:text-sm text-slate-900 bg-amber-50/70 border border-amber-300 rounded-lg px-2.5 sm:px-3 py-1.5 outline-none focus:ring-2 focus:ring-amber-500"
                 >
                   <option value="ALL">
-                    Todas as Minhas Obras Vinculadas ({projects.length})
+                    Todas as Minhas Obras Vinculadas ({operationalProjects(projects).length})
                   </option>
-                  {projects.map((p) => (
+                  {projectTree.groups.map(({ group, children, accessible }) => (
+                    <React.Fragment key={`g-${group.id}`}>
+                      <option value={String(group.id)} disabled={!accessible}>
+                        {group.code} — {group.name}
+                        {accessible ? ` (todas as ${children.length} sub-obras)` : ''}
+                      </option>
+                      {children.map((p) => (
+                        <option key={p.id} value={String(p.id)}>
+                          {`${nbsp}${nbsp}${nbsp}└ ${p.code} — ${p.name}`}
+                        </option>
+                      ))}
+                    </React.Fragment>
+                  ))}
+                  {projectTree.standalone.map((p) => (
                     <option key={p.id} value={String(p.id)}>
                       {p.code} — {p.name} ({p.city}/{p.state})
                     </option>
@@ -433,8 +454,8 @@ export default function App() {
                   <p className="text-xs text-slate-400 truncate">{currentUser.email}</p>
                   <p className="text-[11px] text-amber-400/90 mt-1 font-medium">
                     {allProjectsAccess
-                      ? `Acesso Global (${projects.length} obras)`
-                      : `${projects.length} obra(s) vinculada(s)`}
+                      ? `Acesso Global (${operationalProjects(projects).length} obras)`
+                      : `${operationalProjects(projects).length} obra(s) vinculada(s)`}
                   </p>
                 </div>
 
@@ -511,11 +532,13 @@ export default function App() {
             </div>
           )}
           <Suspense fallback={moduleFallback}>
+          {/* Trocar entre "todas" e uma obra principal (as duas chegam como "todas") recarrega o módulo */}
+          <React.Fragment key={`scope-${scopeGroupId || 'none'}`}>
           {currentNav === 'DASHBOARD' && (
             <DashboardView
               dashboardState={dashboardState}
               onRetry={() => loadWorkspaceData()}
-              selectedProjectId={selectedProjectId}
+              selectedProjectId={viewProjectId}
               currentUser={currentUser}
               onNavigate={(nav) => setActiveNav(nav)}
               onSelectProject={(pid) => setSelectedProjectId(pid)}
@@ -525,8 +548,8 @@ export default function App() {
 
           {currentNav === 'PHOTOS' && (
             <PhotosView
-              projects={projects}
-              selectedProjectId={selectedProjectId}
+              projects={scopeProjects}
+              selectedProjectId={viewProjectId}
               onRefreshDashboard={() => loadWorkspaceData()}
               currentUser={currentUser}
               onOpenOccurrence={openOccurrenceFromAlert}
@@ -535,16 +558,16 @@ export default function App() {
 
           {currentNav === 'RDO' && (
             <RdoView
-              projects={projects}
-              selectedProjectId={selectedProjectId}
+              projects={scopeProjects}
+              selectedProjectId={viewProjectId}
               currentUser={currentUser}
             />
           )}
 
           {currentNav === 'OCCURRENCES' && (
             <OccurrencesView
-              projects={projects}
-              selectedProjectId={selectedProjectId}
+              projects={scopeProjects}
+              selectedProjectId={viewProjectId}
               currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}
               focusOccurrenceId={focusOccurrenceId}
@@ -554,8 +577,8 @@ export default function App() {
 
           {currentNav === 'EMPLOYEES' && (
             <EmployeesView
-              projects={projects}
-              selectedProjectId={selectedProjectId}
+              projects={scopeProjects}
+              selectedProjectId={viewProjectId}
               currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}
             />
@@ -563,8 +586,8 @@ export default function App() {
 
           {currentNav === 'EQUIPMENTS' && (
             <EquipmentsView
-              projects={projects}
-              selectedProjectId={selectedProjectId}
+              projects={scopeProjects}
+              selectedProjectId={viewProjectId}
               currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}
             />
@@ -585,8 +608,8 @@ export default function App() {
 
           {currentNav === 'PLUVIOMETRY' && (
             <PluviometryView
-              projects={projects}
-              selectedProjectId={selectedProjectId}
+              projects={scopeProjects}
+              selectedProjectId={viewProjectId}
               currentUser={currentUser}
               onRefreshDashboard={() => loadWorkspaceData()}
             />
@@ -594,11 +617,12 @@ export default function App() {
 
           {currentNav === 'SETTINGS' && (
             <SettingsView
-              projects={projects}
-              selectedProjectId={selectedProjectId}
+              projects={scopeProjects}
+              selectedProjectId={viewProjectId}
               currentUser={currentUser}
             />
           )}
+          </React.Fragment>
           </Suspense>
         </main>
 
