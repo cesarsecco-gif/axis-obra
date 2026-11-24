@@ -261,3 +261,91 @@ test('cadastro manual valida e padroniza o CPF', async () => {
   assert.equal(dup.status, 400);
   assert.match(dup.data.error, /já cadastrado/);
 });
+
+test('equipamentos: categoria e status confrontados com Configurações (novos, parecidos e decisões)', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const rows = [
+    { __line: 2, code: 'CAT-001', name: 'Caminhão basculante 1', category: 'CAMINHÃO BASCULANTE', status: 'Em Operação' },
+    { __line: 3, code: 'CAT-002', name: 'Caminhão basculante 2', category: 'caminhao basculante', status: 'em operacao' },
+    { __line: 4, code: 'CAT-003', name: 'Caminhão basculante 3', category: 'CAMINHAO BASCULAMTE', status: 'Em Operação' },
+    { __line: 5, code: 'CAT-004', name: 'Betoneira', category: 'Concretagen', status: 'Em manutencão' },
+    { __line: 6, code: 'CAT-005', name: 'Compressor', category: 'COMPRESSOR DE AR', status: 'Parado aguardando peça' }
+  ];
+  const preview = await api('/api/equipments/import/preview', { method: 'POST', token: admin, body: { rows, default_project_id: 1 } });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.data.summary.error, 0);
+  const cat = preview.data.lists.find((l) => l.field === 'category');
+  const st = preview.data.lists.find((l) => l.field === 'status');
+  // Iguais sem contar acento e maiúscula viram um só valor novo
+  assert.deepEqual(cat.new.map((n) => [n.value, n.count]), [['CAMINHÃO BASCULANTE', 2], ['COMPRESSOR DE AR', 1]]);
+  const typoNew = cat.similar.find((s) => s.value === 'CAMINHAO BASCULAMTE');
+  assert.equal(typoNew.similar[0].kind, 'NEW');
+  const typoOld = cat.similar.find((s) => s.value === 'Concretagen');
+  assert.equal(typoOld.similar[0].code, 'CONCRETAGEM');
+  assert.ok(st.matched.some((m) => m.code === 'EM_MANUTENCAO' && m.spellings.includes('Em manutencão')));
+  assert.deepEqual(st.new.map((n) => n.value), ['Parado aguardando peça']);
+
+  // Sem decidir os parecidos não grava nada
+  const blocked = await api('/api/equipments/import/commit', { method: 'POST', token: admin, body: { rows, default_project_id: 1 } });
+  assert.equal(blocked.status, 400);
+  assert.match(blocked.data.error, /CAMINHAO BASCULAMTE/);
+
+  const list_decisions = {
+    category: { [typoNew.key]: { action: 'SAME_AS', key: typoNew.similar[0].key }, [typoOld.key]: { action: 'USE', code: 'CONCRETAGEM' } },
+    status: { [st.new[0].key]: { action: 'CREATE', behavior: 'MANUTENCAO' } }
+  };
+  const ok = await api('/api/equipments/import/commit', { method: 'POST', token: admin, body: { rows, default_project_id: 1, list_decisions } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal(ok.data.created, 5);
+  assert.deepEqual(ok.data.options.created.map((c) => [c.value, c.count]).sort(), [['CAMINHÃO BASCULANTE', 2], ['COMPRESSOR DE AR', 1], ['Parado aguardando peça', 1]].sort());
+  assert.equal(ok.data.options.mapped.length, 2);
+
+  const params = await api('/api/equipment-params', { token: admin });
+  const basc = params.data.find((p) => p.group_key === 'CATEGORY' && p.label === 'CAMINHÃO BASCULANTE');
+  assert.equal(basc.usage_count, 3);
+  const parado = params.data.find((p) => p.group_key === 'STATUS' && p.label === 'Parado aguardando peça');
+  assert.equal(parado.behavior, 'MANUTENCAO');
+  const eqs = await api('/api/equipments?projectId=1', { token: admin });
+  assert.equal(eqs.data.find((e) => e.code === 'CAT-004').category, 'CONCRETAGEM');
+
+  // Modelo baixado depois já traz as categorias novas na aba Listas
+  const res = await fetch(`${BASE}/api/equipments/import/template`, { headers: { Authorization: `Bearer ${admin}` } });
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(await res.arrayBuffer()));
+  const listas = wb.getWorksheet('Listas');
+  const catValues = listas.getColumn(1).values.filter(Boolean);
+  assert.ok(catValues.includes('CAMINHÃO BASCULANTE'));
+});
+
+test('Configurações: categorias e status de equipamentos (criar, renomear, excluir em uso)', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const created = await api('/api/equipment-params', { method: 'POST', token: admin, body: { group_key: 'CATEGORY', label: 'Motoniveladora', color: 'amber' } });
+  assert.equal(created.status, 201);
+  assert.equal(created.data.code, 'MOTONIVELADORA');
+  const dup = await api('/api/equipment-params', { method: 'POST', token: admin, body: { group_key: 'CATEGORY', label: 'motoniveladora' } });
+  assert.equal(dup.status, 400);
+
+  const eq = await api('/api/equipments', { method: 'POST', token: admin, body: { code: 'MN-TST', name: 'Moto', category: 'MOTONIVELADORA', project_id: 1 } });
+  assert.equal(eq.status, 201);
+  const bad = await api('/api/equipments', { method: 'POST', token: admin, body: { code: 'MN-TST2', name: 'Moto', category: 'NAO_EXISTE', project_id: 1 } });
+  assert.equal(bad.status, 400);
+
+  const renamed = await api(`/api/equipment-params/${created.data.id}`, { method: 'PUT', token: admin, body: { label: 'Motoniveladora (Patrol)' } });
+  assert.equal(renamed.data.code, 'MOTONIVELADORA');
+  assert.equal(renamed.data.usage_count, 1);
+
+  const refused = await api(`/api/equipment-params/${created.data.id}`, { method: 'DELETE', token: admin });
+  assert.equal(refused.status, 409);
+  const outros = (await api('/api/equipment-params?group=CATEGORY', { token: admin })).data.find((p) => p.code === 'OUTROS');
+  const moved = await api(`/api/equipment-params/${created.data.id}?replace_with=${outros.id}`, { method: 'DELETE', token: admin });
+  assert.equal(moved.data.moved, 1);
+  const after = await api('/api/equipments?projectId=1', { token: admin });
+  assert.equal(after.data.find((e) => e.code === 'MN-TST').category, 'OUTROS');
+  // O nome antigo continua reconhecido na importação
+  const pv = await api('/api/equipments/import/preview', { method: 'POST', token: admin, body: { rows: [{ __line: 2, code: 'MN-X', name: 'x', category: 'Motoniveladora (Patrol)' }], default_project_id: 1 } });
+  assert.equal(pv.data.rows[0].data.category, 'OUTROS');
+
+  // Status com comportamento: conta como em operação no painel
+  const st = await api('/api/equipment-params', { method: 'POST', token: admin, body: { group_key: 'STATUS', label: 'Trabalhando', behavior: 'OPERACAO' } });
+  assert.equal(st.data.behavior, 'OPERACAO');
+});

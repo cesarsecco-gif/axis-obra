@@ -10,9 +10,11 @@ import {
   AlertTriangle,
   Copy,
   PlusCircle,
-  ArrowLeft
+  ArrowLeft,
+  Tags
 } from 'lucide-react';
 import { apiRequest, getStoredToken, getStoredUser, can } from '../api';
+import { BEHAVIORS, behaviorLabel } from '../lib/equipmentParams';
 
 // Baixa um arquivo de uma rota autenticada.
 async function downloadFile(path, fallbackName) {
@@ -109,6 +111,170 @@ function StepIndicator({ step }) {
   );
 }
 
+const linesText = (lines) => {
+  const shown = lines.slice(0, 6).join(', ');
+  return `${lines.length === 1 ? 'linha' : 'linhas'} ${shown}${lines.length > 6 ? ` e mais ${lines.length - 6}` : ''}`;
+};
+
+// Valores de categoria/status da planilha conferidos com Configurações: parecidos (o usuário decide),
+// novos (cadastrados ao importar) e reconhecidos com outra grafia.
+export function ListValuesPanel({ lists, decisions, onDecide }) {
+  const relevant = (lists || []).filter((l) => l.similar.length || l.new.length || l.matched.some((m) => m.spellings.length));
+  if (!relevant.length) return null;
+  return (
+    <div className="space-y-3" data-testid="list-values-panel">
+      {relevant.map((l) => {
+        const dec = decisions[l.field] || {};
+        const isStatus = l.group === 'STATUS';
+        return (
+          <div key={l.field} className="rounded-xl border border-slate-200 overflow-hidden">
+            <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center gap-2 text-xs font-bold text-slate-700">
+              <Tags className="w-3.5 h-3.5 text-slate-500" /> {l.label}: conferência com a lista de Configurações
+            </div>
+            <div className="p-3 space-y-3 text-xs">
+              {l.similar.length > 0 && (
+                <div className="space-y-2">
+                  <p className="font-semibold text-amber-900 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                    {l.similar.length === 1 ? '1 valor parecido' : `${l.similar.length} valores parecidos`} com outro já existente. Escolha o que fazer:
+                  </p>
+                  {l.similar.map((p) => {
+                    const d = dec[p.key] || {};
+                    const choose = (value) => onDecide(l.field, p.key, value);
+                    const radio = (checked, onChange, children) => (
+                      <label className="flex items-start gap-1.5 cursor-pointer">
+                        <input type="radio" name={`lst-${l.field}-${p.key}`} checked={checked} onChange={onChange} className="mt-0.5" />
+                        <span>{children}</span>
+                      </label>
+                    );
+                    return (
+                      <div key={p.key} className={`p-2.5 rounded-lg border ${d.action ? 'border-slate-200 bg-white' : 'border-amber-300 bg-amber-50'}`}>
+                        <p className="mb-1.5">
+                          <strong className="text-slate-900">"{p.value}"</strong>{' '}
+                          <span className="text-slate-500">({p.count} {linesText(p.lines)})</span>
+                        </p>
+                        <div className="flex flex-col gap-1 pl-1">
+                          {p.similar.map((sim) =>
+                            sim.kind === 'EXISTING' ? (
+                              <React.Fragment key={`e-${sim.code}`}>
+                                {radio(d.action === 'USE' && d.code === sim.code, () => choose({ action: 'USE', code: sim.code }), (
+                                  <>
+                                    Usar <strong>"{sim.label}"</strong> <span className="text-slate-500">(já cadastrada)</span>
+                                  </>
+                                ))}
+                              </React.Fragment>
+                            ) : (
+                              <React.Fragment key={`n-${sim.key}`}>
+                                {radio(d.action === 'SAME_AS' && d.key === sim.key, () => choose({ action: 'SAME_AS', key: sim.key }), (
+                                  <>
+                                    Usar <strong>"{sim.label}"</strong> <span className="text-slate-500">(nova, também desta planilha)</span>
+                                  </>
+                                ))}
+                              </React.Fragment>
+                            )
+                          )}
+                          {radio(d.action === 'CREATE', () => choose({ action: 'CREATE', behavior: isStatus ? d.behavior || 'DISPONIVEL' : undefined }), (
+                            <>
+                              Cadastrar <strong>"{p.value}"</strong> como nova opção
+                            </>
+                          ))}
+                          {isStatus && d.action === 'CREATE' && (
+                            <BehaviorSelect value={d.behavior || 'DISPONIVEL'} onChange={(b) => choose({ action: 'CREATE', behavior: b })} />
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {l.new.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="font-semibold text-emerald-800 flex items-center gap-1.5">
+                    <PlusCircle className="w-3.5 h-3.5 text-emerald-600" />
+                    {l.new.length === 1 ? '1 valor novo será cadastrado' : `${l.new.length} valores novos serão cadastrados`} em Configurações ao importar:
+                  </p>
+                  {isStatus ? (
+                    <div className="space-y-1.5">
+                      {l.new.map((p) => (
+                        <div key={p.key} className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-md border bg-emerald-50 border-emerald-200 text-emerald-900 font-semibold">
+                            {p.value} · {p.count}
+                          </span>
+                          <BehaviorSelect
+                            value={(dec[p.key] || {}).behavior || 'DISPONIVEL'}
+                            onChange={(b) => onDecide(l.field, p.key, { action: 'CREATE', behavior: b })}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {l.new.map((p) => (
+                        <span
+                          key={p.key}
+                          title={linesText(p.lines)}
+                          className="px-2 py-0.5 rounded-md border bg-emerald-50 border-emerald-200 text-emerald-900 font-semibold"
+                        >
+                          {p.value} <span className="font-normal text-emerald-700">· {p.count}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-500">
+                    O número é a quantidade de linhas. Só entra na lista o valor usado por alguma linha importada; depois dá para renomear, mudar a cor ou juntar em Configurações › Campos de Equipamentos.
+                  </p>
+                </div>
+              )}
+
+              {l.matched.some((m) => m.spellings.length) && (
+                <div className="space-y-1">
+                  <p className="font-semibold text-slate-700 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Reconhecidos com outra grafia (acento ou maiúsculas):
+                  </p>
+                  <ul className="pl-5 list-disc text-slate-600">
+                    {l.matched
+                      .filter((m) => m.spellings.length)
+                      .map((m) => (
+                        <li key={m.code}>
+                          {m.spellings.map((sp) => `"${sp}"`).join(', ')} → <strong>{m.label}</strong>
+                        </li>
+                      ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function BehaviorSelect({ value, onChange }) {
+  return (
+    <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600">
+      Conta como
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        title={BEHAVIORS.find((b) => b.value === value)?.hint}
+        className="px-1.5 py-0.5 rounded border border-slate-300 bg-white text-[11px]"
+      >
+        {BEHAVIORS.map((b) => (
+          <option key={b.value} value={b.value}>
+            {b.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+// Quantos valores parecidos ainda não têm decisão.
+export const pendingListDecisions = (lists, decisions) =>
+  (lists || []).reduce((n, l) => n + l.similar.filter((p) => !((decisions[l.field] || {})[p.key] || {}).action).length, 0);
+
 function ImportModal({ resource, projects, selectedProjectId, onClose, onImported }) {
   const cfg = RESOURCES[resource];
   const user = getStoredUser();
@@ -121,8 +287,11 @@ function ImportModal({ resource, projects, selectedProjectId, onClose, onImporte
   const [projectId, setProjectId] = useState(
     selectedProjectId && selectedProjectId !== 'ALL' ? String(selectedProjectId) : projects.length === 1 ? String(projects[0].id) : ''
   );
-  const needsProject = (map) => !projectId && (map.project === undefined || map.project === '');
-  const NEEDS_PROJECT_MSG = 'A planilha não tem a coluna "Obra". Escolha a obra de destino antes de continuar.';
+  // Sem obra de destino, toda linha precisa da coluna "Obra" preenchida
+  const needsProject = (map, p) =>
+    !projectId &&
+    (map.project === undefined || map.project === '' || (p?.rows || []).some((r) => !String(r.cells[Number(map.project)] ?? '').trim()));
+  const NEEDS_PROJECT_MSG = 'Há linhas sem a coluna "Obra" preenchida. Escolha a obra de destino antes de continuar.';
   const [file, setFile] = useState(null);
   const [dragOver, setDragOver] = useState(false);
   const [parsed, setParsed] = useState(null);
@@ -135,6 +304,9 @@ function ImportModal({ resource, projects, selectedProjectId, onClose, onImporte
   const [chosenInGroup, setChosenInGroup] = useState({});
   const [expanded, setExpanded] = useState({});
   const [result, setResult] = useState(null);
+  const [listDecisions, setListDecisions] = useState({});
+  const decideList = (field, key, value) =>
+    setListDecisions((prev) => ({ ...prev, [field]: { ...(prev[field] || {}), [key]: value } }));
 
   const fieldLabels = useMemo(() => {
     const map = { project_id: 'Obra' };
@@ -168,6 +340,7 @@ function ImportModal({ resource, projects, selectedProjectId, onClose, onImporte
     setActions({});
     setBulkAction('IGNORE');
     setFilter('ALL');
+    setListDecisions({});
     setAnalysis(data);
     setStep('REVIEW');
   };
@@ -183,7 +356,7 @@ function ImportModal({ resource, projects, selectedProjectId, onClose, onImporte
       if (!p.rows.length) throw new Error('A planilha não tem linhas preenchidas abaixo do cabeçalho.');
       setParsed(p);
       setMapping(p.mapping);
-      if (needsProject(p.mapping)) throw new Error(NEEDS_PROJECT_MSG);
+      if (needsProject(p.mapping, p)) throw new Error(NEEDS_PROJECT_MSG);
       const missingRequired = p.fields.some((f) => f.required && p.mapping[f.key] === undefined);
       if (p.recognized || !missingRequired) {
         const rows = buildRows(p, p.mapping);
@@ -204,7 +377,7 @@ function ImportModal({ resource, projects, selectedProjectId, onClose, onImporte
   const handleMappingContinue = async () => {
     const missing = parsed.fields.filter((f) => f.required && (mapping[f.key] === undefined || mapping[f.key] === ''));
     if (missing.length) return setError(`Escolha a coluna de: ${missing.map((f) => f.label).join(', ')}.`);
-    if (needsProject(mapping)) return setError(NEEDS_PROJECT_MSG);
+    if (needsProject(mapping, parsed)) return setError(NEEDS_PROJECT_MSG);
     setBusy(true);
     setError('');
     try {
@@ -234,6 +407,7 @@ function ImportModal({ resource, projects, selectedProjectId, onClose, onImporte
   }, [analysis, actions, bulkAction, chosenInGroup]);
 
   const toImport = counts.CREATE + counts.UPDATE + counts.MERGE;
+  const listPending = pendingListDecisions(analysis?.lists, listDecisions);
 
   const handleCommit = async () => {
     setBusy(true);
@@ -242,7 +416,7 @@ function ImportModal({ resource, projects, selectedProjectId, onClose, onImporte
       const decisions = analysis.rows.filter((r) => r.status !== 'ERROR').map((r) => ({ index: r.index, action: effectiveAction(r) }));
       const data = await apiRequest(`/api/${resource}/import/commit`, {
         method: 'POST',
-        body: JSON.stringify({ rows: mappedRows, default_project_id: projectId ? Number(projectId) : null, decisions })
+        body: JSON.stringify({ rows: mappedRows, default_project_id: projectId ? Number(projectId) : null, decisions, list_decisions: listDecisions })
       });
       setResult(data);
       setStep('RESULT');
@@ -437,6 +611,8 @@ function ImportModal({ resource, projects, selectedProjectId, onClose, onImporte
                 ))}
               </div>
 
+              <ListValuesPanel lists={analysis.lists} decisions={listDecisions} onDecide={decideList} />
+
               {analysis.summary.exists + analysis.summary.dup_file > 0 && (
                 <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-sm space-y-1.5">
                   <p className="font-semibold text-amber-900">
@@ -623,6 +799,27 @@ function ImportModal({ resource, projects, selectedProjectId, onClose, onImporte
                   </div>
                 ))}
               </div>
+              {result.options && (result.options.created.length > 0 || result.options.mapped.length > 0) && (
+                <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs space-y-1.5">
+                  {[...new Set(result.options.created.map((c) => c.label))].map((label) => {
+                    const items = result.options.created.filter((c) => c.label === label);
+                    return (
+                      <p key={label}>
+                        <strong className="text-emerald-800">
+                          {label} cadastrada{items.length === 1 ? '' : 's'} em Configurações ({items.length}):
+                        </strong>{' '}
+                        {items.map((c) => `${c.value}${c.behavior ? ` (${behaviorLabel(c.behavior).toLowerCase()})` : ''}`).join(' · ')}
+                      </p>
+                    );
+                  })}
+                  {result.options.mapped.length > 0 && (
+                    <p>
+                      <strong className="text-slate-800">Trocados pela opção escolhida:</strong>{' '}
+                      {result.options.mapped.map((m) => `"${m.from}" → "${m.to}"`).join(' · ')}
+                    </p>
+                  )}
+                </div>
+              )}
               {resource === 'employees' && result.created + result.updated > 0 && (
                 <p className="text-sm text-slate-600 flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600" /> O efetivo do RDO das obras afetadas foi recalculado.
@@ -687,12 +884,16 @@ function ImportModal({ resource, projects, selectedProjectId, onClose, onImporte
                 </button>
                 <button
                   type="button"
-                  disabled={busy || toImport === 0}
+                  disabled={busy || toImport === 0 || listPending > 0}
                   onClick={handleCommit}
                   className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-sm"
                   title={`${counts.CREATE} novos · ${counts.UPDATE + counts.MERGE} atualizados · ${counts.IGNORE} ignorados`}
                 >
-                  {busy ? 'Importando...' : `Importar ${toImport} registro${toImport === 1 ? '' : 's'}`}
+                  {busy
+                    ? 'Importando...'
+                    : listPending > 0
+                      ? `Decida ${listPending} valor${listPending === 1 ? '' : 'es'} parecido${listPending === 1 ? '' : 's'}`
+                      : `Importar ${toImport} registro${toImport === 1 ? '' : 's'}`}
                 </button>
               </>
             )}

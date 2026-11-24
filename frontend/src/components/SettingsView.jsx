@@ -23,11 +23,13 @@ import {
   Type,
   Download,
   KeyRound,
-  Database
+  Database,
+  Wrench
 } from 'lucide-react';
 import { apiRequest, getStoredToken, can } from '../api';
 import RolesSettings from './RolesSettings';
 import SignatoriesSettings from './SignatoriesSettings';
+import EquipmentParamsSettings from './EquipmentParamsSettings';
 
 const PARAM_GROUPS = [
   { key: 'TYPE', label: '1. Categoria / Tipo de Ocorrência' },
@@ -327,6 +329,19 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
           3. Campos Personalizáveis de Ocorrências
         </button>
 
+        <button
+          type="button"
+          onClick={() => setActiveTab('EQUIPMENT_FIELDS')}
+          className={`px-3.5 sm:px-5 py-3 text-xs font-bold border-b-2 flex items-center gap-2 whitespace-nowrap shrink-0 transition ${
+            activeTab === 'EQUIPMENT_FIELDS'
+              ? 'border-amber-500 text-amber-700 bg-amber-50/40'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Wrench className="w-4 h-4 shrink-0" />
+          4. Campos de Equipamentos
+        </button>
+
         {canManageRoles && (
           <button
             type="button"
@@ -338,7 +353,7 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
             }`}
           >
             <KeyRound className="w-4 h-4 shrink-0" />
-            4. Perfis de Acesso
+            5. Perfis de Acesso
           </button>
         )}
 
@@ -353,12 +368,14 @@ export default function SettingsView({ projects, selectedProjectId, currentUser 
             }`}
           >
             <Database className="w-4 h-4 shrink-0" />
-            5. Backup
+            6. Backup
           </button>
         )}
       </div>
 
       {activeTab === 'ROLES' && canManageRoles && <RolesSettings currentUser={currentUser} />}
+
+      {activeTab === 'EQUIPMENT_FIELDS' && <EquipmentParamsSettings canEdit={canEditSettings} />}
 
       {activeTab === 'BACKUP' && canBackup && (
         <div className="bg-white p-6 rounded-b-2xl border border-slate-200 shadow-sm space-y-4">

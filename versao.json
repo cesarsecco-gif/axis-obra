@@ -2,6 +2,24 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 37,
+      "data": "2026-11-24",
+      "modulos": [
+        "cadastros",
+        "geral"
+      ],
+      "novidades": [
+        "Configurações: nova aba Campos de Equipamentos para gerenciar as categorias e os status operacionais dos equipamentos (adicionar, renomear, cor, excluir)",
+        "Cada status tem um comportamento (em operação, parado, em manutenção, indisponível) que define como conta no painel e no RDO",
+        "Excluir uma categoria ou status em uso pede para qual opção os equipamentos vão; o nome antigo continua reconhecido nas importações",
+        "Importação de equipamentos: categoria e status são conferidos com as listas de Configurações; valores novos são cadastrados automaticamente e informados",
+        "Digitações parecidas com uma opção existente ou com outro valor da planilha aparecem na conferência para escolher entre usar a existente ou cadastrar nova",
+        "Planilha modelo traz as listas atuais e aceita valor novo digitado",
+        "Importação avisa antes da conferência quando há linhas sem obra e nenhuma obra de destino foi escolhida",
+        "RDO mostra o nome da categoria dos equipamentos em vez do código"
+      ]
+    },
+    {
       "pr": 36,
       "data": "2026-11-24",
       "modulos": [
