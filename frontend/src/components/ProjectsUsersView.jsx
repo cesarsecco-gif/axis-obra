@@ -327,13 +327,14 @@ export default function ProjectsUsersView({
           {children.map((c) => {
             const cst = PROJECT_STATUSES[c.status] || PROJECT_STATUSES.EM_ANDAMENTO;
             return (
-              <div key={c.id} className="flex flex-wrap items-center gap-3 border border-slate-200 rounded-lg px-3 py-2.5">
-                <CornerDownRight className="w-4 h-4 text-slate-400 shrink-0" />
+              <div key={c.id} className="flex items-start gap-2 sm:gap-3 border border-slate-200 rounded-lg px-3 py-2.5">
+                <CornerDownRight className="w-4 h-4 text-slate-400 shrink-0 mt-1" />
+                <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="px-2 py-0.5 rounded bg-slate-900 text-amber-400 font-mono text-[11px] font-bold">{c.code}</span>
                     <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${cst.badge}`}>{cst.label}</span>
-                    <strong className="text-sm text-slate-900">{c.name}</strong>
+                    <strong className="text-sm text-slate-900 basis-full sm:basis-auto break-words">{c.name}</strong>
                   </div>
                   <p className="text-[11px] text-slate-500 mt-0.5">
                     Cliente {c.client}
@@ -341,8 +342,8 @@ export default function ProjectsUsersView({
                     {(c.assignedUsers || []).length} usuário(s) com acesso direto
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <div className="w-20 h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex-1 sm:flex-none sm:w-20 h-2 bg-slate-100 rounded-full overflow-hidden">
                     <div className="h-full bg-amber-500" style={{ width: `${Math.min(100, Math.max(0, c.progress || 0))}%` }} />
                   </div>
                   <span className="text-xs font-bold text-amber-600 w-9">{c.progress || 0}%</span>
@@ -364,6 +365,7 @@ export default function ProjectsUsersView({
                       <Trash2 className="w-4 h-4" />
                     </button>
                   )}
+                </div>
                 </div>
               </div>
             );
@@ -413,8 +415,8 @@ export default function ProjectsUsersView({
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="px-2.5 py-0.5 rounded bg-slate-900 text-amber-400 font-mono text-xs font-bold">
                           {proj.code}
                         </span>
@@ -427,11 +429,11 @@ export default function ProjectsUsersView({
                           </span>
                         )}
                       </div>
-                      <h3 className="text-lg font-bold text-slate-900 mt-1.5">{proj.name}</h3>
+                      <h3 className="text-lg font-bold text-slate-900 mt-1.5 break-words">{proj.name}</h3>
                       <p className="text-xs font-medium text-slate-500">Cliente: {proj.client}</p>
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
                       {canEditProject && (
                       <button
                         onClick={() => openEditProject(proj)}

@@ -322,7 +322,7 @@ export default function EmployeesView({ projects, treeProjects, selectedProjectI
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="table-cards w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   <th className="py-3.5 px-4">Colaborador / CPF</th>
@@ -356,14 +356,14 @@ export default function EmployeesView({ projects, treeProjects, selectedProjectI
                       )}
                     </td>
 
-                    <td className="py-3.5 px-4">
+                    <td data-label="Função / Empresa" className="py-3.5 px-4">
                       <div className="font-semibold text-slate-800">{emp.role}</div>
                       <div className="text-xs text-slate-500 mt-0.5">
                         <span className="font-medium text-indigo-700">{emp.contract_type}</span> • {emp.company}
                       </div>
                     </td>
 
-                    <td className="py-3.5 px-4">
+                    <td data-label="Obra alocada" className="py-3.5 px-4">
                       {emp.project_name ? (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
                           <Building2 className="w-3.5 h-3.5" />
@@ -374,7 +374,7 @@ export default function EmployeesView({ projects, treeProjects, selectedProjectI
                       )}
                     </td>
 
-                    <td className="py-3.5 px-4 text-xs whitespace-nowrap">
+                    <td data-label="Período" className="py-3.5 px-4 text-xs whitespace-nowrap">
                       {emp.start_date ? (
                         <>
                           <div className="text-slate-700">
@@ -395,7 +395,7 @@ export default function EmployeesView({ projects, treeProjects, selectedProjectI
                       )}
                     </td>
 
-                    <td className="py-3.5 px-4">
+                    <td data-label="Segurança (ASO / NRs)" className="py-3.5 px-4">
                       <div className="flex items-center gap-1 text-xs font-medium text-emerald-700">
                         <ShieldCheck className="w-3.5 h-3.5" />
                         {emp.nr_certifications || 'NR-18'}
@@ -415,11 +415,11 @@ export default function EmployeesView({ projects, treeProjects, selectedProjectI
                       </div>
                     </td>
 
-                    <td className="py-3.5 px-4 font-semibold text-slate-800">
+                    <td data-label="Diária" className="py-3.5 px-4 font-semibold text-slate-800">
                       {formatCurrency(emp.daily_rate)}
                     </td>
 
-                    <td className="py-3.5 px-4">
+                    <td data-label="Status" className="py-3.5 px-4">
                       <span
                         className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold border ${
                           STATUS_BADGES[emp.status] || STATUS_BADGES.ATIVO

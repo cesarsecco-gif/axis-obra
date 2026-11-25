@@ -2,6 +2,21 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 47,
+      "data": "2026-11-25",
+      "modulos": [
+        "rdo",
+        "cadastros",
+        "geral"
+      ],
+      "novidades": [
+        "Gestão de Obras no celular: os cards das sub-obras empilham código, situação, nome e dados em largura toda, com a barra de avanço e os botões Editar/Excluir numa linha abaixo (antes o texto ficava espremido, uma palavra por linha)",
+        "Funcionários, Equipamentos e Gestão de Contas no celular: cada linha da tabela vira um cartão com os campos em duas colunas e os botões no rodapé, sem precisar arrastar a tabela para o lado",
+        "Pluviometria no celular: os boletins diários aparecem em cartões (manhã, tarde, noite, total, impacto e observações) e a tabela por semana do mês cabe na tela",
+        "Painel no celular: o Boletim Pluviométrico Recente mostra data e obra numa linha e o tempo (manhã/tarde) logo abaixo, sem quebrar palavra por palavra"
+      ]
+    },
+    {
       "pr": 46,
       "data": "2026-11-24",
       "modulos": [

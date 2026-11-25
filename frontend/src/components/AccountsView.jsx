@@ -825,7 +825,7 @@ export default function AccountsView({ currentUser, projects, onImpersonate, onA
 
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[900px] text-sm border-collapse">
+          <table className="table-cards w-full min-w-[900px] text-sm border-collapse">
             <thead>
               <tr className="bg-slate-50 text-left text-[11px] tracking-wider text-slate-600">
                 {['USUÁRIO', 'CARGO / EMPRESA', 'PERFIL DE ACESSO', 'OBRAS', 'ÚLTIMO ACESSO', 'SITUAÇÃO'].map((h) => (
@@ -870,20 +870,20 @@ export default function AccountsView({ currentUser, projects, onImpersonate, onA
                         </div>
                       </div>
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td data-label="Cargo / Empresa" className="px-4 py-3.5">
                       <span className="font-semibold text-slate-800">{u.job_title || '—'}</span>
                       <span className="block text-xs text-slate-600">{u.company || EMPLOYMENT_TYPES.find(([v]) => v === u.employment_type)?.[1] || ''}</span>
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td data-label="Perfil de acesso" className="px-4 py-3.5">
                       <span className="text-xs font-bold px-2.5 py-1 rounded-lg text-white whitespace-nowrap" style={{ background: st.key === 'INACTIVE' ? '#94a3b8' : role?.color || '#475569' }}>
                         {role?.name || u.role}
                       </span>
                     </td>
-                    <td className="px-4 py-3.5 text-slate-700">
+                    <td data-label="Obras" className="px-4 py-3.5 text-slate-700">
                       {u.role === 'ADMIN' || role?.scope === 'ALL' ? 'Todas' : (u.projects || []).length}
                     </td>
-                    <td className="px-4 py-3.5 text-slate-700">{lastAccessText(u.last_login_at)}</td>
-                    <td className="px-4 py-3.5">
+                    <td data-label="Último acesso" className="px-4 py-3.5 text-slate-700">{lastAccessText(u.last_login_at)}</td>
+                    <td data-label="Situação" className="px-4 py-3.5">
                       <span className={`text-xs font-bold ${st.className}`}>● {st.label}</span>
                       {u.active && expDays !== null && expDays >= 0 && expDays <= 30 && (
                         <span className="block text-[11px] font-semibold text-rose-700">Acesso até {formatDateBR(u.access_expires_at)}</span>
