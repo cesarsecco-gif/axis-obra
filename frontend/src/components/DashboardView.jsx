@@ -650,17 +650,19 @@ export default function DashboardView({
               )}
               <div className="divide-y divide-slate-100">
                 {(dashboard.recentPluviometry || []).slice(0, 3).map((pl) => (
-                  <div key={pl.id} className="py-2 flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2">
-                      <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                      <span className="font-bold text-slate-800">{formatDateBR(pl.record_date)}</span>
-                      <span className="text-slate-500">({pl.project_code})</span>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span className="text-slate-600">
+                  <div key={pl.id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0 sm:flex sm:items-center sm:gap-3">
+                      <div className="flex items-center gap-2 whitespace-nowrap">
+                        <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="font-bold text-slate-800">{formatDateBR(pl.record_date)}</span>
+                        <span className="text-slate-500 truncate">({pl.project_code})</span>
+                      </div>
+                      <span className="block text-slate-600 mt-0.5 sm:mt-0 pl-5 sm:pl-0 break-words">
                         M: <strong>{pl.morning_weather}</strong> / T: <strong>{pl.afternoon_weather}</strong>
                       </span>
-                      <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-700 font-bold border border-sky-200">
+                    </div>
+                    <div className="shrink-0">
+                      <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-700 font-bold border border-sky-200 whitespace-nowrap">
                         {Number(pl.rainfall_mm || 0).toFixed(1)} mm
                       </span>
                     </div>

@@ -1411,12 +1411,12 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
             <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="bg-[#d9e8f5] text-slate-900 font-bold border-b border-slate-300">
-                  <th className="py-2 px-3 text-right border-r border-slate-300">Semana</th>
-                  <th className="py-2 px-3 text-center border-r border-slate-300 w-36">mm</th>
-                  <th className="py-2 px-3 text-center border-r border-slate-300">Dias chuva</th>
-                  <th className="py-2 px-3 text-center border-r border-slate-300">Dias impr.</th>
-                  <th className="py-2 px-3 text-center border-r border-slate-300">Produção (t)</th>
-                  <th className="py-2 px-3 text-center">Período</th>
+                  <th className="py-2 px-1.5 sm:px-3 text-right border-r border-slate-300">Semana</th>
+                  <th className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300 w-24 sm:w-36">mm</th>
+                  <th className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">Dias chuva</th>
+                  <th className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">Dias impr.</th>
+                  <th className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">Produção (t)</th>
+                  <th className="py-2 px-1.5 sm:px-3 text-center">Período</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -1424,7 +1424,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                   const pctBar = wk.mm > 0 ? Math.max(6, Math.round((wk.mm / analytics.maxWeekMm) * 100)) : 0;
                   return (
                     <tr key={wk.label} className="hover:bg-slate-50">
-                      <td className="py-2 px-3 text-right font-medium border-r border-slate-200">{wk.label}</td>
+                      <td className="py-2 px-1.5 sm:px-3 text-right font-medium border-r border-slate-200">{wk.label}</td>
                       <td className="py-1.5 px-2 border-r border-slate-200 relative">
                         <div className="relative h-5 flex items-center justify-center">
                           {pctBar > 0 && (
@@ -1438,22 +1438,22 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                           </span>
                         </div>
                       </td>
-                      <td className="py-2 px-3 text-center border-r border-slate-200">{wk.rainyDays}</td>
-                      <td className="py-2 px-3 text-center border-r border-slate-200">{wk.impracticableDays}</td>
-                      <td className="py-2 px-3 text-center border-r border-slate-200">{wk.production}</td>
-                      <td className="py-2 px-3 text-center text-slate-600">
+                      <td className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-200">{wk.rainyDays}</td>
+                      <td className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-200">{wk.impracticableDays}</td>
+                      <td className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-200">{wk.production}</td>
+                      <td className="py-2 px-1.5 sm:px-3 text-center text-slate-600">
                         {wk.firstDate && wk.lastDate ? `${wk.firstDate} – ${wk.lastDate}` : ''}
                       </td>
                     </tr>
                   );
                 })}
                 <tr className="bg-slate-100 font-bold text-slate-900 border-t-2 border-slate-300">
-                  <td className="py-2 px-3 text-left border-r border-slate-300">Total</td>
-                  <td className="py-2 px-3 text-center border-r border-slate-300">{formatNumBR(analytics.totalMm)}</td>
-                  <td className="py-2 px-3 text-center border-r border-slate-300">{analytics.totalRainyDays}</td>
-                  <td className="py-2 px-3 text-center border-r border-slate-300">{analytics.totalImpracticableDays}</td>
-                  <td className="py-2 px-3 text-center border-r border-slate-300">{analytics.totalProduction}</td>
-                  <td className="py-2 px-3"></td>
+                  <td className="py-2 px-1.5 sm:px-3 text-left border-r border-slate-300">Total</td>
+                  <td className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">{formatNumBR(analytics.totalMm)}</td>
+                  <td className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">{analytics.totalRainyDays}</td>
+                  <td className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">{analytics.totalImpracticableDays}</td>
+                  <td className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">{analytics.totalProduction}</td>
+                  <td className="py-2 px-1.5 sm:px-3"></td>
                 </tr>
               </tbody>
             </table>
@@ -1550,7 +1550,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="table-cards w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   <th className="py-3 px-4">Data / Obra</th>
@@ -1583,7 +1583,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                         </div>
                       </td>
 
-                      <td className="py-3 px-4">
+                      <td data-label="Manhã" className="py-3 px-4">
                         {getWeatherBadge(rec.morning_weather)}
                         {Number(rec.morning_mm) > 0 && (
                           <div className="text-[11px] font-semibold text-sky-700 mt-0.5">
@@ -1592,7 +1592,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                         )}
                       </td>
 
-                      <td className="py-3 px-4">
+                      <td data-label="Tarde" className="py-3 px-4">
                         {getWeatherBadge(rec.afternoon_weather)}
                         {Number(rec.afternoon_mm) > 0 && (
                           <div className="text-[11px] font-semibold text-sky-700 mt-0.5">
@@ -1601,7 +1601,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                         )}
                       </td>
 
-                      <td className="py-3 px-4">
+                      <td data-label="Noite" className="py-3 px-4">
                         {getWeatherBadge(rec.night_weather)}
                         {Number(rec.night_mm) > 0 && (
                           <div className="text-[11px] font-semibold text-sky-700 mt-0.5">
@@ -1610,14 +1610,14 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                         )}
                       </td>
 
-                      <td className="py-3 px-4">
+                      <td data-label="Total (mm) / Classe" className="py-3 px-4">
                         <div className="font-extrabold text-sky-700 text-base">
                           {formatNumBR(mm)} mm
                         </div>
                         <div className="text-xs text-slate-500">{getRainClassLabel(mm)}</div>
                       </td>
 
-                      <td className="py-3 px-4">
+                      <td data-label="Impacto / Prod. (t)" className="py-3 px-4">
                         <span className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold border ${imp.badge}`}>
                           {imp.label}
                         </span>
@@ -1627,7 +1627,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                         </div>
                       </td>
 
-                      <td className="py-3 px-4 max-w-xs">
+                      <td data-label="Fonte / Observações" className="py-3 px-4 max-w-xs">
                         <p className="text-xs text-slate-600 line-clamp-2">{rec.notes || '—'}</p>
                         <span className="text-[11px] text-slate-400">
                           {rec.station_name || 'Pluviômetro'}

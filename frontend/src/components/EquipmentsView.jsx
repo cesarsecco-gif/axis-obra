@@ -319,7 +319,7 @@ export default function EquipmentsView({ projects, treeProjects, selectedProject
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="table-cards w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   <th className="py-3.5 px-4">TAG / Equipamento</th>
@@ -350,7 +350,7 @@ export default function EquipmentsView({ projects, treeProjects, selectedProject
                         {eq.notes && <div className="text-[11px] text-slate-400 mt-0.5 line-clamp-1">{eq.notes}</div>}
                       </td>
 
-                      <td className="py-3.5 px-4">
+                      <td data-label="Marca / Modelo / Série" className="py-3.5 px-4">
                         <div className="font-medium text-slate-800">
                           {eq.brand || '—'} {eq.model ? `• ${eq.model}` : ''}
                         </div>
@@ -359,7 +359,7 @@ export default function EquipmentsView({ projects, treeProjects, selectedProject
                         )}
                       </td>
 
-                      <td className="py-3.5 px-4">
+                      <td data-label="Propriedade / Locadora" className="py-3.5 px-4">
                         <span
                           className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold ${
                             eq.ownership === 'LOCADO'
@@ -372,7 +372,7 @@ export default function EquipmentsView({ projects, treeProjects, selectedProject
                         <div className="text-xs text-slate-500 mt-0.5">{eq.supplier || 'Patrimônio Axis'}</div>
                       </td>
 
-                      <td className="py-3.5 px-4">
+                      <td data-label="Obra alocada" className="py-3.5 px-4">
                         {eq.project_name ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
                             <Building2 className="w-3.5 h-3.5" />
@@ -394,7 +394,7 @@ export default function EquipmentsView({ projects, treeProjects, selectedProject
                         )}
                       </td>
 
-                      <td className="py-3.5 px-4 text-xs">
+                      <td data-label="Manutenção preventiva" className="py-3.5 px-4 text-xs">
                         <div className="text-slate-600">Última: {formatDateBR(eq.last_maintenance)}</div>
                         <div
                           className={`font-semibold mt-0.5 ${
@@ -411,9 +411,9 @@ export default function EquipmentsView({ projects, treeProjects, selectedProject
                         </div>
                       </td>
 
-                      <td className="py-3.5 px-4 font-semibold text-slate-800">{formatCurrency(eq.daily_cost)}</td>
+                      <td data-label="Custo/dia" className="py-3.5 px-4 font-semibold text-slate-800">{formatCurrency(eq.daily_cost)}</td>
 
-                      <td className="py-3.5 px-4">
+                      <td data-label="Status" className="py-3.5 px-4">
                         <span className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold border ${st.badge}`}>
                           {st.label}
                         </span>
