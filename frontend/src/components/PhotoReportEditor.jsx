@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, FileText, X } from 'lucide-react';
 import { apiRequest } from '../api';
-import { isEvidence } from '../lib/photoUsage';
+import { USAGE_FILTERS, isEvidence, matchesUsage } from '../lib/photoUsage';
 import { operationalProjects } from '../lib/projectTree';
 import { monthKey, monthTitle } from './ReportPhotoPicker';
 
@@ -54,7 +54,26 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  const obraPhotos = useMemo(() => (photos || []).filter((p) => String(p.project_id) === String(projectId)), [photos, projectId]);
+  // Fotos da obra inteira, de qualquer etapa e origem (evidências de ocorrência incluídas), sem depender
+  // do filtro de etapa/obra aplicado na galeria. Enquanto carrega, usa as que a galeria já tem.
+  const [loaded, setLoaded] = useState({ projectId: null, list: [] });
+  const [loadError, setLoadError] = useState('');
+  useEffect(() => {
+    if (!projectId) return undefined;
+    let alive = true;
+    setLoadError('');
+    apiRequest(`/api/photos?projectId=${encodeURIComponent(projectId)}`)
+      .then((rows) => alive && setLoaded({ projectId: String(projectId), list: Array.isArray(rows) ? rows : [] }))
+      .catch((err) => alive && setLoadError(err.message));
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+  const obraPhotos = useMemo(() => {
+    const source = loaded.projectId === String(projectId) ? loaded.list : photos || [];
+    return source.filter((p) => String(p.project_id) === String(projectId));
+  }, [loaded, photos, projectId]);
+  const [usage, setUsage] = useState('ALL');
   const months = useMemo(() => {
     const set = new Set(obraPhotos.map((p) => monthKey(p.taken_at)).filter((k) => /^\d{4}-\d{2}$/.test(k)));
     return [...set].sort((a, b) => b.localeCompare(a));
@@ -67,7 +86,10 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
   const activeMonth = months.includes(month) ? month : months[0] || '';
 
   const chosenPhotos = obraPhotos.filter((p) => selected[p.id]);
-  const visible = onlyChosen ? chosenPhotos : obraPhotos.filter((p) => monthKey(p.taken_at) === activeMonth);
+  const visible = onlyChosen
+    ? chosenPhotos
+    : obraPhotos.filter((p) => monthKey(p.taken_at) === activeMonth && matchesUsage(p, usage));
+  const evidenceCount = obraPhotos.filter((p) => monthKey(p.taken_at) === activeMonth && isEvidence(p)).length;
   const days = useMemo(() => groupByDay(visible), [visible]);
 
   const setMany = (items, value) =>
@@ -176,6 +198,20 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
                 </option>
               ))}
             </select>
+            <label htmlFor="pre-usage" className="sr-only">Finalidade</label>
+            <select
+              id="pre-usage"
+              value={usage}
+              onChange={(e) => setUsage(e.target.value)}
+              disabled={onlyChosen}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm bg-white disabled:opacity-50"
+            >
+              {USAGE_FILTERS.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.id === 'EVIDENCE' ? `${f.label} (${evidenceCount})` : f.label}
+                </option>
+              ))}
+            </select>
             <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
               <input type="checkbox" checked={onlyChosen} onChange={(e) => setOnlyChosen(e.target.checked)} />
               Só as escolhidas
@@ -184,10 +220,10 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
             {!onlyChosen && (
               <>
                 <button type="button" className={btn} onClick={() => setMany(visible, true)}>
-                  Todas do mês
+                  Marcar todas
                 </button>
                 <button type="button" className={btn} onClick={() => setMany(visible, false)}>
-                  Nenhuma do mês
+                  Desmarcar
                 </button>
               </>
             )}
@@ -195,8 +231,11 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {loadError && <p className="text-xs text-rose-600">Não foi possível carregar todas as fotos da obra: {loadError}</p>}
           {days.length === 0 && (
-            <p className="text-sm text-slate-500 text-center py-10">{onlyChosen ? 'Nenhuma foto escolhida ainda.' : 'Nenhuma foto desta obra neste mês.'}</p>
+            <p className="text-sm text-slate-500 text-center py-10">
+              {onlyChosen ? 'Nenhuma foto escolhida ainda.' : usage === 'ALL' ? 'Nenhuma foto desta obra neste mês.' : 'Nenhuma foto com essa finalidade neste mês.'}
+            </p>
           )}
           {days.map(({ date, items }) => {
             const n = items.filter((p) => selected[p.id]).length;
@@ -234,7 +273,7 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
                         {ev && (
                           <span className="absolute bottom-6 right-1 inline-flex items-center gap-0.5 px-1 rounded bg-rose-600 text-white text-[9px] font-bold">
                             <AlertTriangle className="w-2.5 h-2.5" />
-                            Oc.
+                            {Array.isArray(p.occurrences) && p.occurrences.length ? `Oc. #${p.occurrences[0].id}` : 'Oc.'}
                           </span>
                         )}
                         <span className="block px-1 py-0.5 text-[10px] text-slate-700 truncate text-left bg-white">{p.title}</span>
