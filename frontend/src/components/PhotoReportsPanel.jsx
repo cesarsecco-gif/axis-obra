@@ -78,7 +78,7 @@ export default function PhotoReportsPanel({ projectId, canEdit, canExport, reloa
               <div className="min-w-0 flex-1">
                 <div className="font-bold text-sm text-slate-900 truncate">{r.title}</div>
                 <div className="text-xs text-slate-500">
-                  {formatDateBR(r.report_date)} · {r.project_code} — {r.project_name} · {r.photo_count} foto(s)
+                  {r.period_start ? `${formatDateBR(r.period_start)} a ${formatDateBR(r.report_date)}` : formatDateBR(r.report_date)} · {r.project_code} — {r.project_name} · {r.photo_count} foto(s)
                 </div>
                 <div className="text-xs mt-0.5 inline-flex items-center gap-1 text-slate-600">
                   <ClipboardList className="w-3.5 h-3.5 text-amber-600" />

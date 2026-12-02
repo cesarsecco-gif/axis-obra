@@ -2757,13 +2757,30 @@ function photoReportPhotos(reportId) {
 function parsePhotoReportBody(req, existing = null) {
   const body = req.body || {};
   const title = body.title !== undefined ? String(body.title || '').trim() : existing?.title || '';
-  const reportDate = body.report_date !== undefined ? String(body.report_date || '').trim() : existing?.report_date || '';
+  // Por data (um dia) ou por período (início e fim). No período, report_date = data final (folha RDO vinculada).
+  const mode = body.period_start !== undefined || body.period_end !== undefined
+    ? String(body.period_start || '').trim() || String(body.period_end || '').trim() ? 'PERIODO' : 'DATA'
+    : body.report_date !== undefined ? 'DATA' : existing?.period_start ? 'PERIODO' : 'DATA';
+  let periodStart = '';
+  let reportDate = '';
+  if (mode === 'PERIODO') {
+    periodStart = body.period_start !== undefined ? String(body.period_start || '').trim() : existing?.period_start || '';
+    reportDate = body.period_end !== undefined ? String(body.period_end || '').trim() : existing?.report_date || '';
+  } else {
+    reportDate = body.report_date !== undefined ? String(body.report_date || '').trim() : existing?.report_date || '';
+  }
   const notes = body.notes !== undefined ? String(body.notes || '').trim() : existing?.notes || '';
   const projectId = existing ? Number(existing.project_id) : Number(body.project_id);
   if (!projectId) return { error: 'Escolha a obra do relatório.' };
   if (!title) return { error: 'Dê um título ao relatório fotográfico.' };
   if (title.length > 200) return { error: 'Título muito longo (máximo 200 caracteres).' };
-  if (!PHOTO_REPORT_DATE_RE.test(reportDate)) return { error: 'Informe a data do relatório.' };
+  if (mode === 'PERIODO') {
+    if (!PHOTO_REPORT_DATE_RE.test(periodStart) || !PHOTO_REPORT_DATE_RE.test(reportDate)) {
+      return { error: 'Informe a data inicial e a data final do período.' };
+    }
+    if (periodStart > reportDate) return { error: 'A data inicial do período não pode ser depois da final.' };
+    if (periodStart === reportDate) periodStart = '';
+  } else if (!PHOTO_REPORT_DATE_RE.test(reportDate)) return { error: 'Informe a data do relatório.' };
   if (!canUserAccessProject(req.user, projectId)) return { error: 'Sem acesso a esta obra.', status: 403 };
   if (isGroupProject(projectId)) return { error: GROUP_TARGET_ERROR };
 
@@ -2779,7 +2796,7 @@ function parsePhotoReportBody(req, existing = null) {
       return { error: 'Todas as fotos do relatório precisam ser da mesma obra do relatório.' };
     }
   }
-  return { projectId, title, reportDate, notes, photoIds };
+  return { projectId, title, reportDate, periodStart, notes, photoIds };
 }
 
 function savePhotoReportItems(reportId, photoIds) {
@@ -2848,8 +2865,8 @@ app.post('/api/photos/reports', authenticate, (req, res) => {
   if (parsed.error) return res.status(parsed.status || 400).json({ error: parsed.error });
   const id = inPhotoReportTx(() => {
     const info = db
-      .prepare('INSERT INTO photo_reports (project_id, title, report_date, notes, created_by) VALUES (?, ?, ?, ?, ?)')
-      .run(parsed.projectId, parsed.title, parsed.reportDate, parsed.notes, req.user.id || null);
+      .prepare('INSERT INTO photo_reports (project_id, title, report_date, period_start, notes, created_by) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(parsed.projectId, parsed.title, parsed.reportDate, parsed.periodStart, parsed.notes, req.user.id || null);
     const reportId = Number(info.lastInsertRowid);
     savePhotoReportItems(reportId, parsed.photoIds);
     linkPhotoReportRdo(reportId, req.user);
@@ -2865,9 +2882,10 @@ app.put('/api/photos/reports/:id', authenticate, (req, res) => {
   const parsed = parsePhotoReportBody(req, existing);
   if (parsed.error) return res.status(parsed.status || 400).json({ error: parsed.error });
   inPhotoReportTx(() => {
-    db.prepare("UPDATE photo_reports SET title = ?, report_date = ?, notes = ?, updated_at = datetime('now') WHERE id = ?").run(
+    db.prepare("UPDATE photo_reports SET title = ?, report_date = ?, period_start = ?, notes = ?, updated_at = datetime('now') WHERE id = ?").run(
       parsed.title,
       parsed.reportDate,
+      parsed.periodStart,
       parsed.notes,
       existing.id
     );

@@ -8,6 +8,7 @@
         "fotos"
       ],
       "novidades": [
+        "Relatório fotográfico por data (um dia) ou por período (data inicial e final): a escolha mostra só as fotos daquele dia ou período, o relatório impresso traz a data ou o período, e os laudos vão para a folha RDO da data (no período, da data final)",
         "Novo relatório fotográfico: a escolha de fotos mostra todas as fotos da obra, de qualquer etapa, incluindo as evidências de ocorrência, mesmo com filtro de etapa ou de obra aplicado na galeria",
         "Filtro de finalidade na escolha (Todas, ★ No relatório, Evidências de ocorrência, Sem uso) e selo com o número da ocorrência em cada evidência"
       ]

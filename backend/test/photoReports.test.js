@@ -205,3 +205,25 @@ test('folha criada depois do relatório já nasce ligada e com os laudos', async
   const ligado = await api(`/api/photos/reports/${r.data.id}`, { token });
   assert.equal(ligado.data.rdo_id, nova.data.id);
 });
+
+test('relatório por período liga à folha da data final; por data volta a ser um dia', async () => {
+  const [a, b] = photos;
+  const r = await api('/api/photos/reports', {
+    method: 'POST', token, body: { project_id: 1, title: 'Semana 10', period_start: '2029-04-01', period_end: '2029-04-07', photo_ids: [a.id, b.id] }
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.equal(r.data.period_start, '2029-04-01');
+  assert.equal(r.data.report_date, '2029-04-07');
+  assert.equal(r.data.rdo_date, '2029-04-07');
+
+  const inv = await api('/api/photos/reports', {
+    method: 'POST', token, body: { project_id: 1, title: 'X', period_start: '2029-04-09', period_end: '2029-04-07', photo_ids: [a.id] }
+  });
+  assert.equal(inv.status, 400);
+
+  const up = await api(`/api/photos/reports/${r.data.id}`, { method: 'PUT', token, body: { report_date: '2029-04-03' } });
+  assert.equal(up.status, 200, JSON.stringify(up.data));
+  assert.equal(up.data.period_start, '');
+  assert.equal(up.data.report_date, '2029-04-03');
+  assert.equal(up.data.rdo_date, '2029-04-03');
+});
