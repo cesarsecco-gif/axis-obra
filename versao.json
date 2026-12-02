@@ -2,6 +2,19 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 50,
+      "data": "2026-12-02",
+      "modulos": [
+        "rdo"
+      ],
+      "novidades": [
+        "Lista \"RDOs no intervalo\" organizada por mês: cada mês tem cabeçalho com total de folhas, finalizadas, em rascunho e barra de avanço, e abre como calendário (segunda a domingo)",
+        "No calendário cada dia mostra o nº da folha e a cor do status (verde finalizada, amarelo rascunho, tracejado sem folha); toque no dia para abrir e editar, inclusive dias sem folha",
+        "Abre sozinho o mês do dia selecionado; os outros ficam recolhidos, com botão para abrir todos",
+        "Filtro Todas / Rascunhos / Finalizadas com a contagem de cada um, destacando os dias que faltam finalizar"
+      ]
+    },
+    {
       "pr": 49,
       "data": "2026-12-02",
       "modulos": [
