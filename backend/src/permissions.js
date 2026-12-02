@@ -206,6 +206,10 @@ const ROUTE_RULES = [
   { re: /^\/api\/projects\/\d+\/users/, module: 'PROJECTS', action: 'link_team' },
   { re: /^\/api\/projects/, module: 'PROJECTS' },
   { re: /^\/api\/dashboard/, module: 'DASHBOARD' },
+  // Relatórios fotográficos criados (escolher fotos, título e data): quem pode alterar fotos
+  { method: 'POST', re: /^\/api\/photos\/reports/, module: 'PHOTOS', action: 'edit' },
+  { method: 'PUT', re: /^\/api\/photos\/reports/, module: 'PHOTOS', action: 'edit' },
+  { method: 'DELETE', re: /^\/api\/photos\/reports/, module: 'PHOTOS', action: 'edit' },
   { re: /^\/api\/photos/, module: 'PHOTOS' },
 
   { method: 'POST', re: /^\/api\/rdo\/batch$/, module: 'RDO', action: 'batch' },

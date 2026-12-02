@@ -195,7 +195,9 @@ export default function PhotoReportModal({
   frozenLabel = '',
   // Galeria única: total de fotos do período (com e sem ★), para o aviso "N de M no relatório"
   totalInPeriod = null,
-  onChoosePhotos = null
+  onChoosePhotos = null,
+  // Relatório fotográfico criado (título + data): linha abaixo do cabeçalho mostra o título e a data dele
+  customReport = null
 }) {
   // Relatório sempre em ordem crescente de data (e de registro no mesmo dia), seja qual for a ordem da tela.
   const photos = useMemo(
@@ -232,6 +234,9 @@ export default function PhotoReportModal({
 
   // Compute smart default for the line right below the banner divider
   const defaultSubheaderLine = useMemo(() => {
+    if (customReport) {
+      return `${String(customReport.title || '').toUpperCase()} — DATA: ${formatDateBR(customReport.report_date)}`;
+    }
     let periodoPart = 'PERÍODO: GERAL';
     if (monthFilter !== 'ALL' && yearFilter !== 'ALL') {
       const mIdx = Math.max(0, Math.min(11, Number(monthFilter) - 1));
@@ -248,10 +253,12 @@ export default function PhotoReportModal({
 
     // Linha abaixo da divisória: só o período (centralizado por padrão).
     return periodoPart;
-  }, [yearFilter, monthFilter, photos]);
+  }, [yearFilter, monthFilter, photos, customReport]);
 
   useEffect(() => {
     if (!isOpen) return;
+    // Relatório criado: a linha automática (título + data) não fica gravada nas configurações gerais.
+    const autoLine = customReport ? '' : defaultSubheaderLine;
     (frozenSettings ? Promise.resolve(frozenSettings) : apiRequest('/api/report-settings'))
       .then((data) => {
         if (data && data.id) {
@@ -270,7 +277,7 @@ export default function PhotoReportModal({
             banner_underline: Boolean(data.banner_underline),
             banner_color: data.banner_color || '#0f172a',
             // Linha antiga gerada automaticamente (OBRA | LOCAL | PERÍODO) volta para o padrão novo.
-            subheader_text: isLegacySubheader(data.subheader_text) ? defaultSubheaderLine : data.subheader_text || defaultSubheaderLine,
+            subheader_text: isLegacySubheader(data.subheader_text) ? autoLine : data.subheader_text || autoLine,
             subheader_align: isLegacySubheader(data.subheader_text) ? 'CENTER' : data.subheader_align || 'CENTER',
             subheader_bold: data.subheader_bold !== undefined ? Boolean(data.subheader_bold) : true,
             footer_text: data.footer_text ?? 'Contrato n. CO141/2026 - DT',
@@ -280,17 +287,17 @@ export default function PhotoReportModal({
         } else {
           setSettings((prev) => ({
             ...prev,
-            subheader_text: prev.subheader_text || defaultSubheaderLine
+            subheader_text: prev.subheader_text || autoLine
           }));
         }
       })
       .catch(() => {
         setSettings((prev) => ({
           ...prev,
-          subheader_text: prev.subheader_text || defaultSubheaderLine
+          subheader_text: prev.subheader_text || autoLine
         }));
       });
-  }, [isOpen, defaultSubheaderLine, frozenSettings]);
+  }, [isOpen, defaultSubheaderLine, frozenSettings, customReport]);
 
   if (!isOpen) return null;
 
@@ -391,7 +398,8 @@ export default function PhotoReportModal({
   const { cols, rows } = getGridColsRows();
 
   const activeBannerSrc = settings.banner_image_base64 || settings.banner_image_url;
-  const effectiveSubheaderText = settings.subheader_text || defaultSubheaderLine;
+  const effectiveSubheaderText =
+    customReport && isAutoSubheader(settings.subheader_text) ? defaultSubheaderLine : settings.subheader_text || defaultSubheaderLine;
 
   // ============================================================================
   // EXPORT TO PDF (OPENS DEDICATED A4 PRINT WINDOW MATCHING THE MODEL)
@@ -1028,7 +1036,9 @@ export default function PhotoReportModal({
                 Relatório Fotográfico de Obra — Configuração e Exportação (PDF / Excel)
               </h3>
               <p className="text-xs text-slate-300">
-                {totalInPeriod !== null && totalInPeriod !== photos.length
+                {customReport
+                  ? `Relatório "${customReport.title}": ${photos.length} foto(s)`
+                  : totalInPeriod !== null && totalInPeriod !== photos.length
                   ? `${photos.length} de ${totalInPeriod} foto(s) do filtro marcadas com ★ para o relatório`
                   : `${photos.length} foto(s) selecionada(s) no filtro atual`}{' '}
                 • Distribuídas em {pages.length} página(s) ({perPage} fotos/página)

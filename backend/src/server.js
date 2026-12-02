@@ -2716,6 +2716,171 @@ app.get('/api/photos', authenticate, (req, res) => {
   res.json(attachLinkedOccurrences(rows));
 });
 
+// ----------------------------------------------------------------------------
+// RELATÓRIOS FOTOGRÁFICOS AVULSOS
+// Cada relatório tem título, data e as fotos escolhidas (uma foto pode estar em vários).
+// O relatório do mês (fotos com ★) continua existindo à parte.
+// ----------------------------------------------------------------------------
+const PHOTO_REPORT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function photoReportRow(id) {
+  return db
+    .prepare(
+      `SELECT r.*, p.name AS project_name, p.code AS project_code, u.name AS author_name,
+              rr.folio_number AS rdo_folio, rr.rdo_date AS rdo_date, rr.status AS rdo_status,
+              (SELECT COUNT(*) FROM photo_report_items i WHERE i.report_id = r.id) AS photo_count
+       FROM photo_reports r
+       JOIN projects p ON p.id = r.project_id
+       LEFT JOIN users u ON u.id = r.created_by
+       LEFT JOIN rdo_records rr ON rr.id = r.rdo_id
+       WHERE r.id = ?`
+    )
+    .get(Number(id));
+}
+
+function photoReportPhotos(reportId) {
+  return db
+    .prepare(
+      `SELECT ph.*, p.name as project_name, p.code as project_code, u.name as author_name, i.position AS report_position
+       FROM photo_report_items i
+       JOIN photos ph ON ph.id = i.photo_id
+       JOIN projects p ON p.id = ph.project_id
+       LEFT JOIN users u ON u.id = ph.user_id
+       WHERE i.report_id = ?
+       ORDER BY i.position ASC, ph.taken_at ASC, ph.id ASC`
+    )
+    .all(Number(reportId))
+    .map(withFileSize);
+}
+
+// Valida o corpo de criação/edição. Devolve { error } ou os valores limpos.
+function parsePhotoReportBody(req, existing = null) {
+  const body = req.body || {};
+  const title = body.title !== undefined ? String(body.title || '').trim() : existing?.title || '';
+  const reportDate = body.report_date !== undefined ? String(body.report_date || '').trim() : existing?.report_date || '';
+  const notes = body.notes !== undefined ? String(body.notes || '').trim() : existing?.notes || '';
+  const projectId = existing ? Number(existing.project_id) : Number(body.project_id);
+  if (!projectId) return { error: 'Escolha a obra do relatório.' };
+  if (!title) return { error: 'Dê um título ao relatório fotográfico.' };
+  if (title.length > 200) return { error: 'Título muito longo (máximo 200 caracteres).' };
+  if (!PHOTO_REPORT_DATE_RE.test(reportDate)) return { error: 'Informe a data do relatório.' };
+  if (!canUserAccessProject(req.user, projectId)) return { error: 'Sem acesso a esta obra.', status: 403 };
+  if (isGroupProject(projectId)) return { error: GROUP_TARGET_ERROR };
+
+  let photoIds = null;
+  if (body.photo_ids !== undefined || !existing) {
+    photoIds = [...new Set((body.photo_ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!photoIds.length) return { error: 'Escolha ao menos uma foto para o relatório.' };
+    if (photoIds.length > 500) return { error: 'Um relatório aceita no máximo 500 fotos.' };
+    const ph = photoIds.map(() => '?').join(',');
+    const rows = db.prepare(`SELECT id, project_id FROM photos WHERE id IN (${ph})`).all(...photoIds);
+    if (rows.length !== photoIds.length) return { error: 'Uma das fotos não foi encontrada. Atualize a galeria.', status: 404 };
+    if (rows.some((r) => Number(r.project_id) !== projectId)) {
+      return { error: 'Todas as fotos do relatório precisam ser da mesma obra do relatório.' };
+    }
+  }
+  return { projectId, title, reportDate, notes, photoIds };
+}
+
+function savePhotoReportItems(reportId, photoIds) {
+  db.prepare('DELETE FROM photo_report_items WHERE report_id = ?').run(reportId);
+  const ins = db.prepare('INSERT INTO photo_report_items (report_id, photo_id, position) VALUES (?, ?, ?)');
+  photoIds.forEach((pid, idx) => ins.run(reportId, pid, idx));
+}
+
+app.get('/api/photos/reports', authenticate, (req, res) => {
+  const accessible = req.accessibleProjectIds;
+  if (!accessible.length) return res.json([]);
+  let targetIds = accessible;
+  const { projectId, photoId } = req.query;
+  if (projectId && projectId !== 'ALL') {
+    const pid = Number(projectId);
+    if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+    targetIds = expandProjectTarget(req, pid);
+  }
+  const ph = targetIds.map(() => '?').join(',');
+  const params = [...targetIds];
+  let extra = '';
+  if (photoId) {
+    extra = ' AND r.id IN (SELECT report_id FROM photo_report_items WHERE photo_id = ?)';
+    params.push(Number(photoId));
+  }
+  const rows = db
+    .prepare(
+      `SELECT r.*, p.name AS project_name, p.code AS project_code, u.name AS author_name,
+              rr.folio_number AS rdo_folio, rr.rdo_date AS rdo_date, rr.status AS rdo_status,
+              (SELECT COUNT(*) FROM photo_report_items i WHERE i.report_id = r.id) AS photo_count
+       FROM photo_reports r
+       JOIN projects p ON p.id = r.project_id
+       LEFT JOIN users u ON u.id = r.created_by
+       LEFT JOIN rdo_records rr ON rr.id = r.rdo_id
+       WHERE r.project_id IN (${ph})${extra}
+       ORDER BY r.report_date DESC, r.id DESC`
+    )
+    .all(...params);
+  const itemsStmt = db.prepare('SELECT photo_id FROM photo_report_items WHERE report_id = ? ORDER BY position ASC');
+  res.json(rows.map((r) => ({ ...r, photo_ids: itemsStmt.all(r.id).map((x) => x.photo_id) })));
+});
+
+app.get('/api/photos/reports/:id', authenticate, (req, res) => {
+  const report = photoReportRow(req.params.id);
+  if (!report) return res.status(404).json({ error: 'Relatório fotográfico não encontrado.' });
+  if (!canUserAccessProject(req.user, report.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const photos = photoReportPhotos(report.id);
+  res.json({ ...report, photo_ids: photos.map((p) => p.id), photos });
+});
+
+app.post('/api/photos/reports', authenticate, (req, res) => {
+  const parsed = parsePhotoReportBody(req);
+  if (parsed.error) return res.status(parsed.status || 400).json({ error: parsed.error });
+  const id = db.transaction(() => {
+    const info = db
+      .prepare('INSERT INTO photo_reports (project_id, title, report_date, notes, created_by) VALUES (?, ?, ?, ?, ?)')
+      .run(parsed.projectId, parsed.title, parsed.reportDate, parsed.notes, req.user.id || null);
+    const reportId = Number(info.lastInsertRowid);
+    savePhotoReportItems(reportId, parsed.photoIds);
+    linkPhotoReportRdo(reportId, req.user);
+    return reportId;
+  })();
+  const report = photoReportRow(id);
+  res.status(201).json({ ...report, photo_ids: parsed.photoIds });
+});
+
+app.put('/api/photos/reports/:id', authenticate, (req, res) => {
+  const existing = db.prepare('SELECT * FROM photo_reports WHERE id = ?').get(Number(req.params.id));
+  if (!existing) return res.status(404).json({ error: 'Relatório fotográfico não encontrado.' });
+  const parsed = parsePhotoReportBody(req, existing);
+  if (parsed.error) return res.status(parsed.status || 400).json({ error: parsed.error });
+  db.transaction(() => {
+    db.prepare("UPDATE photo_reports SET title = ?, report_date = ?, notes = ?, updated_at = datetime('now') WHERE id = ?").run(
+      parsed.title,
+      parsed.reportDate,
+      parsed.notes,
+      existing.id
+    );
+    if (parsed.photoIds) savePhotoReportItems(existing.id, parsed.photoIds);
+    linkPhotoReportRdo(existing.id, req.user, existing);
+  })();
+  const report = photoReportRow(existing.id);
+  const photoIds = db.prepare('SELECT photo_id FROM photo_report_items WHERE report_id = ? ORDER BY position ASC').all(existing.id).map((x) => x.photo_id);
+  res.json({ ...report, photo_ids: photoIds });
+});
+
+app.delete('/api/photos/reports/:id', authenticate, (req, res) => {
+  const existing = db.prepare('SELECT * FROM photo_reports WHERE id = ?').get(Number(req.params.id));
+  if (!existing) return res.status(404).json({ error: 'Relatório fotográfico não encontrado.' });
+  if (!canUserAccessProject(req.user, existing.project_id)) return res.status(403).json({ error: 'Sem permissão.' });
+  db.transaction(() => {
+    db.prepare('DELETE FROM photo_reports WHERE id = ?').run(existing.id);
+    unlinkPhotoReportRdo(existing);
+  })();
+  res.json({ success: true });
+});
+
+// Vínculo relatório ↔ RDO (definido na próxima etapa).
+function linkPhotoReportRdo() {}
+function unlinkPhotoReportRdo() {}
+
 const PHOTO_SELECT = `
   SELECT ph.*, p.name as project_name, p.code as project_code, u.name as author_name
   FROM photos ph

@@ -45,6 +45,8 @@ import { USAGE_FILTERS, matchesUsage, usageCounts, isInReport, isServicePhoto, p
 import { apiRequest, formatDateBR, can } from '../api';
 import { compressPhoto, formatBytes, isTouchDevice, PHOTO_MAX_DIMENSION } from '../imageUtils';
 import PhotoReportModal from './PhotoReportModal';
+import PhotoReportsPanel from './PhotoReportsPanel';
+import PhotoReportEditor from './PhotoReportEditor';
 import PhotoToOccurrenceModal from './PhotoToOccurrenceModal';
 import PhotoMap from './PhotoMap';
 import LocationPickerModal from './LocationPickerModal';
@@ -159,6 +161,11 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
   // Modal & Edit States
   const [showModal, setShowModal] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
+  // Relatórios fotográficos criados: lista, editor (novo ou existente) e o relatório aberto para gerar
+  const [showReportsPanel, setShowReportsPanel] = useState(false);
+  const [reportEditor, setReportEditor] = useState(null); // { report, initialPhotoIds }
+  const [openedReport, setOpenedReport] = useState(null); // { report, photos }
+  const [reportsReloadKey, setReportsReloadKey] = useState(0);
   const [editingPhoto, setEditingPhoto] = useState(null);
   const [lightboxPhoto, setLightboxPhoto] = useState(null);
   // Visualizador em tela cheia com zoom: { images: [{ src, title, caption }], index }
@@ -815,6 +822,25 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     }
   };
 
+  // Abre um relatório criado para gerar o PDF / Excel (busca as fotos dele no servidor)
+  const openSavedReport = async (report) => {
+    setFlagMsg('');
+    try {
+      const full = await apiRequest(`/api/photos/reports/${report.id}`);
+      setOpenedReport({ report: full, photos: full.photos || [] });
+    } catch (err) {
+      setFlagMsg(err.message);
+    }
+  };
+  const handleReportSaved = (saved, { openReport }) => {
+    setReportEditor(null);
+    setReportsReloadKey((k) => k + 1);
+    if (selectMode) exitSelectMode();
+    setFlagMsg(`Relatório "${saved.title}" salvo com ${saved.photo_ids?.length || saved.photo_count || 0} foto(s).`);
+    if (openReport) openSavedReport(saved);
+    else setShowReportsPanel(true);
+  };
+
   // Liga/desliga fotos no relatório do mês (★)
   const setReportFlag = async (ids, inReport) => {
     if (!ids.length) return;
@@ -1290,6 +1316,17 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
               Escolher fotos do relatório
             </button>
           )}
+          {(canExportPhoto || canEditPhoto) && (
+            <button
+              type="button"
+              onClick={() => setShowReportsPanel(true)}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-white border border-indigo-300 text-indigo-700 hover:bg-indigo-50 font-semibold text-sm shadow-sm transition"
+              title="Relatórios fotográficos criados, cada um com suas fotos e um RDO vinculado"
+            >
+              <FileText className="w-4 h-4" />
+              Relatórios criados
+            </button>
+          )}
           {canExportPhoto && (
             <button
               type="button"
@@ -1578,6 +1615,16 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                 className="px-3.5 py-1.5 rounded-lg border border-slate-600 text-slate-200 text-xs font-bold hover:text-white disabled:opacity-40"
               >
                 Tirar do relatório
+              </button>
+              <button
+                type="button"
+                disabled={selectedIds.length === 0}
+                onClick={() => setReportEditor({ report: null, initialPhotoIds: [...selectedIds] })}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white text-indigo-700 text-xs font-bold hover:bg-indigo-50 disabled:opacity-40"
+                title="Cria um relatório fotográfico só com as fotos marcadas, com um RDO vinculado"
+              >
+                <FileText className="w-4 h-4" />
+                Criar relatório
               </button>
             </>
           )}
@@ -2558,6 +2605,54 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
           initialMonth={pickerMonth}
           onClose={() => setPickerMonth(null)}
           onSaved={handlePickerSaved}
+        />
+      )}
+
+      {showReportsPanel && (
+        <PhotoReportsPanel
+          projectId={selectedProjectId}
+          canEdit={canEditPhoto}
+          canExport={canExportPhoto}
+          reloadKey={reportsReloadKey}
+          onClose={() => setShowReportsPanel(false)}
+          onNew={() => {
+            setShowReportsPanel(false);
+            setReportEditor({ report: null, initialPhotoIds: [] });
+          }}
+          onEdit={(report) => {
+            setShowReportsPanel(false);
+            setReportEditor({ report, initialPhotoIds: [] });
+          }}
+          onOpen={(report) => {
+            setShowReportsPanel(false);
+            openSavedReport(report);
+          }}
+        />
+      )}
+
+      {reportEditor && (
+        <PhotoReportEditor
+          photos={photos}
+          projects={projects}
+          report={reportEditor.report}
+          initialPhotoIds={reportEditor.initialPhotoIds}
+          defaultProjectId={selectedProjectId}
+          onClose={() => setReportEditor(null)}
+          onSaved={handleReportSaved}
+        />
+      )}
+
+      {openedReport && (
+        <PhotoReportModal
+          key={`report-${openedReport.report.id}`}
+          isOpen
+          onClose={() => setOpenedReport(null)}
+          photos={openedReport.photos}
+          projects={projects}
+          selectedProjectId={String(openedReport.report.project_id)}
+          yearFilter={String(openedReport.report.report_date).slice(0, 4)}
+          monthFilter={String(openedReport.report.report_date).slice(5, 7)}
+          customReport={openedReport.report}
         />
       )}
 
