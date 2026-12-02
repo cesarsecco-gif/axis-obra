@@ -235,7 +235,10 @@ export default function PhotoReportModal({
   // Compute smart default for the line right below the banner divider
   const defaultSubheaderLine = useMemo(() => {
     if (customReport) {
-      return `${String(customReport.title || '').toUpperCase()} — DATA: ${formatDateBR(customReport.report_date)}`;
+      const when = customReport.period_start
+        ? `PERÍODO: ${formatDateBR(customReport.period_start)} A ${formatDateBR(customReport.report_date)}`
+        : `DATA: ${formatDateBR(customReport.report_date)}`;
+      return `${String(customReport.title || '').toUpperCase()} — ${when}`;
     }
     let periodoPart = 'PERÍODO: GERAL';
     if (monthFilter !== 'ALL' && yearFilter !== 'ALL') {
