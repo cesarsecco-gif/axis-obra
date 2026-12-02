@@ -322,6 +322,7 @@ function initDatabase() {
   ensureReportSettingsColumns();
   ensureRdoColumns();
   ensureRdoRecurringActivitiesTable();
+  ensurePhotoReportTables();
   ensureSignatoriesTable();
   ensureEmployeeColumns();
   ensureOccurrenceColumns();
@@ -746,7 +747,9 @@ function ensureRdoColumns() {
     // e avisos de folha finalizada que o usuário escolheu manter como está.
     ['photo_services', "TEXT DEFAULT '[]'"],
     ['auto_changes', "TEXT DEFAULT '[]'"],
-    ['updates_dismissed', "TEXT DEFAULT '[]'"]
+    ['updates_dismissed', "TEXT DEFAULT '[]'"],
+    // Laudos das fotos dos relatórios fotográficos ligados a esta folha (relatório com a data do dia)
+    ['report_laudos', "TEXT DEFAULT '[]'"]
   ];
   for (const [colName, colDef] of additions) {
     if (!cols.includes(colName)) {
@@ -776,6 +779,38 @@ function ensureRdoRecurringActivitiesTable() {
     );
     CREATE INDEX IF NOT EXISTS idx_rdo_recurring_activities_project
       ON rdo_recurring_activities(project_id, active);
+  `);
+}
+
+// Relatórios fotográficos avulsos: cada um tem título, data, fotos escolhidas (uma foto pode estar
+// em vários) e a folha RDO vinculada. O relatório do mês (fotos com ★) continua à parte.
+function ensurePhotoReportTables() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS photo_reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      report_date TEXT NOT NULL,
+      notes TEXT DEFAULT '',
+      rdo_id INTEGER,
+      created_by INTEGER,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      FOREIGN KEY (rdo_id) REFERENCES rdo_records(id) ON DELETE SET NULL,
+      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_photo_reports_project ON photo_reports(project_id, report_date);
+
+    CREATE TABLE IF NOT EXISTS photo_report_items (
+      report_id INTEGER NOT NULL,
+      photo_id INTEGER NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (report_id, photo_id),
+      FOREIGN KEY (report_id) REFERENCES photo_reports(id) ON DELETE CASCADE,
+      FOREIGN KEY (photo_id) REFERENCES photos(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_photo_report_items_photo ON photo_report_items(photo_id);
   `);
 }
 

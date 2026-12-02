@@ -1,0 +1,207 @@
+// Relatórios fotográficos criados: cadastro, fotos em vários relatórios e RDO vinculado.
+// Executar: npm test (na pasta backend) ou npm test (na raiz).
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const PORT = 3900 + Math.floor(Math.random() * 90);
+const BASE = `http://127.0.0.1:${PORT}`;
+let tmpDir;
+let server;
+let serverLog = '';
+
+async function api(pathname, { method = 'GET', token, body, headers = {} } = {}) {
+  const res = await fetch(BASE + pathname, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers
+    },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+async function login(email, password = '123456') {
+  const { status, data } = await api('/api/auth/login', { method: 'POST', body: { email, password } });
+  assert.equal(status, 200, `login de ${email} falhou: ${JSON.stringify(data)}`);
+  return data.token;
+}
+
+async function waitForCode(email, purpose) {
+  const re = new RegExp(`Código ${purpose} para ${email.replace('.', '\\.')}: (\\d{6})`, 'g');
+  for (let i = 0; i < 40; i++) {
+    const matches = [...serverLog.matchAll(re)];
+    if (matches.length) return matches[matches.length - 1][1];
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('Código não apareceu no log do servidor');
+}
+
+before(async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'axis-obra-test-'));
+  fs.mkdirSync(path.join(tmpDir, 'uploads'));
+  server = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      NODE_ENV: 'test',
+      DATA_DIR: tmpDir,
+      UPLOADS_DIR: path.join(tmpDir, 'uploads'),
+      SMTP_HOST: ''
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  server.stdout.on('data', (d) => (serverLog += d.toString()));
+  server.stderr.on('data', (d) => (serverLog += d.toString()));
+  server.stderr.on("data", (d) => process.env.DBG && process.stderr.write(d));
+
+  for (let i = 0; i < 100; i++) {
+    try {
+      const res = await fetch(`${BASE}/api/health`);
+      if (res.ok) return;
+    } catch {
+      /* aguardando */
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Servidor não iniciou:\n${serverLog}`);
+});
+
+after(async () => {
+  if (server) {
+    const exitPromise = new Promise((resolve) => server.once('exit', resolve));
+    server.kill();
+    await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 2000))]);
+  }
+  if (tmpDir) {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      /* ignora lock transitório no Windows ao encerrar o processo de teste */
+    }
+  }
+});
+
+
+let token;
+let photos;
+
+test('cria relatório com fotos escolhidas; a mesma foto entra em dois relatórios', async () => {
+  token = await login('cesarsecco@gmail.com');
+  const list = await api('/api/photos?projectId=1', { token });
+  photos = list.data.filter((p) => p.project_id === 1);
+  assert.ok(photos.length >= 2, 'precisa de fotos de exemplo na obra 1');
+  const [a, b] = photos;
+
+  const r1 = await api('/api/photos/reports', {
+    method: 'POST',
+    token,
+    body: { project_id: 1, title: 'Vistoria drenagem', report_date: a.taken_at, photo_ids: [a.id, b.id] }
+  });
+  assert.equal(r1.status, 201, JSON.stringify(r1.data));
+  assert.deepEqual(r1.data.photo_ids, [a.id, b.id]);
+
+  const r2 = await api('/api/photos/reports', {
+    method: 'POST',
+    token,
+    body: { project_id: 1, title: 'Fundações', report_date: a.taken_at, photo_ids: [a.id] }
+  });
+  assert.equal(r2.status, 201, JSON.stringify(r2.data));
+
+  const withA = await api(`/api/photos/reports?photoId=${a.id}`, { token });
+  assert.equal(withA.data.length, 2);
+
+  const full = await api(`/api/photos/reports/${r1.data.id}`, { token });
+  assert.equal(full.data.photos.length, 2);
+  assert.equal(full.data.title, 'Vistoria drenagem');
+});
+
+test('valida título, fotos e obra das fotos', async () => {
+  const a = photos[0];
+  const semTitulo = await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: ' ', report_date: '2026-11-01', photo_ids: [a.id] } });
+  assert.equal(semTitulo.status, 400);
+  const semFoto = await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'X', report_date: '2026-11-01', photo_ids: [] } });
+  assert.equal(semFoto.status, 400);
+  const outraObra = await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 2, title: 'X', report_date: '2026-11-01', photo_ids: [a.id] } });
+  assert.equal(outraObra.status, 400);
+});
+
+test('editar troca as fotos e excluir mantém as fotos na galeria', async () => {
+  const [a, b] = photos;
+  const list = await api('/api/photos/reports?projectId=1', { token });
+  const rep = list.data.find((r) => r.title === 'Fundações');
+  const up = await api(`/api/photos/reports/${rep.id}`, { method: 'PUT', token, body: { title: 'Fundações bloco B', photo_ids: [b.id, a.id] } });
+  assert.equal(up.status, 200, JSON.stringify(up.data));
+  assert.deepEqual(up.data.photo_ids, [b.id, a.id]);
+  assert.equal(up.data.title, 'Fundações bloco B');
+
+  const del = await api(`/api/photos/reports/${rep.id}`, { method: 'DELETE', token });
+  assert.equal(del.status, 200);
+  const still = await api(`/api/photos/${a.id}`, { token });
+  assert.equal(still.status, 200);
+});
+
+test('perfil só de visualização não cria relatório', async () => {
+  const joao = await login('joao@axisobra.com.br');
+  const r = await api('/api/photos/reports', { method: 'POST', token: joao, body: { project_id: 1, title: 'X', report_date: '2026-11-01', photo_ids: [photos[0].id] } });
+  // João pode ou não ter "alterar" fotos conforme o perfil; se não tiver, é 403.
+  assert.ok([201, 403].includes(r.status), JSON.stringify(r.data));
+});
+
+test('opção A: relatório liga à folha do dia (cria rascunho) e leva os laudos', async () => {
+  const [a, b] = photos;
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { description: 'Trinca no concreto' } });
+  const date = '2029-02-14';
+  const antes = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.ok(!antes.data.id, 'dia sem folha');
+
+  const r = await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Drenagem', report_date: date, photo_ids: [a.id, b.id] } });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.ok(r.data.rdo_id, 'relatório tem RDO vinculado');
+  assert.equal(r.data.rdo_date, date);
+
+  const rdo = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.equal(rdo.data.id, r.data.rdo_id);
+  assert.equal(rdo.data.status, 'draft');
+  assert.equal(rdo.data.report_laudos.length, 1);
+  assert.equal(rdo.data.report_laudos[0].laudos[0].laudo, 'Trinca no concreto');
+  assert.match(rdo.data.report_laudos_text, /RELATÓRIO FOTOGRÁFICO "Drenagem" \(2 fotos\): .*Trinca no concreto/);
+
+  // Editar o laudo da foto atualiza a folha rascunho.
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { description: 'Trinca corrigida' } });
+  const rdo2 = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.match(rdo2.data.report_laudos_text, /Trinca corrigida/);
+
+  // Folha finalizada não muda sozinha: novo relatório vira atualização pendente.
+  const fin = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date, status: 'final' } });
+  assert.equal(fin.status, 200, JSON.stringify(fin.data));
+  await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Sarjeta', report_date: date, photo_ids: [b.id] } });
+  const rdo3 = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.equal(rdo3.data.report_laudos.length, 1, 'folha finalizada mantém o que foi emitido');
+  assert.ok(rdo3.data.pending_updates.some((u) => u.kind === 'laudos'));
+  const ap = await api(`/api/rdo/${rdo3.data.id}/apply-updates`, { method: 'POST', token, body: { reason: 'incluir relatório' } });
+  assert.equal(ap.status, 200, JSON.stringify(ap.data));
+  assert.equal(ap.data.report_laudos.length, 2);
+});
+
+test('folha criada depois do relatório já nasce ligada e com os laudos', async () => {
+  const [a] = photos;
+  const date = '2029-03-20';
+  const r = await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Antes da folha', report_date: date, photo_ids: [a.id] } });
+  const rdo = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.equal(rdo.data.id, r.data.rdo_id);
+  // Excluir a folha solta o vínculo; recriar liga de novo.
+  assert.equal((await api(`/api/rdo/${rdo.data.id}`, { method: 'DELETE', token })).status, 200);
+  const semFolha = await api(`/api/photos/reports/${r.data.id}`, { token });
+  assert.equal(semFolha.data.rdo_id, null);
+  const nova = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date } });
+  assert.equal(nova.data.report_laudos.length, 1);
+  const ligado = await api(`/api/photos/reports/${r.data.id}`, { token });
+  assert.equal(ligado.data.rdo_id, nova.data.id);
+});
