@@ -108,7 +108,7 @@ const MONTH_NAMES = [
 const FIELD_DESTINATIONS = {
   title: 'Vai para: relatório fotográfico (Serviço), carimbo da foto e lista de serviços do RDO do dia.',
   location: 'Vai para: relatório fotográfico (Local) e carimbo da foto. Em branco, o relatório imprime "Canteiro".',
-  description: 'Vai para: relatório fotográfico, logo após o título. Não aparece no RDO.'
+  description: 'Vai para: RDO do dia de cada relatório fotográfico criado com esta foto (observações) e relatório fotográfico, logo após o título.'
 };
 
 function FieldHint({ children }) {

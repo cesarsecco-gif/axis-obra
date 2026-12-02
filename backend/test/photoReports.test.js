@@ -153,3 +153,55 @@ test('perfil só de visualização não cria relatório', async () => {
   // João pode ou não ter "alterar" fotos conforme o perfil; se não tiver, é 403.
   assert.ok([201, 403].includes(r.status), JSON.stringify(r.data));
 });
+
+test('opção A: relatório liga à folha do dia (cria rascunho) e leva os laudos', async () => {
+  const [a, b] = photos;
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { description: 'Trinca no concreto' } });
+  const date = '2029-02-14';
+  const antes = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.ok(!antes.data.id, 'dia sem folha');
+
+  const r = await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Drenagem', report_date: date, photo_ids: [a.id, b.id] } });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.ok(r.data.rdo_id, 'relatório tem RDO vinculado');
+  assert.equal(r.data.rdo_date, date);
+
+  const rdo = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.equal(rdo.data.id, r.data.rdo_id);
+  assert.equal(rdo.data.status, 'draft');
+  assert.equal(rdo.data.report_laudos.length, 1);
+  assert.equal(rdo.data.report_laudos[0].laudos[0].laudo, 'Trinca no concreto');
+  assert.match(rdo.data.report_laudos_text, /RELATÓRIO FOTOGRÁFICO "Drenagem" \(2 fotos\): .*Trinca no concreto/);
+
+  // Editar o laudo da foto atualiza a folha rascunho.
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { description: 'Trinca corrigida' } });
+  const rdo2 = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.match(rdo2.data.report_laudos_text, /Trinca corrigida/);
+
+  // Folha finalizada não muda sozinha: novo relatório vira atualização pendente.
+  const fin = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date, status: 'final' } });
+  assert.equal(fin.status, 200, JSON.stringify(fin.data));
+  await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Sarjeta', report_date: date, photo_ids: [b.id] } });
+  const rdo3 = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.equal(rdo3.data.report_laudos.length, 1, 'folha finalizada mantém o que foi emitido');
+  assert.ok(rdo3.data.pending_updates.some((u) => u.kind === 'laudos'));
+  const ap = await api(`/api/rdo/${rdo3.data.id}/apply-updates`, { method: 'POST', token, body: { reason: 'incluir relatório' } });
+  assert.equal(ap.status, 200, JSON.stringify(ap.data));
+  assert.equal(ap.data.report_laudos.length, 2);
+});
+
+test('folha criada depois do relatório já nasce ligada e com os laudos', async () => {
+  const [a] = photos;
+  const date = '2029-03-20';
+  const r = await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Antes da folha', report_date: date, photo_ids: [a.id] } });
+  const rdo = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.equal(rdo.data.id, r.data.rdo_id);
+  // Excluir a folha solta o vínculo; recriar liga de novo.
+  assert.equal((await api(`/api/rdo/${rdo.data.id}`, { method: 'DELETE', token })).status, 200);
+  const semFolha = await api(`/api/photos/reports/${r.data.id}`, { token });
+  assert.equal(semFolha.data.rdo_id, null);
+  const nova = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date } });
+  assert.equal(nova.data.report_laudos.length, 1);
+  const ligado = await api(`/api/photos/reports/${r.data.id}`, { token });
+  assert.equal(ligado.data.rdo_id, nova.data.id);
+});

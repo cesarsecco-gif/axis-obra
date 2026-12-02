@@ -2,6 +2,20 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 48,
+      "data": "2026-12-02",
+      "modulos": [
+        "fotos",
+        "rdo"
+      ],
+      "novidades": [
+        "Relatórios fotográficos criados: além do relatório do mês (fotos com ★), agora dá para criar quantos relatórios quiser, cada um com título, data e as fotos escolhidas; uma mesma foto pode estar em mais de um relatório",
+        "Na galeria: botão \"Relatórios criados\" (lista, gerar PDF/Excel, editar e excluir) e, no modo de seleção, \"Criar relatório\" com as fotos marcadas",
+        "Cada relatório fica vinculado à folha RDO do dia da data dele (se a folha não existir, é criada como rascunho); os laudos das fotos do relatório saem nas observações da contratada dessa folha",
+        "Folha finalizada não muda sozinha: novo relatório ou laudo alterado aparece como atualização disponível na folha; mês fechado continua como foi emitido"
+      ]
+    },
+    {
       "pr": 47,
       "data": "2026-11-25",
       "modulos": [

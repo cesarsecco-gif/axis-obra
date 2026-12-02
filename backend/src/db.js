@@ -747,7 +747,9 @@ function ensureRdoColumns() {
     // e avisos de folha finalizada que o usuário escolheu manter como está.
     ['photo_services', "TEXT DEFAULT '[]'"],
     ['auto_changes', "TEXT DEFAULT '[]'"],
-    ['updates_dismissed', "TEXT DEFAULT '[]'"]
+    ['updates_dismissed', "TEXT DEFAULT '[]'"],
+    // Laudos das fotos dos relatórios fotográficos ligados a esta folha (relatório com a data do dia)
+    ['report_laudos', "TEXT DEFAULT '[]'"]
   ];
   for (const [colName, colDef] of additions) {
     if (!cols.includes(colName)) {

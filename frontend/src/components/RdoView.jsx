@@ -34,6 +34,7 @@ import RdoBatchConfirmModal from './RdoBatchConfirmModal';
 import MonthClosingModal from './MonthClosingModal';
 import RecurringRdoActivitiesModal from './RecurringRdoActivitiesModal';
 import { createLatestGate } from '../lib/latestGate';
+import { parseReportLaudos, reportLaudosText } from '../lib/reportLaudos';
 
 const WEEKDAYS = [
   { key: 0, label: 'DOM' },
@@ -1258,7 +1259,11 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             }`
           : '';
       const activeLines = idleLine ? [idleLine] : lines.length > 0 ? lines : Array(12).fill('');
-      const contractorNotesText = [stoppageNote(rdo), rdo.contractor_notes || ''].filter(Boolean).join(' ');
+      const laudosHtml = reportLaudosText(rdo.report_laudos)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      const contractorNotesText = [stoppageNote(rdo), rdo.contractor_notes || '', laudosHtml].filter(Boolean).join(' ');
       const emissionTag = rdo.month_closure
         ? `EMISSÃO ${monthLabel(rdo.month_closure.month)} · REV. ${String(rdo.month_closure.revision).padStart(2, '0')} - `
         : '';
@@ -1971,7 +1976,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
           rdo.work_force_sufficient ? 'SIM' : 'NÃO',
           rdo.representative_present ? 'SIM' : 'NÃO',
           `"${lineStr}"`,
-          `"${String(rdo.contractor_notes || '').replace(/"/g, '""')}"`,
+          `"${[rdo.contractor_notes || '', reportLaudosText(rdo.report_laudos)].filter(Boolean).join(' ').replace(/"/g, '""')}"`,
           `"${String(rdo.supervisor_notes || '').replace(/"/g, '""')}"`,
           `"${String(rdo.fiscal_notes || '').replace(/"/g, '""')}"`
         ];
@@ -3168,6 +3173,14 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                 placeholder="Ex: Serviços complementares, paralisações por chuva ou motivo do dia sem fotos..."
                 className="w-full text-xs font-medium outline-none bg-transparent resize-y disabled:text-slate-900"
               />
+              {parseReportLaudos(rdoData.report_laudos).length > 0 && (
+                <div className="border-t border-dashed border-slate-300 pt-1.5 text-xs text-slate-800">
+                  <span className="block text-[10px] font-bold text-indigo-700">
+                    Dos relatórios fotográficos deste dia (sai impresso logo após as observações; o laudo se edita na foto):
+                  </span>
+                  {reportLaudosText(rdoData.report_laudos)}
+                </div>
+              )}
             </div>
 
             {/* Observações da Supervisora */}

@@ -2890,9 +2890,146 @@ app.delete('/api/photos/reports/:id', authenticate, (req, res) => {
   res.json({ success: true });
 });
 
-// Vínculo relatório ↔ RDO (definido na próxima etapa).
-function linkPhotoReportRdo() {}
-function unlinkPhotoReportRdo() {}
+// ----------------------------------------------------------------------------
+// VÍNCULO RELATÓRIO FOTOGRÁFICO ↔ RDO (opção A, aprovada em 2026-12-02)
+// O relatório se liga à folha diária da data dele (cria rascunho se não existir).
+// Os laudos das fotos do relatório vão para essa folha (bloco "Relatórios fotográficos").
+// Folha finalizada não muda: a diferença aparece como atualização pendente. Mês fechado: nada muda.
+// ----------------------------------------------------------------------------
+
+// Laudos que a folha de (obra, data) deve mostrar: um item por relatório ligado a essa data.
+function reportLaudosFor(projectId, date) {
+  const reports = db
+    .prepare('SELECT id, title FROM photo_reports WHERE project_id = ? AND report_date = ? ORDER BY id ASC')
+    .all(Number(projectId), date);
+  const itemsStmt = db.prepare(
+    `SELECT ph.id, ph.title, ph.description, ph.taken_at FROM photo_report_items i JOIN photos ph ON ph.id = i.photo_id
+     WHERE i.report_id = ? ORDER BY i.position ASC, ph.taken_at ASC, ph.id ASC`
+  );
+  return reports.map((r) => {
+    const photos = itemsStmt.all(r.id);
+    return {
+      report_id: r.id,
+      title: r.title,
+      photo_count: photos.length,
+      laudos: photos
+        .filter((ph) => String(ph.description || '').trim())
+        .map((ph) => ({ photo_id: ph.id, title: String(ph.title || '').trim(), laudo: String(ph.description || '').trim(), date: ph.taken_at }))
+    };
+  });
+}
+
+const parseReportLaudos = (raw) => (Array.isArray(raw) ? raw : parseJsonList(raw));
+const laudosSignature = (list) => JSON.stringify(parseReportLaudos(list));
+
+// Texto que vai para o papel (observações da folha).
+function reportLaudosText(list) {
+  return parseReportLaudos(list)
+    .map((r) => {
+      const head = `RELATÓRIO FOTOGRÁFICO "${r.title}" (${r.photo_count} foto${r.photo_count === 1 ? '' : 's'})`;
+      if (!r.laudos || !r.laudos.length) return `${head}.`;
+      return `${head}: ${r.laudos.map((l) => (l.title ? `${l.title}: ${l.laudo}` : l.laudo)).join('; ')}.`;
+    })
+    .join(' ');
+}
+
+// Cria a folha do dia como rascunho, com os mesmos padrões da geração em lote.
+function createDraftRdoForDate(pid, date, user) {
+  const settings = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
+  const project = db.prepare('SELECT id, code FROM projects WHERE id = ?').get(pid);
+  const services = photoServicesFor(pid, date);
+  const dayDefaults = holidayDefaults(date);
+  const info = db
+    .prepare(
+      `INSERT INTO rdo_records (
+        project_id, user_id, folio_number, rdo_date, weather_condition, work_code,
+        work_force_count, work_force_sufficient, representative_engineer, representative_present,
+        contractor_notes, supervisor_notes, fiscal_notes, services_developed, recurring_suggestions, status, updated_at,
+        day_status, stoppage_reason, stoppage_detail, photo_services
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 1, '', ?, '', ?, ?, 'draft', CURRENT_TIMESTAMP, ?, ?, ?, ?)`
+    )
+    .run(
+      pid,
+      user?.id || null,
+      folioForDate(pid, date),
+      date,
+      suggestWeatherFromPluviometry(getDayPluviometry(pid, date), 'BOM'),
+      project?.code || settings.contract_number || '',
+      dayDefaults.day_status === 'PARALISADO' ? 0 : countActiveEmployees(pid, date),
+      signatoriesAt(pid, date).REPRESENTATIVE || settings.contractor_representative || '',
+      settings.regional_superintendency || 'DER/PR SUPERINTENDÊNCIA REGIONAL NOROESTE',
+      JSON.stringify(services),
+      JSON.stringify(recurringActivitiesForDate(pid, date)),
+      dayDefaults.day_status,
+      dayDefaults.stoppage_reason,
+      dayDefaults.stoppage_detail,
+      JSON.stringify(services)
+    );
+  renumberRdoMonth(pid, monthOf(date));
+  const id = Number(info.lastInsertRowid);
+  logRdoHistory(id, user, 'CRIADO', 'Folha criada pelo relatório fotográfico');
+  return id;
+}
+
+// Folha rascunho: grava os laudos atuais e registra a mudança. Finalizada/mês fechado: não mexe.
+function syncRdoReportLaudos(projectId, date) {
+  if (!projectId || !date) return;
+  const pid = Number(projectId);
+  if (getActiveClosure(pid, monthOf(date))) return;
+  const rdo = db.prepare("SELECT * FROM rdo_records WHERE project_id = ? AND rdo_date = ? AND status <> 'final'").get(pid, date);
+  if (!rdo) return;
+  const current = reportLaudosFor(pid, date);
+  if (laudosSignature(current) === laudosSignature(rdo.report_laudos)) return;
+  const before = new Map(parseReportLaudos(rdo.report_laudos).map((r) => [r.report_id, r]));
+  const changes = current
+    .filter((r) => JSON.stringify(before.get(r.report_id)) !== JSON.stringify(r))
+    .map((r) => ({ kind: 'laudos', text: `Laudos do relatório fotográfico "${r.title}" atualizados` }));
+  const nowIds = new Set(current.map((r) => r.report_id));
+  for (const [id, r] of before) {
+    if (!nowIds.has(id)) changes.push({ kind: 'laudos', text: `Relatório fotográfico "${r.title}" saiu desta folha` });
+  }
+  db.prepare('UPDATE rdo_records SET report_laudos = ? WHERE id = ?').run(JSON.stringify(current), rdo.id);
+  recordAutoChange(rdo, changes);
+}
+
+// Liga o relatório à folha da data dele (criando o rascunho se preciso) e atualiza os laudos.
+function linkPhotoReportRdo(reportId, user, previous = null) {
+  const report = db.prepare('SELECT * FROM photo_reports WHERE id = ?').get(Number(reportId));
+  if (!report) return;
+  const pid = Number(report.project_id);
+  const date = report.report_date;
+  let rdo = db.prepare('SELECT id FROM rdo_records WHERE project_id = ? AND rdo_date = ?').get(pid, date);
+  if (!rdo && !getActiveClosure(pid, monthOf(date))) rdo = { id: createDraftRdoForDate(pid, date, user) };
+  db.prepare('UPDATE photo_reports SET rdo_id = ? WHERE id = ?').run(rdo ? rdo.id : null, report.id);
+  syncRdoReportLaudos(pid, date);
+  if (previous && previous.report_date !== date) syncRdoReportLaudos(previous.project_id, previous.report_date);
+}
+
+// Folha nova numa data que já tem relatórios fotográficos: liga os relatórios e já nasce com os laudos.
+function attachReportsToNewRdo(pid, date) {
+  const row = db.prepare('SELECT id FROM rdo_records WHERE project_id = ? AND rdo_date = ?').get(Number(pid), date);
+  if (!row) return;
+  db.prepare('UPDATE photo_reports SET rdo_id = ? WHERE project_id = ? AND report_date = ?').run(row.id, Number(pid), date);
+  db.prepare('UPDATE rdo_records SET report_laudos = ? WHERE id = ?').run(JSON.stringify(reportLaudosFor(pid, date)), row.id);
+}
+
+function unlinkPhotoReportRdo(report) {
+  if (report) syncRdoReportLaudos(report.project_id, report.report_date);
+}
+
+// Foto mudou (laudo, título) ou saiu: atualiza as folhas dos relatórios em que ela está.
+function syncReportsOfPhoto(photoId, extraDates = []) {
+  const rows = db
+    .prepare('SELECT DISTINCT r.project_id, r.report_date FROM photo_reports r JOIN photo_report_items i ON i.report_id = r.id WHERE i.photo_id = ?')
+    .all(Number(photoId));
+  const seen = new Set();
+  [...rows, ...extraDates].forEach((r) => {
+    const key = `${r.project_id}|${r.report_date}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    syncRdoReportLaudos(r.project_id, r.report_date);
+  });
+}
 
 const PHOTO_SELECT = `
   SELECT ph.*, p.name as project_name, p.code as project_code, u.name as author_name
@@ -3139,6 +3276,8 @@ app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
   if (updated && (updated.taken_at !== existing.taken_at || Number(updated.project_id) !== Number(existing.project_id))) {
     syncRdoFromPhotos(updated.project_id, updated.taken_at);
   }
+  // Laudo/título da foto vai para as folhas dos relatórios fotográficos em que ela está.
+  syncReportsOfPhoto(existing.id);
   res.json(withFileSize(updated));
 });
 
@@ -3166,9 +3305,13 @@ app.delete('/api/photos/:id', authenticate, (req, res) => {
     });
   }
 
+  const reportDays = db
+    .prepare('SELECT DISTINCT r.project_id, r.report_date FROM photo_reports r JOIN photo_report_items i ON i.report_id = r.id WHERE i.photo_id = ?')
+    .all(photoId);
   db.prepare('DELETE FROM photos WHERE id = ?').run(photoId);
   removeUnusedPhotoFile(existing.image_url);
   syncRdoFromPhotos(existing.project_id, existing.taken_at);
+  syncReportsOfPhoto(photoId, reportDays);
   res.json({ success: true });
 });
 
@@ -4609,6 +4752,20 @@ function pendingUpdatesFor(rdo) {
       });
     }
   }
+  // Relatórios fotográficos ligados ao dia mudaram depois da finalização (novo relatório, laudo editado...).
+  const laudosNow = reportLaudosFor(rdo.project_id, rdo.rdo_date);
+  if (laudosSignature(laudosNow) !== laudosSignature(rdo.report_laudos)) {
+    const hash = crypto.createHash('sha1').update(laudosSignature(laudosNow)).digest('hex').slice(0, 10);
+    const names = laudosNow.map((r) => `"${r.title}"`).join(', ');
+    items.push({
+      key: `laudos:${hash}`,
+      kind: 'laudos',
+      text: laudosNow.length
+        ? `Laudos dos relatórios fotográficos do dia mudaram (${names})`
+        : 'Os relatórios fotográficos deste dia foram retirados',
+      value: laudosNow
+    });
+  }
   // Movimentações registradas depois da finalização: a folha mantém a relação emitida e avisa.
   const frozen = parseResourcesSnapshot(rdo);
   if (frozen) {
@@ -4977,6 +5134,8 @@ const readRdo = (rdo) => {
   return {
     ...result,
     recurring_suggestions: parseRecurringSuggestions(result.recurring_suggestions),
+    report_laudos: parseReportLaudos(result.report_laudos),
+    report_laudos_text: reportLaudosText(result.report_laudos),
     auto_changes: open && result.status !== 'final' ? parseJsonList(rdo.auto_changes) : [],
     pending_updates: open ? pendingUpdatesFor(rdo) : []
   };
@@ -5604,7 +5763,10 @@ app.post('/api/rdo', authenticate, (req, res) => {
     const ignored = new Set([...parseIdList(existing?.recurring_ignored), ...parseIdList(req.body.recurring_ignored)]);
     db.prepare('UPDATE rdo_records SET recurring_ignored = ? WHERE project_id = ? AND rdo_date = ?').run(JSON.stringify([...ignored]), pid, rdo_date);
   }
-  if (!existing) renumberRdoMonth(pid, monthOf(rdo_date));
+  if (!existing) {
+    renumberRdoMonth(pid, monthOf(rdo_date));
+    attachReportsToNewRdo(pid, rdo_date);
+  }
   // Finalizar congela a relação de recursos do dia: mudanças posteriores no cadastro não alteram a folha.
   if (requestedStatus === 'final') {
     const row = db.prepare('SELECT id FROM rdo_records WHERE project_id = ? AND rdo_date = ?').get(pid, rdo_date);
@@ -5839,6 +6001,7 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
         JSON.stringify(servicesList)
       );
 
+      attachReportsToNewRdo(pid, date);
       created.push(date);
     }
     for (const month of new Set(created.map(monthOf))) renumberRdoMonth(pid, month);
@@ -5938,7 +6101,9 @@ app.post('/api/rdo/:id/apply-updates', authenticate, (req, res) => {
 
   const lines = parseServiceLines(rdo.services_developed);
   let weather = rdo.weather_condition;
+  let laudos = rdo.report_laudos || '[]';
   for (const item of items) {
+    if (item.kind === 'laudos') laudos = JSON.stringify(item.value);
     if (item.kind === 'servico') {
       const free = lines.findIndex((line) => !String(line || '').trim());
       if (free >= 0) lines[free] = item.value;
@@ -5951,9 +6116,9 @@ app.post('/api/rdo/:id/apply-updates', authenticate, (req, res) => {
   db.prepare(`
     UPDATE rdo_records
     SET status = 'draft', reopened_reason = ?, finalized_at = '', services_developed = ?, weather_condition = ?,
-        photo_services = ?, updated_at = CURRENT_TIMESTAMP
+        photo_services = ?, report_laudos = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
-  `).run(rdo.status === 'final' ? reason : rdo.reopened_reason || '', JSON.stringify(lines), weather, JSON.stringify(photoSv), rdo.id);
+  `).run(rdo.status === 'final' ? reason : rdo.reopened_reason || '', JSON.stringify(lines), weather, JSON.stringify(photoSv), laudos, rdo.id);
   if (rdo.status === 'final') logRdoHistory(rdo.id, req.user, 'REABERTO', reason);
   logRdoHistory(rdo.id, req.user, 'ATUALIZADO', items.map((item) => item.text).join(' · '));
   res.json(getRdoFull(rdo.project_id, rdo.rdo_date));
@@ -5969,17 +6134,18 @@ app.post('/api/rdo/refresh-month', authenticate, (req, res) => {
   const closedError = closedMonthError(pid, `${month}-01`);
   if (closedError) return res.status(409).json({ error: closedError });
   const before = new Map(
-    db.prepare('SELECT id, services_developed, weather_condition FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ?')
+    db.prepare('SELECT id, services_developed, weather_condition, report_laudos FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ?')
       .all(pid, month)
-      .map((r) => [r.id, `${r.services_developed}|${r.weather_condition}`])
+      .map((r) => [r.id, `${r.services_developed}|${r.weather_condition}|${r.report_laudos}`])
   );
   const rows = db.prepare('SELECT * FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ? ORDER BY rdo_date').all(pid, month);
   for (const r of rows) {
     syncRdoFromPhotos(pid, r.rdo_date);
     syncRdoWeather(pid, r.rdo_date);
+    syncRdoReportLaudos(pid, r.rdo_date);
   }
   const after = db.prepare('SELECT * FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ?').all(pid, month);
-  const updated = after.filter((r) => before.get(r.id) !== `${r.services_developed}|${r.weather_condition}`).length;
+  const updated = after.filter((r) => before.get(r.id) !== `${r.services_developed}|${r.weather_condition}|${r.report_laudos}`).length;
   const finalWithUpdates = after.filter((r) => pendingUpdatesFor(r).length > 0).length;
   res.json({ checked: rows.length, updated, final_with_updates: finalWithUpdates });
 });
