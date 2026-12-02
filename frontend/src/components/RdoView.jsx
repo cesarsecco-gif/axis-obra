@@ -31,6 +31,7 @@ import { isFirstLoad, isRefreshing } from '../lib/loadState';
 import { countRdos, finalOfTotalLabel, draftLabel, isFinalRdo, inPeriod } from '../lib/rdoCounts';
 import { SkeletonBlock, LoadError, RefreshingBadge, EmptyState } from './LoadStates';
 import RdoBatchConfirmModal from './RdoBatchConfirmModal';
+import RdoMonthCalendar from './RdoMonthCalendar';
 import MonthClosingModal from './MonthClosingModal';
 import RecurringRdoActivitiesModal from './RecurringRdoActivitiesModal';
 import { createLatestGate } from '../lib/latestGate';
@@ -2232,36 +2233,13 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
           {filteredRdos.length === 0 ? (
             <EmptyState>Nenhum RDO cadastrado nesta obra entre {brDate(fromDate)} e {brDate(toDate)}. Utilize as opções de criação abaixo.</EmptyState>
           ) : (
-            <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-1">
-              {filteredRdos.map((rec) => {
-                const isActive = rec.rdo_date === currentDate;
-                const isFinal = isFinalRdo(rec);
-                return (
-                  <button
-                    key={rec.id}
-                    type="button"
-                    onClick={() => setCurrentDate(rec.rdo_date)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 border ${
-                      isActive
-                        ? 'bg-amber-100 border-amber-500 text-slate-900 shadow-2xs ring-2 ring-amber-400/40'
-                        : isFinal
-                        ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-900'
-                        : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
-                    }`}
-                  >
-                    <span>{brDate(rec.rdo_date)}</span>
-                    <span className="text-[10px] opacity-75">• RDO nº {rec.folio_number}</span>
-                    <span
-                      className={`text-[9px] px-1 py-0.2 rounded font-black ${
-                        isFinal ? 'bg-emerald-200 text-emerald-800' : 'bg-amber-200 text-amber-800'
-                      }`}
-                    >
-                      {isFinal ? 'Finalizado' : 'Rascunho'}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <RdoMonthCalendar
+              rdos={filteredRdos}
+              fromDate={fromDate}
+              toDate={toDate}
+              currentDate={currentDate}
+              onSelectDate={setCurrentDate}
+            />
           )}
           </>
           )}
