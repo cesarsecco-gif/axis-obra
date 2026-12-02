@@ -812,6 +812,10 @@ function ensurePhotoReportTables() {
     );
     CREATE INDEX IF NOT EXISTS idx_photo_report_items_photo ON photo_report_items(photo_id);
   `);
+  // Relatório por período: period_start = data inicial; report_date = data final (folha RDO vinculada).
+  // Vazio = relatório de um dia só (report_date).
+  const cols = db.prepare('PRAGMA table_info(photo_reports)').all().map((c) => c.name);
+  if (!cols.includes('period_start')) db.exec("ALTER TABLE photo_reports ADD COLUMN period_start TEXT DEFAULT ''");
 }
 
 function ensureSignatoriesTable() {

@@ -1,9 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, FileText, X } from 'lucide-react';
-import { apiRequest } from '../api';
-import { isEvidence } from '../lib/photoUsage';
+import { apiRequest, formatDateBR } from '../api';
+import { USAGE_FILTERS, isEvidence, matchesUsage } from '../lib/photoUsage';
 import { operationalProjects } from '../lib/projectTree';
-import { monthKey, monthTitle } from './ReportPhotoPicker';
 
 const WEEKDAYS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 const dayLabel = (iso) => {
@@ -15,6 +14,12 @@ const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+
+// Foto dentro do dia ou do período (datas AAAA-MM-DD).
+export function inRange(takenAt, from, to) {
+  const d = String(takenAt || '').slice(0, 10);
+  return Boolean(d) && d >= from && d <= to;
+}
 
 // Agrupa as fotos por dia (ordem crescente), para a tela de escolha.
 export function groupByDay(photos) {
@@ -45,7 +50,12 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
     String(report?.project_id || firstSelected?.project_id || (obras.some((o) => String(o.id) === String(defaultProjectId)) ? defaultProjectId : obras[0]?.id || ''))
   );
   const [title, setTitle] = useState(report?.title || '');
-  const [reportDate, setReportDate] = useState(report?.report_date || defaultReportDate(photos, initialPhotoIds));
+  // Por data (um dia) ou por período (início e fim). A folha RDO vinculada é a da data (ou da data final).
+  const startDate = report?.report_date || defaultReportDate(photos, initialPhotoIds);
+  const [mode, setMode] = useState(report?.period_start ? 'PERIODO' : 'DATA');
+  const [reportDate, setReportDate] = useState(startDate);
+  const [periodStart, setPeriodStart] = useState(report?.period_start || `${startDate.slice(0, 8)}01`);
+  const [periodEnd, setPeriodEnd] = useState(startDate);
   const [selected, setSelected] = useState(() => {
     const ids = editing ? report.photo_ids || [] : initialPhotoIds;
     return Object.fromEntries(ids.map((id) => [id, true]));
@@ -54,20 +64,40 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  const obraPhotos = useMemo(() => (photos || []).filter((p) => String(p.project_id) === String(projectId)), [photos, projectId]);
-  const months = useMemo(() => {
-    const set = new Set(obraPhotos.map((p) => monthKey(p.taken_at)).filter((k) => /^\d{4}-\d{2}$/.test(k)));
-    return [...set].sort((a, b) => b.localeCompare(a));
-  }, [obraPhotos]);
-  const [month, setMonth] = useState(() => {
-    const k = monthKey(reportDate);
-    return k;
-  });
+  // Fotos da obra inteira, de qualquer etapa e origem (evidências de ocorrência incluídas), sem depender
+  // do filtro de etapa/obra aplicado na galeria. Enquanto carrega, usa as que a galeria já tem.
+  const [loaded, setLoaded] = useState({ projectId: null, list: [] });
+  const [loadError, setLoadError] = useState('');
+  useEffect(() => {
+    if (!projectId) return undefined;
+    let alive = true;
+    setLoadError('');
+    apiRequest(`/api/photos?projectId=${encodeURIComponent(projectId)}`)
+      .then((rows) => alive && setLoaded({ projectId: String(projectId), list: Array.isArray(rows) ? rows : [] }))
+      .catch((err) => alive && setLoadError(err.message));
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+  const obraPhotos = useMemo(() => {
+    const source = loaded.projectId === String(projectId) ? loaded.list : photos || [];
+    return source.filter((p) => String(p.project_id) === String(projectId));
+  }, [loaded, photos, projectId]);
+  const [usage, setUsage] = useState('ALL');
   const [onlyChosen, setOnlyChosen] = useState(false);
-  const activeMonth = months.includes(month) ? month : months[0] || '';
+  const from = mode === 'PERIODO' ? periodStart : reportDate;
+  const to = mode === 'PERIODO' ? periodEnd : reportDate;
+  const rangeError = !from || !to ? 'Informe a data.' : from > to ? 'A data inicial não pode ser depois da final.' : '';
 
-  const chosenPhotos = obraPhotos.filter((p) => selected[p.id]);
-  const visible = onlyChosen ? chosenPhotos : obraPhotos.filter((p) => monthKey(p.taken_at) === activeMonth);
+  // Só as fotos do dia ou do período entram (e aparecem para escolher).
+  const rangePhotos = useMemo(
+    () => (rangeError ? [] : obraPhotos.filter((p) => inRange(p.taken_at, from, to))),
+    [obraPhotos, from, to, rangeError]
+  );
+  const chosenPhotos = rangePhotos.filter((p) => selected[p.id]);
+  const visible = onlyChosen ? chosenPhotos : rangePhotos.filter((p) => matchesUsage(p, usage));
+  const evidenceCount = rangePhotos.filter(isEvidence).length;
+  const outside = obraPhotos.filter((p) => selected[p.id] && !rangePhotos.includes(p)).length;
   const days = useMemo(() => groupByDay(visible), [visible]);
 
   const setMany = (items, value) =>
@@ -98,10 +128,12 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
       return String(fa?.taken_at).localeCompare(String(fb?.taken_at)) || a - b;
     });
     if (!title.trim()) return setError('Dê um título ao relatório.');
+    if (rangeError) return setError(rangeError);
     if (!sortedIds.length) return setError('Escolha ao menos uma foto.');
     setSaving(true);
     try {
-      const body = JSON.stringify({ project_id: Number(projectId), title: title.trim(), report_date: reportDate, photo_ids: sortedIds });
+      const dates = mode === 'PERIODO' && from !== to ? { period_start: from, period_end: to } : { report_date: to, period_start: '', period_end: '' };
+      const body = JSON.stringify({ project_id: Number(projectId), title: title.trim(), ...dates, photo_ids: sortedIds });
       const saved = editing
         ? await apiRequest(`/api/photos/reports/${report.id}`, { method: 'PUT', body })
         : await apiRequest('/api/photos/reports', { method: 'POST', body });
@@ -138,7 +170,7 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
               <X className="w-5 h-5" />
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_160px] gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label htmlFor="pre-title" className="block text-xs font-semibold text-slate-700 mb-1">Título do relatório *</label>
               <input id="pre-title" className={input} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Ex.: Vistoria da drenagem km 12" maxLength={200} />
@@ -153,26 +185,62 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
                 ))}
               </select>
             </div>
-            <div>
-              <label htmlFor="pre-date" className="block text-xs font-semibold text-slate-700 mb-1">Data do relatório *</label>
-              <input id="pre-date" type="date" className={input} value={reportDate} onChange={(e) => setReportDate(e.target.value)} />
+          </div>
+          <div className="flex flex-wrap items-end gap-3">
+            <div role="radiogroup" aria-label="Relatório por data ou por período" className="inline-flex rounded-lg border border-slate-300 p-0.5 bg-slate-50">
+              {[
+                ['DATA', 'Por data'],
+                ['PERIODO', 'Por período']
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === id}
+                  onClick={() => setMode(id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold ${mode === id ? 'bg-indigo-600 text-white' : 'text-slate-700 hover:bg-white'}`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
+            {mode === 'DATA' ? (
+              <div>
+                <label htmlFor="pre-date" className="block text-xs font-semibold text-slate-700 mb-1">Data *</label>
+                <input id="pre-date" type="date" className={`${input} w-40`} value={reportDate} onChange={(e) => setReportDate(e.target.value)} />
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label htmlFor="pre-from" className="block text-xs font-semibold text-slate-700 mb-1">De *</label>
+                  <input id="pre-from" type="date" className={`${input} w-40`} value={periodStart} onChange={(e) => setPeriodStart(e.target.value)} />
+                </div>
+                <div>
+                  <label htmlFor="pre-to" className="block text-xs font-semibold text-slate-700 mb-1">Até *</label>
+                  <input id="pre-to" type="date" className={`${input} w-40`} value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} />
+                </div>
+              </>
+            )}
+            <p className="text-xs text-slate-500 pb-2">
+              {rangeError ? (
+                <span className="text-rose-600">{rangeError}</span>
+              ) : (
+                <>Laudos vão para a folha RDO de <b>{formatDateBR(to)}</b>.</>
+              )}
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="pre-month" className="sr-only">Mês</label>
+            <label htmlFor="pre-usage" className="sr-only">Finalidade</label>
             <select
-              id="pre-month"
-              value={activeMonth}
-              onChange={(e) => {
-                setMonth(e.target.value);
-                setOnlyChosen(false);
-              }}
-              disabled={onlyChosen || !months.length}
+              id="pre-usage"
+              value={usage}
+              onChange={(e) => setUsage(e.target.value)}
+              disabled={onlyChosen}
               className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm bg-white disabled:opacity-50"
             >
-              {months.map((k) => (
-                <option key={k} value={k}>
-                  {monthTitle(k)}
+              {USAGE_FILTERS.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.id === 'EVIDENCE' ? `${f.label} (${evidenceCount})` : f.label}
                 </option>
               ))}
             </select>
@@ -184,10 +252,10 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
             {!onlyChosen && (
               <>
                 <button type="button" className={btn} onClick={() => setMany(visible, true)}>
-                  Todas do mês
+                  Marcar todas
                 </button>
                 <button type="button" className={btn} onClick={() => setMany(visible, false)}>
-                  Nenhuma do mês
+                  Desmarcar
                 </button>
               </>
             )}
@@ -195,8 +263,20 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {loadError && <p className="text-xs text-rose-600">Não foi possível carregar todas as fotos da obra: {loadError}</p>}
+          {outside > 0 && (
+            <p className="text-xs text-amber-700">
+              {outside} foto(s) escolhida(s) antes ficam fora porque não são {mode === 'PERIODO' ? 'deste período' : 'desta data'}.
+            </p>
+          )}
           {days.length === 0 && (
-            <p className="text-sm text-slate-500 text-center py-10">{onlyChosen ? 'Nenhuma foto escolhida ainda.' : 'Nenhuma foto desta obra neste mês.'}</p>
+            <p className="text-sm text-slate-500 text-center py-10">
+              {onlyChosen
+                ? 'Nenhuma foto escolhida ainda.'
+                : usage === 'ALL'
+                  ? `Nenhuma foto desta obra ${mode === 'PERIODO' ? 'neste período' : 'nesta data'}.`
+                  : `Nenhuma foto com essa finalidade ${mode === 'PERIODO' ? 'neste período' : 'nesta data'}.`}
+            </p>
           )}
           {days.map(({ date, items }) => {
             const n = items.filter((p) => selected[p.id]).length;
@@ -234,7 +314,7 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
                         {ev && (
                           <span className="absolute bottom-6 right-1 inline-flex items-center gap-0.5 px-1 rounded bg-rose-600 text-white text-[9px] font-bold">
                             <AlertTriangle className="w-2.5 h-2.5" />
-                            Oc.
+                            {Array.isArray(p.occurrences) && p.occurrences.length ? `Oc. #${p.occurrences[0].id}` : 'Oc.'}
                           </span>
                         )}
                         <span className="block px-1 py-0.5 text-[10px] text-slate-700 truncate text-left bg-white">{p.title}</span>
