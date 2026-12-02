@@ -2788,6 +2788,19 @@ function savePhotoReportItems(reportId, photoIds) {
   photoIds.forEach((pid, idx) => ins.run(reportId, pid, idx));
 }
 
+// Executa fn dentro de uma transação (node:sqlite não tem transaction()).
+function inPhotoReportTx(fn) {
+  db.exec('BEGIN');
+  try {
+    const out = fn();
+    db.exec('COMMIT');
+    return out;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 app.get('/api/photos/reports', authenticate, (req, res) => {
   const accessible = req.accessibleProjectIds;
   if (!accessible.length) return res.json([]);
@@ -2833,7 +2846,7 @@ app.get('/api/photos/reports/:id', authenticate, (req, res) => {
 app.post('/api/photos/reports', authenticate, (req, res) => {
   const parsed = parsePhotoReportBody(req);
   if (parsed.error) return res.status(parsed.status || 400).json({ error: parsed.error });
-  const id = db.transaction(() => {
+  const id = inPhotoReportTx(() => {
     const info = db
       .prepare('INSERT INTO photo_reports (project_id, title, report_date, notes, created_by) VALUES (?, ?, ?, ?, ?)')
       .run(parsed.projectId, parsed.title, parsed.reportDate, parsed.notes, req.user.id || null);
@@ -2841,7 +2854,7 @@ app.post('/api/photos/reports', authenticate, (req, res) => {
     savePhotoReportItems(reportId, parsed.photoIds);
     linkPhotoReportRdo(reportId, req.user);
     return reportId;
-  })();
+  });
   const report = photoReportRow(id);
   res.status(201).json({ ...report, photo_ids: parsed.photoIds });
 });
@@ -2851,7 +2864,7 @@ app.put('/api/photos/reports/:id', authenticate, (req, res) => {
   if (!existing) return res.status(404).json({ error: 'Relatório fotográfico não encontrado.' });
   const parsed = parsePhotoReportBody(req, existing);
   if (parsed.error) return res.status(parsed.status || 400).json({ error: parsed.error });
-  db.transaction(() => {
+  inPhotoReportTx(() => {
     db.prepare("UPDATE photo_reports SET title = ?, report_date = ?, notes = ?, updated_at = datetime('now') WHERE id = ?").run(
       parsed.title,
       parsed.reportDate,
@@ -2860,7 +2873,7 @@ app.put('/api/photos/reports/:id', authenticate, (req, res) => {
     );
     if (parsed.photoIds) savePhotoReportItems(existing.id, parsed.photoIds);
     linkPhotoReportRdo(existing.id, req.user, existing);
-  })();
+  });
   const report = photoReportRow(existing.id);
   const photoIds = db.prepare('SELECT photo_id FROM photo_report_items WHERE report_id = ? ORDER BY position ASC').all(existing.id).map((x) => x.photo_id);
   res.json({ ...report, photo_ids: photoIds });
@@ -2870,10 +2883,10 @@ app.delete('/api/photos/reports/:id', authenticate, (req, res) => {
   const existing = db.prepare('SELECT * FROM photo_reports WHERE id = ?').get(Number(req.params.id));
   if (!existing) return res.status(404).json({ error: 'Relatório fotográfico não encontrado.' });
   if (!canUserAccessProject(req.user, existing.project_id)) return res.status(403).json({ error: 'Sem permissão.' });
-  db.transaction(() => {
+  inPhotoReportTx(() => {
     db.prepare('DELETE FROM photo_reports WHERE id = ?').run(existing.id);
     unlinkPhotoReportRdo(existing);
-  })();
+  });
   res.json({ success: true });
 });
 
