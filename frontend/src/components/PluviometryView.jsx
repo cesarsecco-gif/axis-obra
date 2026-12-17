@@ -1,3 +1,5 @@
+import { escapeHtml } from '../lib/resourceReports';
+import { afternoonRain, bulletinSummary } from '../lib/rainSummary';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   CloudRain,
@@ -175,7 +177,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
       night_weather: rec.night_weather || 'SEM_EXPEDIENTE',
       rainfall_mm: rec.rainfall_mm ?? 0,
       morning_mm: rec.morning_mm ?? 0,
-      afternoon_mm: rec.afternoon_mm ?? (rec.rainfall_mm || 0),
+      afternoon_mm: afternoonRain(rec),
       night_mm: rec.night_mm ?? 0,
       work_impact: rec.work_impact || 'SEM_IMPACTO',
       hours_lost: rec.hours_lost ?? 0,
@@ -284,6 +286,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
   }, [filteredRecords]);
 
   const analytics = useMemo(() => {
+    const summary = bulletinSummary(chronologicalRecords);
     const totalDays = chronologicalRecords.length;
     // Monthly view when "Todos os Meses" is selected and no custom date range is set
     const isMonthlyChart = monthFilter === 'ALL' && !dateFrom && !dateTo;
@@ -364,7 +367,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
       totalMm = cum;
     }
 
-    // 1. DISTRIBUIÇÃO DOS DIAS POR CLASSE DE CHUVA
+    // 1. DISTRIBUIÇÃO DOS BOLETINS POR CLASSE DE CHUVA
     const classes = [
       { key: 'NONE', label: 'Sem chuva', range: '0 mm', days: 0, mm: 0 },
       { key: 'LIGHT', label: 'Chuva fraca', range: '> 0 e < 10 mm', days: 0, mm: 0 },
@@ -394,7 +397,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
       pctMm: totalMm > 0 ? Math.round((c.mm / totalMm) * 100) : 0
     }));
 
-    // 2. TOP 5 DIAS MAIS CHUVOSOS
+    // 2. TOP 5 BOLETINS COM MAIS CHUVA
     const top5RainyDays = [...chronologicalRecords]
       .filter((r) => Number(r.rainfall_mm) > 0)
       .sort((a, b) => Number(b.rainfall_mm) - Number(a.rainfall_mm))
@@ -402,6 +405,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
       .map((r, idx) => ({
         rank: idx + 1,
         dateFormatted: formatDateBR(r.record_date),
+        project: r.project_code || r.project_name || '—',
         weekday: getWeekdayShort(r.record_date),
         mm: Number(r.rainfall_mm) || 0,
         rainClass: getRainClassLabel(r.rainfall_mm),
@@ -456,12 +460,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
     chronologicalRecords.forEach((r) => {
       const mVal = Number(r.morning_mm) || 0;
       const nVal = Number(r.night_mm) || 0;
-      const aVal =
-        Number(r.afternoon_mm) > 0
-          ? Number(r.afternoon_mm)
-          : mVal === 0 && nVal === 0
-          ? Number(r.rainfall_mm) || 0
-          : 0;
+      const aVal = afternoonRain(r);
       morningTotal = Number((morningTotal + mVal).toFixed(1));
       afternoonTotal = Number((afternoonTotal + aVal).toFixed(1));
       nightTotal = Number((nightTotal + nVal).toFixed(1));
@@ -492,6 +491,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
     const totalHoursLost = chronologicalRecords.reduce((acc, r) => acc + (Number(r.hours_lost) || 0), 0);
 
     return {
+      summary,
       totalDays,
       totalMm,
       isMonthlyChart,
@@ -755,7 +755,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
         (t) => `
         <tr>
           <td>${t.rank}</td>
-          <td>${t.dateFormatted}</td>
+          <td>${t.dateFormatted} — ${escapeHtml(t.project)}</td>
           <td>${t.weekday}</td>
           <td><strong>${formatNumBR(t.mm)}</strong></td>
           <td>${t.rainClass}</td>
@@ -797,14 +797,14 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
         (r, idx) => `
         <tr>
           <td>${idx + 1}</td>
-          <td>${formatDateBR(r.record_date)} (${getWeekdayShort(r.record_date)})</td>
+          <td>${formatDateBR(r.record_date)} (${getWeekdayShort(r.record_date)}) — ${escapeHtml(r.project_code || r.project_name || '—')}</td>
           <td>${r.morning_weather} (${formatNumBR(r.morning_mm)} mm)</td>
-          <td>${r.afternoon_weather} (${formatNumBR(r.afternoon_mm || r.rainfall_mm)} mm)</td>
+          <td>${r.afternoon_weather} (${formatNumBR(afternoonRain(r))} mm)</td>
           <td>${r.night_weather} (${formatNumBR(r.night_mm)} mm)</td>
           <td><strong>${formatNumBR(r.rainfall_mm)} mm</strong></td>
           <td>${getRainClassLabel(r.rainfall_mm)}</td>
           <td>${r.hours_lost || 0}h</td>
-          <td style="text-align:left;">${r.notes || r.station_name || ''}</td>
+          <td style="text-align:left;">${escapeHtml(r.notes || r.station_name || '')}</td>
         </tr>
       `
       )
@@ -853,11 +853,11 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
               <div>
                 <table>
                   <thead>
-                    <tr><th colspan="6" class="section-title">DISTRIBUIÇÃO DOS DIAS POR CLASSE DE CHUVA</th></tr>
+                    <tr><th colspan="6" class="section-title">DISTRIBUIÇÃO DOS BOLETINS POR CLASSE DE CHUVA</th></tr>
                     <tr>
                       <th class="col-hdr">Classe</th>
-                      <th class="col-hdr">Dias</th>
-                      <th class="col-hdr">% dias</th>
+                      <th class="col-hdr">Boletins</th>
+                      <th class="col-hdr">% boletins</th>
                       <th class="col-hdr">mm</th>
                       <th class="col-hdr">% mm</th>
                       <th class="col-hdr">Faixa</th>
@@ -880,10 +880,10 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
               <div>
                 <table>
                   <thead>
-                    <tr><th colspan="6" class="section-title">TOP 5 DIAS MAIS CHUVOSOS (filtro)</th></tr>
+                    <tr><th colspan="6" class="section-title">TOP 5 BOLETINS COM MAIS CHUVA (filtro)</th></tr>
                     <tr>
                       <th class="col-hdr">#</th>
-                      <th class="col-hdr">Data</th>
+                      <th class="col-hdr">Data / Obra</th>
                       <th class="col-hdr">Dia</th>
                       <th class="col-hdr">mm</th>
                       <th class="col-hdr">Classe</th>
@@ -891,7 +891,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                     </tr>
                   </thead>
                   <tbody>
-                    ${top5RowsHtml || '<tr><td colspan="6">Sem dias chuvosos no filtro</td></tr>'}
+                    ${top5RowsHtml || '<tr><td colspan="6">Sem boletins com chuva no filtro</td></tr>'}
                   </tbody>
                 </table>
               </div>
@@ -905,8 +905,8 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                     <tr>
                       <th class="col-hdr">Semana</th>
                       <th class="col-hdr">mm</th>
-                      <th class="col-hdr">Dias chuva</th>
-                      <th class="col-hdr">Dias impr.</th>
+                      <th class="col-hdr">Boletins com chuva</th>
+                      <th class="col-hdr">Boletins impr.</th>
                       <th class="col-hdr">Produção (t)</th>
                       <th class="col-hdr">Período</th>
                     </tr>
@@ -947,10 +947,10 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
 
             <table style="margin-top:8px;">
               <thead>
-                <tr><th colspan="9" class="section-title">REGISTROS DIÁRIOS DETALHADOS DO PERÍODO (${chronologicalRecords.length} DIAS)</th></tr>
+                <tr><th colspan="9" class="section-title">REGISTROS DIÁRIOS DETALHADOS DO PERÍODO (${analytics.summary})</th></tr>
                 <tr>
                   <th class="col-hdr">#</th>
-                  <th class="col-hdr">Data</th>
+                  <th class="col-hdr">Data / Obra</th>
                   <th class="col-hdr">Manhã</th>
                   <th class="col-hdr">Tarde</th>
                   <th class="col-hdr">Noite</th>
@@ -1003,7 +1003,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
         (t) => `
         <tr>
           <td style="text-align:center;">${t.rank}</td>
-          <td style="text-align:center;">${t.dateFormatted}</td>
+          <td style="text-align:center;">${t.dateFormatted} — ${escapeHtml(t.project)}</td>
           <td style="text-align:center;">${t.weekday}</td>
           <td style="text-align:right; font-weight:bold;">${formatNumBR(t.mm)}</td>
           <td style="text-align:center;">${t.rainClass}</td>
@@ -1043,16 +1043,16 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
         <tr>
           <td style="text-align:center;">${formatDateBR(r.record_date)}</td>
           <td style="text-align:center;">${getWeekdayShort(r.record_date)}</td>
-          <td style="text-align:center;">${r.project_code || ''} — ${r.project_name || ''}</td>
+          <td style="text-align:center;">${escapeHtml(r.project_code || '')} — ${escapeHtml(r.project_name || '')}</td>
           <td style="text-align:right;">${formatNumBR(r.morning_mm)}</td>
-          <td style="text-align:right;">${formatNumBR(r.afternoon_mm || r.rainfall_mm)}</td>
+          <td style="text-align:right;">${formatNumBR(afternoonRain(r))}</td>
           <td style="text-align:right;">${formatNumBR(r.night_mm)}</td>
           <td style="text-align:right; font-weight:bold;">${formatNumBR(r.rainfall_mm)}</td>
           <td style="text-align:center;">${getRainClassLabel(r.rainfall_mm)}</td>
           <td style="text-align:center;">${r.hours_lost || 0}</td>
           <td style="text-align:center;">${r.production_tons || 0}</td>
-          <td>${r.station_name || 'INMET'}</td>
-          <td>${r.notes || ''}</td>
+          <td>${escapeHtml(r.station_name || 'INMET')}</td>
+          <td>${escapeHtml(r.notes || '')}</td>
         </tr>`
       )
       .join('');
@@ -1064,9 +1064,9 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
           <h3>RELATÓRIO ANALÍTICO DE PLUVIOMETRIA — AXIS OBRA</h3>
 
           <table border="1" style="border-collapse:collapse; margin-bottom:16px;">
-            <tr style="background:#1e3a5f; color:#fff; font-weight:bold;"><td colspan="6">DISTRIBUIÇÃO DOS DIAS POR CLASSE DE CHUVA</td></tr>
+            <tr style="background:#1e3a5f; color:#fff; font-weight:bold;"><td colspan="6">DISTRIBUIÇÃO DOS BOLETINS POR CLASSE DE CHUVA</td></tr>
             <tr style="background:#dbeafe; font-weight:bold;">
-              <th>Classe</th><th>Dias</th><th>% dias</th><th>mm</th><th>% mm</th><th>Faixa</th>
+              <th>Classe</th><th>Boletins</th><th>% boletins</th><th>mm</th><th>% mm</th><th>Faixa</th>
             </tr>
             ${classRows}
             <tr style="font-weight:bold; background:#f1f5f9;">
@@ -1075,9 +1075,9 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
           </table>
 
           <table border="1" style="border-collapse:collapse; margin-bottom:16px;">
-            <tr style="background:#1e3a5f; color:#fff; font-weight:bold;"><td colspan="6">TOP 5 DIAS MAIS CHUVOSOS (filtro)</td></tr>
+            <tr style="background:#1e3a5f; color:#fff; font-weight:bold;"><td colspan="6">TOP 5 BOLETINS COM MAIS CHUVA (filtro)</td></tr>
             <tr style="background:#dbeafe; font-weight:bold;">
-              <th>#</th><th>Data</th><th>Dia</th><th>mm</th><th>Classe</th><th>Prod. (t)</th>
+              <th>#</th><th>Data / Obra</th><th>Dia</th><th>mm</th><th>Classe</th><th>Prod. (t)</th>
             </tr>
             ${top5Rows}
           </table>
@@ -1085,7 +1085,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
           <table border="1" style="border-collapse:collapse; margin-bottom:16px;">
             <tr style="background:#1e3a5f; color:#fff; font-weight:bold;"><td colspan="6">PRECIPITAÇÃO POR SEMANA DO MÊS</td></tr>
             <tr style="background:#dbeafe; font-weight:bold;">
-              <th>Semana</th><th>mm</th><th>Dias chuva</th><th>Dias impr.</th><th>Produção (t)</th><th>Período</th>
+              <th>Semana</th><th>mm</th><th>Boletins com chuva</th><th>Boletins impr.</th><th>Produção (t)</th><th>Período</th>
             </tr>
             ${weekRows}
             <tr style="font-weight:bold; background:#f1f5f9;">
@@ -1102,7 +1102,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
           </table>
 
           <table border="1" style="border-collapse:collapse;">
-            <tr style="background:#0f172a; color:#fff; font-weight:bold;"><td colspan="12">HISTÓRICO DIÁRIO DE PLUVIOMETRIA</td></tr>
+            <tr style="background:#0f172a; color:#fff; font-weight:bold;"><td colspan="12">HISTÓRICO DIÁRIO DE PLUVIOMETRIA (${analytics.summary})</td></tr>
             <tr style="background:#dbeafe; font-weight:bold;">
               <th>Data</th><th>Dia</th><th>Obra</th><th>Manhã (mm)</th><th>Tarde (mm)</th><th>Noite (mm)</th><th>Total (mm)</th><th>Classe</th><th>Horas Paradas</th><th>Prod. (t)</th><th>Estação / Fonte</th><th>Observações</th>
             </tr>
@@ -1135,6 +1135,8 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
       </span>
     );
   };
+
+  if (loading && !records.length) return <div role="status">Carregando dados…</div>;
 
   return (
     <div className="space-y-6">
@@ -1318,18 +1320,18 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
           2. OS 4 QUADROS ANALÍTICOS DE ENGENHARIA (IGUAL AO MODELO ENVIADO)
          ===================================================================== */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* QUADRO 1: DISTRIBUIÇÃO DOS DIAS POR CLASSE DE CHUVA */}
+        {/* QUADRO 1: DISTRIBUIÇÃO DOS BOLETINS POR CLASSE DE CHUVA */}
         <div className="bg-white rounded-xl border border-slate-300 shadow-sm overflow-hidden">
           <div className="bg-[#1b365d] text-white px-4 py-2 font-bold text-xs uppercase tracking-wider">
-            DISTRIBUIÇÃO DOS DIAS POR CLASSE DE CHUVA
+            DISTRIBUIÇÃO DOS BOLETINS POR CLASSE DE CHUVA
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="bg-[#d9e8f5] text-slate-900 font-bold border-b border-slate-300">
                   <th className="py-2 px-3 text-left border-r border-slate-300">Classe</th>
-                  <th className="py-2 px-3 text-center border-r border-slate-300">Dias</th>
-                  <th className="py-2 px-3 text-center border-r border-slate-300">% dias</th>
+                  <th className="py-2 px-3 text-center border-r border-slate-300">Boletins</th>
+                  <th className="py-2 px-3 text-center border-r border-slate-300">% boletins</th>
                   <th className="py-2 px-3 text-center border-r border-slate-300">mm</th>
                   <th className="py-2 px-3 text-center border-r border-slate-300">% mm</th>
                   <th className="py-2 px-3 text-center">Faixa</th>
@@ -1359,17 +1361,17 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
           </div>
         </div>
 
-        {/* QUADRO 2: TOP 5 DIAS MAIS CHUVOSOS (filtro) */}
+        {/* QUADRO 2: TOP 5 BOLETINS COM MAIS CHUVA (filtro) */}
         <div className="bg-white rounded-xl border border-slate-300 shadow-sm overflow-hidden">
           <div className="bg-[#1b365d] text-white px-4 py-2 font-bold text-xs uppercase tracking-wider">
-            TOP 5 DIAS MAIS CHUVOSOS (filtro)
+            TOP 5 BOLETINS COM MAIS CHUVA (filtro)
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="bg-[#d9e8f5] text-slate-900 font-bold border-b border-slate-300">
                   <th className="py-2 px-3 text-center border-r border-slate-300">#</th>
-                  <th className="py-2 px-3 text-center border-r border-slate-300">Data</th>
+                  <th className="py-2 px-3 text-center border-r border-slate-300">Data / Obra</th>
                   <th className="py-2 px-3 text-center border-r border-slate-300">Dia</th>
                   <th className="py-2 px-3 text-center border-r border-slate-300">mm</th>
                   <th className="py-2 px-3 text-center border-r border-slate-300">Classe</th>
@@ -1387,7 +1389,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                   analytics.top5RainyDays.map((item) => (
                     <tr key={item.rank} className="hover:bg-slate-50">
                       <td className="py-2 px-3 text-center font-semibold border-r border-slate-200">{item.rank}</td>
-                      <td className="py-2 px-3 text-center border-r border-slate-200">{item.dateFormatted}</td>
+                      <td className="py-2 px-3 text-center border-r border-slate-200">{item.dateFormatted} — {item.project}</td>
                       <td className="py-2 px-3 text-center border-r border-slate-200">{item.weekday}</td>
                       <td className="py-2 px-3 text-center font-bold text-slate-900 border-r border-slate-200">
                         {formatNumBR(item.mm)}
@@ -1413,8 +1415,8 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                 <tr className="bg-[#d9e8f5] text-slate-900 font-bold border-b border-slate-300">
                   <th className="py-2 px-1.5 sm:px-3 text-right border-r border-slate-300">Semana</th>
                   <th className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300 w-24 sm:w-36">mm</th>
-                  <th className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">Dias chuva</th>
-                  <th className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">Dias impr.</th>
+                  <th className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">Boletins com chuva</th>
+                  <th className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">Boletins impr.</th>
                   <th className="py-2 px-1.5 sm:px-3 text-center border-r border-slate-300">Produção (t)</th>
                   <th className="py-2 px-1.5 sm:px-3 text-center">Período</th>
                 </tr>
@@ -1506,7 +1508,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
           <div className="flex items-center gap-2">
             <Table2 className="w-4 h-4 text-sky-600" />
             <h3 className="text-sm font-bold text-slate-900">
-              Boletins Diários Registrados ({filteredRecords.length} dias no filtro)
+              Boletins Diários Registrados ({analytics.summary})
             </h3>
           </div>
 
@@ -1594,9 +1596,9 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
 
                       <td data-label="Tarde" className="py-3 px-4">
                         {getWeatherBadge(rec.afternoon_weather)}
-                        {Number(rec.afternoon_mm) > 0 && (
+                        {afternoonRain(rec) > 0 && (
                           <div className="text-[11px] font-semibold text-sky-700 mt-0.5">
-                            {formatNumBR(rec.afternoon_mm)} mm
+                            {formatNumBR(afternoonRain(rec))} mm
                           </div>
                         )}
                       </td>

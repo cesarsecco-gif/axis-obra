@@ -1649,6 +1649,8 @@ export default function OccurrencesView({
     );
   };
 
+  if (loading && !occurrences.length) return <div role="status">Carregando dados…</div>;
+
   return (
     <div className="space-y-6">
       {/* Print-only stylesheet for Report View */}

@@ -536,6 +536,8 @@ export default function ProjectsUsersView({
     );
   };
 
+  if (loading && !projects.length) return <div role="status">Carregando dados…</div>;
+
   return (
     <div className="space-y-6">
       {/* Header */}

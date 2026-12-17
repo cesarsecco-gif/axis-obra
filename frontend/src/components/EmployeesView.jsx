@@ -195,6 +195,8 @@ export default function EmployeesView({ projects, treeProjects, selectedProjectI
   // Sem permissão de ver custos o servidor envia null: mostra "—"
   const dailyPayrollHidden = filtered.some((e) => e.daily_rate === null);
 
+  if (loading && !employees.length) return <div role="status">Carregando dados…</div>;
+
   return (
     <div className="space-y-6">
       {/* Header */}

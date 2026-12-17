@@ -46,6 +46,10 @@ function DashboardSkeleton() {
   );
 }
 
+const label = value => String(value || '—').replaceAll('_', ' ').replace('CRITICA', 'CRÍTICA').replace('PAVIMENTACAO', 'PAVIMENTAÇÃO');
+const rain = value => Number(value || 0).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const photoTitle = photo => /^\d{16,}$/.test(photo.title) ? `Foto de ${formatDateBR(photo.taken_at)} · ${photo.project_code || 'Obra'}` : photo.title;
+
 export default function DashboardView({
   dashboardState,
   currentUser,
@@ -157,8 +161,8 @@ export default function DashboardView({
       nav: 'PROJECTS'
     },
     {
-      title: '7. Índice Pluviométrico',
-      value: `${dashboard.totalRainfallMm} mm`,
+      title: '7. Chuva acumulada (soma das obras)',
+      value: `${rain(dashboard.totalRainfallMm)} mm`,
       subtitle: `${dashboard.totalHoursLostRain}h paralisadas por chuva`,
       icon: CloudRain,
       color: 'bg-sky-500/10 text-sky-600',
@@ -496,7 +500,7 @@ export default function DashboardView({
                   </div>
                   <div className="bg-white p-2 rounded border border-slate-200">
                     <span className="text-slate-400 block text-[11px]">Chuva Acumulada</span>
-                    <strong className="text-sky-700">{proj.totalRainfallMm} mm</strong>
+                    <strong className="text-sky-700">{rain(proj.totalRainfallMm)} mm</strong>
                   </div>
                 </div>
               </div>
@@ -549,15 +553,15 @@ export default function DashboardView({
                   <div className="h-32 bg-slate-900 relative overflow-hidden">
                     <img
                       src={photo.image_url}
-                      alt={photo.title}
+                      alt={photoTitle(photo)}
                       className="w-full h-full object-cover group-hover:scale-105 transition"
                     />
                     <span className="absolute top-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500 text-slate-950">
-                      {photo.stage}
+                      {label(photo.stage)}
                     </span>
                   </div>
                   <div className="p-2.5">
-                    <div className="text-xs font-bold text-slate-900 line-clamp-1">{photo.title}</div>
+                    <div className="text-xs font-bold text-slate-900 line-clamp-1">{photoTitle(photo)}</div>
                     <div className="text-[11px] text-slate-500 flex items-center justify-between mt-1">
                       <span>{photo.project_code}</span>
                       <span>{formatDateBR(photo.taken_at)}</span>
@@ -607,7 +611,7 @@ export default function DashboardView({
                               : 'bg-amber-100 text-amber-800'
                           }`}
                         >
-                          {occ.severity}
+                          {label(occ.severity)}
                         </span>
                         <span className="text-xs font-bold text-slate-900 line-clamp-1">{occ.title}</span>
                       </div>
@@ -622,7 +626,7 @@ export default function DashboardView({
                           : 'bg-amber-50 text-amber-800 border border-amber-200'
                       }`}
                     >
-                      {occ.status}
+                      {label(occ.status)}
                     </span>
                   </div>
                 ))}
@@ -658,12 +662,12 @@ export default function DashboardView({
                         <span className="text-slate-500 truncate">({pl.project_code})</span>
                       </div>
                       <span className="block text-slate-600 mt-0.5 sm:mt-0 pl-5 sm:pl-0 break-words">
-                        M: <strong>{pl.morning_weather}</strong> / T: <strong>{pl.afternoon_weather}</strong>
+                        M: <strong>{label(pl.morning_weather)}</strong> / T: <strong>{label(pl.afternoon_weather)}</strong>
                       </span>
                     </div>
                     <div className="shrink-0">
                       <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-700 font-bold border border-sky-200 whitespace-nowrap">
-                        {Number(pl.rainfall_mm || 0).toFixed(1)} mm
+                        {rain(pl.rainfall_mm)} mm
                       </span>
                     </div>
                   </div>
