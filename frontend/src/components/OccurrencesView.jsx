@@ -2455,22 +2455,6 @@ export default function OccurrencesView({
                 ))}
               </div>
             )}
-
-            {/* Rodapé de Assinaturas do Relatório */}
-            <div className="mt-8 pt-4 border-t border-slate-400 grid grid-cols-3 gap-6 text-center text-[10px] text-slate-700 print-break-inside-avoid">
-              <div className="pt-6 border-t border-slate-800">
-                <strong>{reportSettings?.contractor_representative || 'Engenheiro Residente'}</strong>
-                <div>Responsável Técnico / Contratada</div>
-              </div>
-              <div className="pt-6 border-t border-slate-800">
-                <strong>{reportSettings?.supervisor_engineer || 'Engenheiro Supervisor'}</strong>
-                <div>Supervisora de Obras</div>
-              </div>
-              <div className="pt-6 border-t border-slate-800">
-                <strong>{reportSettings?.fiscal_engineer || 'Fiscalização'}</strong>
-                <div>Fiscal do Contrato</div>
-              </div>
-            </div>
           </div>
         </div>
       )}
