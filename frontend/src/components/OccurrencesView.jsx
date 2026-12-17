@@ -1,3 +1,6 @@
+import OccurrenceReportControls from './OccurrenceReportControls';
+import { breakdown, dateFields, dimensions, initialFilters, matchesReport, localDate } from '../lib/occurrenceReport';
+import { escapeHtml } from '../lib/resourceReports';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   AlertTriangle,
@@ -270,6 +273,20 @@ export default function OccurrencesView({
   const [searchQuery, setSearchQuery] = useState('');
 
   // Report Filters & Configuration
+  const [criteria, setCriteria] = useState(initialFilters);
+  const [selection, setSelection] = useState(null);
+  const setPeriod = ([from, to]) => {
+    setReportDateFrom(from);
+    setReportDateTo(to);
+  };
+  const resetReport = () => {
+    setCriteria(initialFilters);
+    setSelection(null);
+    setPeriod(['', '']);
+    setReportStatusGroup('ALL');
+    setReportTypeFilter('ALL');
+    setReportSeverityFilter('ALL');
+  };
   const [reportStatusGroup, setReportStatusGroup] = useState('ALL'); // 'ALL' | 'OPEN_ONLY' | 'RESOLVED_ONLY' | specific status code
   const [reportTypeFilter, setReportTypeFilter] = useState('ALL');
   const [reportSeverityFilter, setReportSeverityFilter] = useState('ALL');
@@ -343,7 +360,7 @@ export default function OccurrencesView({
     return resolvedStatusCodes.has(String(item.status || '').toUpperCase());
   };
 
-  const todayISO = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayISO = localDate(new Date());
 
   const initialForm = {
     project_id: selectedProjectId !== 'ALL' ? selectedProjectId : (projects[0]?.id || ''),
@@ -400,6 +417,7 @@ export default function OccurrencesView({
   }, []);
 
   useEffect(() => {
+    resetReport();
     loadOccurrences();
   }, [selectedProjectId]);
 
@@ -523,8 +541,7 @@ export default function OccurrencesView({
   // ============================================================================
   // KPIs & ANALYTICS COMPUTATION
   // ============================================================================
-  const kpiMetrics = useMemo(() => {
-    const dataset = occurrences;
+  const computeMetrics = (dataset) => {
     const total = dataset.length;
     let resolvedCount = 0;
     let openCount = 0;
@@ -538,8 +555,8 @@ export default function OccurrencesView({
     let resolvedWithDatesCount = 0;
     let openDaysSum = 0;
 
-    const byTypeMap = {};
-    const byStatusMap = {};
+    const byTypeMap = Object.create(null);
+    const byStatusMap = Object.create(null);
 
     for (const item of dataset) {
       const resolved = isOccurrenceResolved(item);
@@ -657,12 +674,13 @@ export default function OccurrencesView({
       slowestResolvedType,
       statusBreakdown
     };
-  }, [occurrences, groupedParams, todayISO]);
+  };
+  const kpiMetrics = useMemo(() => computeMetrics(occurrences), [occurrences, groupedParams, todayISO]);
 
   // ============================================================================
   // REPORT DATASET & GROUPING BY STATUS
   // ============================================================================
-  const reportOccurrences = useMemo(() => {
+  const reportMatches = useMemo(() => {
     return occurrences.filter((oc) => {
       if (reportStatusGroup === 'OPEN_ONLY' && isOccurrenceResolved(oc)) return false;
       if (reportStatusGroup === 'RESOLVED_ONLY' && !isOccurrenceResolved(oc)) return false;
@@ -676,9 +694,7 @@ export default function OccurrencesView({
       }
       if (reportTypeFilter !== 'ALL' && oc.type !== reportTypeFilter) return false;
       if (reportSeverityFilter !== 'ALL' && oc.severity !== reportSeverityFilter) return false;
-      if (reportDateFrom && String(oc.occurrence_date).slice(0, 10) < reportDateFrom) return false;
-      if (reportDateTo && String(oc.occurrence_date).slice(0, 10) > reportDateTo) return false;
-      return true;
+      return matchesReport(oc, criteria, reportDateFrom, reportDateTo, todayISO, isOccurrenceResolved(oc));
     });
   }, [
     occurrences,
@@ -686,11 +702,45 @@ export default function OccurrencesView({
     reportTypeFilter,
     reportSeverityFilter,
     reportDateFrom,
-    reportDateTo,
+    reportDateTo, criteria, todayISO,
     resolvedStatusCodes
   ]);
 
+  const reportOccurrences = useMemo(() => selection === null ? reportMatches :
+    reportMatches.filter(row => selection.has(row.id)), [reportMatches, selection]);
+  const reportMetrics = useMemo(() => computeMetrics(reportOccurrences), [reportOccurrences, groupedParams, todayISO]);
+  const stats = useMemo(() => breakdown(reportOccurrences, criteria, isOccurrenceResolved, resolveParamInfo),
+    [reportOccurrences, criteria, groupedParams]);
+  const showStats = reportIncludeKpis || criteria.summaryOnly;
+  const invalidPeriod = Boolean(reportDateFrom && reportDateTo && reportDateFrom > reportDateTo);
+  const statusTitle = ({ ALL: 'Todos os status', OPEN_ONLY: 'Em aberto / pendentes',
+    RESOLVED_ONLY: 'Atendidas / concluídas' })[reportStatusGroup] || resolveParamInfo('STATUS', reportStatusGroup).label;
+  // Current selected project object for report header
+  const activeProjectObj = useMemo(() => {
+    if (selectedProjectId && selectedProjectId !== 'ALL') {
+      return projects.find((p) => String(p.id) === String(selectedProjectId)) || null;
+    }
+    return null;
+  }, [projects, selectedProjectId]);
+
+  const reportCaption = [
+    reportDateFrom || reportDateTo
+      ? `${dateFields[criteria.date]} · ${reportDateFrom ? formatDateBR(reportDateFrom) : 'Início'} a ${reportDateTo ? formatDateBR(reportDateTo) : 'sem limite final'}`
+      : 'Todo o período',
+    criteria.project_code || activeProjectObj?.code,
+    criteria.responsible && `Responsável: ${criteria.responsible}`,
+    criteria.location_area && `Setor: ${criteria.location_area}`,
+    reportTypeFilter !== 'ALL' && resolveParamInfo('TYPE', reportTypeFilter).label,
+    reportSeverityFilter !== 'ALL' && resolveParamInfo('SEVERITY', reportSeverityFilter).label,
+    criteria.deadline && (criteria.deadline === 'late' ? 'Abertas vencidas' : 'Sem prazo'),
+    criteria.photos && (criteria.photos === 'yes' ? 'Com fotos' : 'Sem fotos'),
+    criteria.query && `Busca “${criteria.query}”`, selection !== null && 'Seleção manual'
+  ].filter(Boolean).join(' · ');
+  const columns = [criteria.group === 'month' ? `Mês · ${dateFields[criteria.date]}` : dimensions[criteria.group], 'Total', 'Em aberto', 'Atendidas', '% atendidas'];
+  const statRows = stats.map(g => [g.label, g.total, g.total-g.resolved, g.resolved, Math.round(100*g.resolved/g.total) + '%']);
+
   const reportGroupedByStatus = useMemo(() => {
+    if (!reportOccurrences.length) return [];
     if (!reportGroupByStatus) {
       return [
         {
@@ -1043,7 +1093,8 @@ export default function OccurrencesView({
   // ============================================================================
   const handleExportExcel = () => {
     const rows = reportOccurrences;
-    const htmlRows = rows
+    if (!rows.length || invalidPeriod || loading) return;
+    const htmlRows = criteria.summaryOnly ? '' : rows
       .map((oc) => {
         const tp = resolveParamInfo('TYPE', oc.type).label;
         const sev = resolveParamInfo('SEVERITY', oc.severity).label;
@@ -1053,19 +1104,19 @@ export default function OccurrencesView({
         return `
           <tr>
             <td>#${oc.id}</td>
-            <td>${oc.project_code || ''} - ${oc.project_name || ''}</td>
+            <td>${escapeHtml(oc.project_code)} - ${escapeHtml(oc.project_name)}</td>
             <td>${formatDateBR(oc.occurrence_date)}</td>
-            <td>${oc.due_date ? formatDateBR(oc.due_date) : '—'}</td>
-            <td>${oc.resolved_at ? formatDateBR(oc.resolved_at) : '—'}</td>
+            <td>${escapeHtml(oc.due_date ? formatDateBR(oc.due_date) : '—')}</td>
+            <td>${escapeHtml(oc.resolved_at ? formatDateBR(oc.resolved_at) : '—')}</td>
             <td>${lead.days} dia(s) (${lead.isResolved ? 'Atendida' : 'Em Aberto'})</td>
-            <td>${st}</td>
-            <td>${tp}</td>
-            <td>${sev}</td>
-            <td>${oc.location_area || '—'}</td>
-            <td>${oc.title || ''}</td>
-            <td>${oc.description || ''}</td>
-            <td>${oc.action_taken || '—'}</td>
-            <td>${oc.responsible || oc.author_name || '—'}</td>
+            <td>${escapeHtml(st)}</td>
+            <td>${escapeHtml(tp)}</td>
+            <td>${escapeHtml(sev)}</td>
+            <td>${escapeHtml(oc.location_area || '—')}</td>
+            <td>${escapeHtml(oc.title || '')}</td>
+            <td>${escapeHtml(oc.description || '')}</td>
+            <td>${escapeHtml(oc.action_taken || '—')}</td>
+            <td>${escapeHtml(oc.responsible || oc.author_name || '—')}</td>
             <td>${photosCount} foto(s)</td>
           </tr>
         `;
@@ -1084,9 +1135,12 @@ export default function OccurrencesView({
       </head>
       <body>
         <h3>RELATÓRIO DE OCORRÊNCIAS POR STATUS — AXIS OBRA</h3>
-        <p>Total exportado: ${rows.length} ocorrência(s) | Taxa de Atendimento Geral: ${kpiMetrics.resolutionRate}% | Prazo Médio de Atendimento: ${
-      kpiMetrics.avgResolutionDays !== null ? `${kpiMetrics.avgResolutionDays} dias` : '—'
-    }</p>
+        <p>${escapeHtml(statusTitle)} · ${escapeHtml(reportCaption)} · ${rows.length} ocorrência(s)</p>
+        ${showStats ? `<p>Atendimento: ${reportMetrics.resolutionRate}% | Vencidas em aberto: ${reportMetrics.overdueCount} | Prazo médio (dias): ${reportMetrics.avgResolutionDays ?? '—'}</p>
+        <table><tr>${columns.map(c => '<th>' + escapeHtml(c) + '</th>').join('')}</tr>
+          ${statRows.map(row => '<tr>' + row.map(v => '<td>' + escapeHtml(v) + '</td>').join('') + '</tr>').join('')}
+        </table>` : ''}
+        ${criteria.summaryOnly ? '' : `
         <table>
           <thead>
             <tr>
@@ -1110,7 +1164,7 @@ export default function OccurrencesView({
           <tbody>
             ${htmlRows}
           </tbody>
-        </table>
+        </table>`}
       </body>
       </html>
     `;
@@ -1186,14 +1240,6 @@ export default function OccurrencesView({
       alert(err.message);
     }
   };
-
-  // Current selected project object for report header
-  const activeProjectObj = useMemo(() => {
-    if (selectedProjectId && selectedProjectId !== 'ALL') {
-      return projects.find((p) => String(p.id) === String(selectedProjectId)) || null;
-    }
-    return null;
-  }, [projects, selectedProjectId]);
 
   // Render Configurable Module 8 Banner for the Status Report
   // ============================================================================
@@ -1569,6 +1615,9 @@ export default function OccurrencesView({
 
   const renderReportBanner = () => {
     const cfg = reportSettings || {};
+    const reportProject = criteria.project_code
+      ? projects.find(project => project.code === criteria.project_code)
+      : activeProjectObj;
     const mode = cfg.banner_mode || 'TEXT';
     const bannerText =
       cfg.banner_text ||
@@ -1637,12 +1686,12 @@ export default function OccurrencesView({
         <div className="px-3 py-1.5 bg-slate-100 text-[11px] font-bold text-slate-900 flex flex-wrap items-center justify-between gap-2">
           <span>
             OBRA:{' '}
-            {activeProjectObj
-              ? `${activeProjectObj.code} — ${activeProjectObj.name} (${activeProjectObj.location})`
-              : 'CONSOLIDADO GERAL DE EMPREENDIMENTOS'}
+            {reportProject
+              ? [reportProject.code, reportProject.name, reportProject.location].filter(Boolean).join(' — ')
+              : criteria.project_code || 'CONSOLIDADO GERAL DE EMPREENDIMENTOS'}
           </span>
           <span>
-            CONTRATO: {cfg.contract_number || 'CO141/2025 - DT'} • EMISSÃO: {formatDateBR(todayISO)}
+            {cfg.contract_number && `CONTRATO: ${cfg.contract_number} • `}EMISSÃO: {formatDateBR(todayISO)}
           </span>
         </div>
       </div>
@@ -2072,12 +2121,13 @@ export default function OccurrencesView({
                   <button
                     type="button"
                     onClick={() => {
-                      setReportStatusGroup(statusFilter);
+                      resetReport();
+                      setSelection(new Set(filtered.map(row => row.id)));
                       setActiveView('REPORT');
                     }}
                     className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shrink-0 transition"
                   >
-                    Abrir Gerador de Relatório →
+                    Gerar relatório da lista filtrada →
                   </button>
                 </div>
               </div>
@@ -2100,22 +2150,24 @@ export default function OccurrencesView({
                   Relatório Gerencial de Ocorrências por Status (PDF A4 / Excel)
                 </h3>
                 <p className="text-xs text-slate-300 mt-0.5">
-                  Selecione o status desejado, personalize a exibição de fotos e KPIs e imprima em folha A4 com o cabeçalho configurado no Módulo 8.
+                  Combine filtros, escolha as ocorrências e confira a prévia antes de exportar.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={loading || !reportOccurrences.length || invalidPeriod}
                   onClick={handleExportExcel}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs transition"
+                  className="disabled:opacity-50 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs transition"
                 >
                   <FileSpreadsheet className="w-4 h-4" />
                   Exportar Excel (.xls)
                 </button>
                 <button
                   type="button"
+                  disabled={loading || !reportOccurrences.length || invalidPeriod}
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold shadow-xs transition"
+                  className="disabled:opacity-50 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold shadow-xs transition"
                 >
                   <Printer className="w-4 h-4" />
                   Imprimir / Salvar em PDF
@@ -2206,6 +2258,7 @@ export default function OccurrencesView({
                   </label>
                   <input
                     type="date"
+                    aria-label="Data inicial do relatório"
                     value={reportDateFrom}
                     onChange={(e) => setReportDateFrom(e.target.value)}
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
@@ -2218,6 +2271,7 @@ export default function OccurrencesView({
                   </label>
                   <input
                     type="date"
+                    aria-label="Data final do relatório"
                     value={reportDateTo}
                     onChange={(e) => setReportDateTo(e.target.value)}
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
@@ -2225,11 +2279,15 @@ export default function OccurrencesView({
                 </div>
               </div>
 
+              <OccurrenceReportControls filters={criteria} setFilters={setCriteria} reset={resetReport}
+                setPeriod={setPeriod} rows={occurrences} matches={reportMatches} count={reportOccurrences.length}
+                selected={selection} setSelected={setSelection} invalid={invalidPeriod} />
               <div className="flex flex-wrap items-center gap-5 pt-2 border-t border-slate-100 text-xs">
                 <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
                   <input
                     type="checkbox"
-                    checked={reportIncludeKpis}
+                    disabled={criteria.summaryOnly}
+                    checked={showStats}
                     onChange={(e) => setReportIncludeKpis(e.target.checked)}
                     className="rounded border-slate-300 text-amber-500 focus:ring-amber-500"
                   />
@@ -2238,6 +2296,7 @@ export default function OccurrencesView({
                 <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
                   <input
                     type="checkbox"
+                    disabled={criteria.summaryOnly}
                     checked={reportGroupByStatus}
                     onChange={(e) => setReportGroupByStatus(e.target.checked)}
                     className="rounded border-slate-300 text-amber-500 focus:ring-amber-500"
@@ -2247,7 +2306,8 @@ export default function OccurrencesView({
                 <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
                   <input
                     type="checkbox"
-                    checked={reportIncludePhotos}
+                    disabled={criteria.summaryOnly}
+                    checked={reportIncludePhotos && !criteria.summaryOnly}
                     onChange={(e) => setReportIncludePhotos(e.target.checked)}
                     className="rounded border-slate-300 text-amber-500 focus:ring-amber-500"
                   />
@@ -2269,13 +2329,7 @@ export default function OccurrencesView({
             <div className="border border-slate-900 bg-slate-900 text-white px-3 py-1.5 mb-3 flex items-center justify-between">
               <span className="text-xs font-extrabold uppercase tracking-wider">
                 RELATÓRIO DE OCORRÊNCIAS POR STATUS —{' '}
-                {reportStatusGroup === 'ALL'
-                  ? 'TODOS OS STATUS'
-                  : reportStatusGroup === 'OPEN_ONLY'
-                  ? 'OCORRÊNCIAS EM ABERTO / PENDENTES'
-                  : reportStatusGroup === 'RESOLVED_ONLY'
-                  ? 'OCORRÊNCIAS ATENDIDAS / CONCLUÍDAS'
-                  : resolveParamInfo('STATUS', reportStatusGroup).label.toUpperCase()}
+                {statusTitle.toUpperCase()}
               </span>
               <span className="text-[11px] font-semibold text-amber-400">
                 {reportOccurrences.length} registro(s) selecionado(s)
@@ -2283,15 +2337,16 @@ export default function OccurrencesView({
             </div>
 
             {/* Bloco Resumo de Indicadores (KPIs) no Relatório */}
-            {reportIncludeKpis && (
-              <div className="mb-4 print-break-inside-avoid">
-                <div className="grid grid-cols-5 border border-slate-900 divide-x divide-slate-900 text-center bg-slate-50">
+            <p className="my-2 text-xs break-words">{reportCaption}</p>
+            {showStats && (
+              <div className="mb-4">
+                <div className="grid grid-cols-2 sm:grid-cols-5 print:grid-cols-5 print-break-inside-avoid border border-slate-900 divide-x divide-slate-900 text-center bg-slate-50">
                   <div className="p-2">
                     <div className="text-[9px] font-bold uppercase text-slate-500">
-                      Total Geral
+                      Total selecionado
                     </div>
                     <div className="text-base font-extrabold text-slate-900">
-                      {kpiMetrics.total}
+                      {reportMetrics.total}
                     </div>
                   </div>
                   <div className="p-2">
@@ -2299,7 +2354,7 @@ export default function OccurrencesView({
                       Atendidas
                     </div>
                     <div className="text-base font-extrabold text-emerald-700">
-                      {kpiMetrics.resolvedCount} ({kpiMetrics.resolutionRate}%)
+                      {reportMetrics.resolvedCount} ({reportMetrics.resolutionRate}%)
                     </div>
                   </div>
                   <div className="p-2">
@@ -2307,7 +2362,7 @@ export default function OccurrencesView({
                       Em Aberto
                     </div>
                     <div className="text-base font-extrabold text-rose-700">
-                      {kpiMetrics.openCount}
+                      {reportMetrics.openCount}
                     </div>
                   </div>
                   <div className="p-2">
@@ -2315,8 +2370,8 @@ export default function OccurrencesView({
                       Prazo Médio Atend.
                     </div>
                     <div className="text-base font-extrabold text-slate-900">
-                      {kpiMetrics.avgResolutionDays !== null
-                        ? `${String(kpiMetrics.avgResolutionDays).replace('.', ',')} dias`
+                      {reportMetrics.avgResolutionDays !== null
+                        ? `${String(reportMetrics.avgResolutionDays).replace('.', ',')} dias`
                         : '—'}
                     </div>
                   </div>
@@ -2325,14 +2380,20 @@ export default function OccurrencesView({
                       Maior Tempo Médio
                     </div>
                     <div className="text-[11px] font-extrabold text-slate-900 truncate">
-                      {kpiMetrics.slowestResolvedType
-                        ? `${kpiMetrics.slowestResolvedType.label} (${String(
-                            kpiMetrics.slowestResolvedType.metricDays
+                      {reportMetrics.slowestResolvedType
+                        ? `${reportMetrics.slowestResolvedType.label} (${String(
+                            reportMetrics.slowestResolvedType.metricDays
                           ).replace('.', ',')}d)`
                         : '—'}
                     </div>
                   </div>
                 </div>
+                <p className="my-2 text-xs font-bold">Em aberto com prazo vencido: {reportMetrics.overdueCount}</p>
+                <table className="w-full text-xs text-left border-collapse break-words">
+                  <thead className="bg-slate-100"><tr>{columns.map(c => <th className="border p-1" key={c}>{c}</th>)}</tr></thead>
+                  <tbody>{statRows.map(row => <tr key={row[0]}>{row.map((value,i) =>
+                    <td className="border p-1" key={columns[i]}>{value}</td>)}</tr>)}</tbody>
+                </table>
               </div>
             )}
 
@@ -2341,7 +2402,7 @@ export default function OccurrencesView({
               <div className="p-8 text-center border border-slate-300 text-xs text-slate-500">
                 Nenhuma ocorrência encontrada para os filtros selecionados neste relatório.
               </div>
-            ) : (
+            ) : criteria.summaryOnly ? null : (
               <div className="space-y-4">
                 {reportGroupedByStatus.map((group) => (
                   <div key={group.statusCode} className="space-y-2">
