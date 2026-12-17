@@ -2,6 +2,49 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 54,
+      "data": "2026-12-17",
+      "modulos": [
+        "geral"
+      ],
+      "novidades": [
+        "O menu consulta a versão publicada ao voltar à aba. Histórico atualizado com as mudanças dos PRs 51 a 53."
+      ]
+    },
+    {
+      "pr": 53,
+      "data": "2026-12-17",
+      "modulos": [
+        "ocorrencias"
+      ],
+      "novidades": [
+        "Relatórios com seleção manual, filtros por período e indicadores calculados sobre as ocorrências selecionadas."
+      ]
+    },
+    {
+      "pr": 52,
+      "data": "2026-12-17",
+      "modulos": [
+        "ocorrencias"
+      ],
+      "novidades": [
+        "Remoção das assinaturas na prévia e impressão dos relatórios internos de ocorrências."
+      ]
+    },
+    {
+      "pr": 51,
+      "data": "2026-12-17",
+      "modulos": [
+        "rdo",
+        "ocorrencias",
+        "cadastros",
+        "geral"
+      ],
+      "novidades": [
+        "Pluviometria por obra e turno, ajustes no painel e indicação de carregamento nos cadastros e ocorrências."
+      ]
+    },
+    {
       "pr": 50,
       "data": "2026-12-02",
       "modulos": [

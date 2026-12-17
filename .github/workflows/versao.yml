@@ -1,0 +1,28 @@
+name: Histórico de versões
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  versao:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Conferir a entrada do PR no histórico
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const { historico } = JSON.parse(require('node:fs').readFileSync('versao.json', 'utf8'));
+          const entry = historico[0];
+          assert.equal(entry.pr, Number(process.env.PR), 'Adicione o PR atual no topo de versao.json');
+          assert.equal(new Set(historico.map(h => h.pr)).size, historico.length, 'PR duplicado');
+          const valid = ['geral', 'cadastros', 'rdo', 'fotos', 'ocorrencias'];
+          assert.ok(entry.modulos.length && entry.modulos.every(m => valid.includes(m)), 'Confira os módulos');
+          assert.equal(new Set(entry.modulos).size, entry.modulos.length, 'Módulo duplicado');
+          assert.ok(entry.novidades.some(n => n.trim()), 'Descreva as novidades');
+          JS
