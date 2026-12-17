@@ -188,6 +188,8 @@ export default function EquipmentsView({ projects, treeProjects, selectedProject
 
   const getCategoryLabel = (val) => shortLabel(categories.find((c) => c.code === val)?.label) || val;
 
+  if (loading && !equipments.length) return <div role="status">Carregando dados…</div>;
+
   return (
     <div className="space-y-6">
       {/* Header */}

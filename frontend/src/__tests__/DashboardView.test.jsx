@@ -87,3 +87,11 @@ describe('DashboardView', () => {
     expect(screen.getByRole('alert').textContent).toMatch(/última carga/);
   });
 });
+
+it('mostra os turnos e a precipitação no formato brasileiro', () => {
+  renderDash({ status: 'ready', data: baseData({
+    recentPluviometry: [{ id: 1, record_date: '2026-09-22', morning_weather: 'SOL', afternoon_weather: 'CHUVA_FRACA', rainfall_mm: 2.4 }]
+  }), error: '' });
+  expect(screen.getByText('CHUVA FRACA')).toBeTruthy();
+  expect(screen.getByText('2,4 mm')).toBeTruthy();
+});
