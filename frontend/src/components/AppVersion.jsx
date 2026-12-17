@@ -4,7 +4,7 @@ import { apiRequest } from '../api';
 
 // Número da versão (v PR.fotos.rdo.ocorrencias.cadastros.geral, do versao.json), o mesmo sistema do AXIS Orçamento.
 // Clique abre as novidades de cada atualização.
-let versaoCache = null;
+
 
 function formatarData(iso) {
   if (!iso) return '';
@@ -16,7 +16,7 @@ function NovidadesModal({ onClose }) {
   const [erro, setErro] = useState('');
 
   useEffect(() => {
-    apiRequest('/api/novidades')
+    apiRequest('/api/novidades', { cache: 'no-store' })
       .then(setDados)
       .catch((e) => setErro(e.message));
   }, []);
@@ -64,17 +64,34 @@ function NovidadesModal({ onClose }) {
 }
 
 export default function AppVersion() {
-  const [versao, setVersao] = useState(versaoCache);
+  const [versao, setVersao] = useState(null);
   const [aberto, setAberto] = useState(false);
 
   useEffect(() => {
-    if (versaoCache) return;
-    apiRequest('/api/versao')
-      .then((v) => {
-        versaoCache = v;
-        setVersao(v);
-      })
-      .catch(() => {});
+    let active = true;
+    let pending = false;
+    async function refresh() {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const data = await apiRequest('/api/versao', { cache: 'no-store' });
+        if (active) setVersao(data);
+      } catch {
+        // Conserva a última versão conhecida quando a conexão falha.
+      } finally {
+        pending = false;
+      }
+    }
+    refresh();
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    const timer = window.setInterval(refresh, 300000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, []);
 
   if (!versao?.numero) return null;
@@ -92,7 +109,7 @@ export default function AppVersion() {
       >
         v{versao.numero}
       </button>
-      {aberto && <NovidadesModal onClose={() => setAberto(false)} />}
+      {aberto && <NovidadesModal key={versao.numero} onClose={() => setAberto(false)} />}
     </>
   );
 }

@@ -1746,3 +1746,15 @@ test('galeria única: foto enviada na ocorrência vai para o Registro Fotográfi
   await api(`/api/occurrences/${occ.id}`, { method: 'DELETE', token: admin });
   assert.equal((await api(`/api/photos/${ev2}`, { token: admin })).status, 404);
 });
+
+test('versão pública acompanha o histórico e preserva as contagens após o PR 50', async () => {
+  const version = await api('/api/versao');
+  const news = await api('/api/novidades');
+  assert.equal(version.status, 200);
+  assert.equal(news.status, 200);
+  assert.equal(version.data.numero, news.data.historico[0].numero);
+  const history = new Map(news.data.historico.map(h => [h.pr, h.numero]));
+  assert.equal(history.get(50), '50.14.16.9.9.11');
+  assert.equal(history.get(53), '53.14.17.12.10.12');
+  assert.equal(history.get(54), '54.14.17.12.10.13');
+});
