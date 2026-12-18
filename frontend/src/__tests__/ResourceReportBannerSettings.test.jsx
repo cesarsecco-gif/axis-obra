@@ -47,3 +47,18 @@ describe('Configurações › banner dos relatórios de Equipamentos e Funcioná
     expect(screen.queryByText(/Salvar banner/)).toBeNull();
   });
 });
+
+it('configura o banner do PDF pluviométrico separadamente', async () => {
+  apiRequest.mockResolvedValue({ resource_report_banners: {} });
+  render(<ResourceReportBannerSettings settings={settings} />);
+  fireEvent.click(screen.getByRole('tab', { name: 'Pluviometria' }));
+  fireEvent.click(screen.getByLabelText(/Banner próprio/));
+  expect(screen.getByLabelText('Texto do banner').value).toContain('RELATÓRIO PLUVIOMÉTRICO');
+  fireEvent.change(screen.getByLabelText('Texto do banner'), { target: { value: 'CHUVA & OBRA' } });
+  expect(screen.getByTestId('banner-preview').textContent).toContain('CHUVA & OBRA');
+  fireEvent.click(screen.getByText(/Salvar banner de Pluviometria/));
+  await screen.findByText(/Pluviometria salvo/);
+  const [url, opts] = apiRequest.mock.calls[0];
+  expect(url).toBe('/api/report-settings/resource-banner/PLUVIOMETRY');
+  expect(JSON.parse(opts.body)).toMatchObject({ use_default: false, text: 'CHUVA & OBRA' });
+});

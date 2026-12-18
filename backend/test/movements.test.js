@@ -523,3 +523,20 @@ test('12. banner próprio dos relatórios de Equipamentos e de Funcionários (pa
   const all = await api('/api/report-settings', { token: admin });
   assert.equal(all.data.resource_report_banners.EQUIPMENT.text, 'CONSÓRCIO X\nEQUIPAMENTOS');
 });
+
+test('banner de pluviometria respeita permissões e sobrevive à edição do layout geral', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const enc = await login('joao@axisobra.com.br');
+  const path = '/api/report-settings/resource-banner/PLUVIOMETRY';
+  const body = { use_default: false, mode: 'BOTH', text: 'CHUVA', image_url: '/uploads/chuva.png' };
+  assert.equal((await api(path, { method: 'PUT', token: enc, body })).status, 403);
+  const result = await api(path, { method: 'PUT', token: admin, body });
+  assert.equal(result.data.banner.source, 'CUSTOM');
+  const settings = await api('/api/report-settings', { token: admin });
+  assert.equal(settings.data.resource_report_banners.PLUVIOMETRY.text, 'CHUVA');
+  const saved = await api('/api/report-settings', { method: 'PUT', token: admin, body: settings.data });
+  assert.equal(saved.data.resource_report_banners.PLUVIOMETRY.image_url, '/uploads/chuva.png');
+  const back = await api(path, { method: 'PUT', token: admin, body: { use_default: true } });
+  assert.equal(back.data.banner.source, 'DEFAULT');
+  assert.equal(back.data.resource_report_banners.PLUVIOMETRY.text, 'CHUVA');
+});
