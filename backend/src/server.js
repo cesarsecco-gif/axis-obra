@@ -2293,10 +2293,10 @@ app.get('/api/report-settings', authenticate, (_req, res) => {
 });
 
 // ----------------------------------------------------------------------------
-// Banner dos relatórios mensais de Equipamentos e de Funcionários
+// Banners específicos por relatório
 // Cada relatório pode usar o banner padrão (o mesmo do RDO e do fotográfico) ou um banner próprio.
 // ----------------------------------------------------------------------------
-const RESOURCE_BANNER_KINDS = ['EQUIPMENT', 'EMPLOYEE'];
+const RESOURCE_BANNER_KINDS = ['EQUIPMENT', 'EMPLOYEE', 'PLUVIOMETRY'];
 
 function parseResourceBanners(rs) {
   try {
@@ -2340,7 +2340,7 @@ function resolveResourceBanner(rs, kind) {
 
 app.put('/api/report-settings/resource-banner/:kind', authenticate, (req, res) => {
   const kind = String(req.params.kind || '').toUpperCase();
-  if (!RESOURCE_BANNER_KINDS.includes(kind)) return res.status(400).json({ error: 'Relatório inválido (use EQUIPMENT ou EMPLOYEE).' });
+  if (!RESOURCE_BANNER_KINDS.includes(kind)) return res.status(400).json({ error: 'Relatório inválido (use EQUIPMENT, EMPLOYEE ou PLUVIOMETRY).' });
   const b = req.body || {};
   const pick = (v, allowed, def) => (allowed.includes(v) ? v : def);
   const rs = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
@@ -2490,7 +2490,7 @@ app.put('/api/report-settings', authenticate, upload.single('banner_file'), (req
   );
 
   const updated = db.prepare('SELECT * FROM report_settings WHERE id = 1').get();
-  res.json(updated);
+  res.json({ ...updated, resource_report_banners: parseResourceBanners(updated) });
 });
 
 // Tamanho (bytes) do arquivo de uma foto em /uploads — permite acompanhar o uso de armazenamento.

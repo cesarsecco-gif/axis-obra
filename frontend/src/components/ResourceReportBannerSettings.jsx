@@ -1,14 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Upload, Save, Type, Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Truck, Users } from 'lucide-react';
+import { Upload, Save, Type, Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Truck, Users, CloudRain } from 'lucide-react';
 import { apiRequest } from '../api';
 import { bannerHtml, normalizeBanner } from '../lib/resourceReports';
 
-// Configurações › Banner e Layout: banner próprio de cada relatório mensal dos módulos
-// Equipamentos (EQUIPAMENTOS E MÁQUINAS) e Funcionários (FUNCIONÁRIOS). Sem banner próprio, o
-// relatório usa o banner padrão (o mesmo do RDO e do relatório fotográfico).
+// Sem configuração própria, cada relatório herda o banner geral.
 const KINDS = [
   { key: 'EQUIPMENT', label: 'Equipamentos e Máquinas', icon: Truck, sample: 'RELATÓRIO MENSAL DE EQUIPAMENTOS E MÁQUINAS' },
-  { key: 'EMPLOYEE', label: 'Funcionários', icon: Users, sample: 'RELATÓRIO MENSAL DE FUNCIONÁRIOS' }
+  { key: 'EMPLOYEE', label: 'Funcionários', icon: Users, sample: 'RELATÓRIO MENSAL DE FUNCIONÁRIOS' },
+  { key: 'PLUVIOMETRY', label: 'Pluviometria', icon: CloudRain, sample: 'RELATÓRIO PLUVIOMÉTRICO' }
 ];
 
 const fromSaved = (saved, settings, sample) => {
@@ -72,9 +71,9 @@ export default function ResourceReportBannerSettings({ settings = {}, canEdit = 
   const btn = (on) => `p-1.5 rounded ${on ? 'bg-slate-900 text-amber-400' : 'hover:bg-slate-200 text-slate-700'}`;
 
   return (
-    <section className="space-y-4" aria-label="Banner dos relatórios de Equipamentos e Funcionários">
+    <section className="space-y-4" aria-label="Banners por relatório">
       <div>
-        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">Banner dos relatórios mensais de Equipamentos e Funcionários</h3>
+        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">Banners de Equipamentos, Funcionários e Pluviometria</h3>
         <p className="text-[11px] text-slate-500 mt-1">
           Cada relatório pode usar o banner padrão (o mesmo do RDO e do relatório fotográfico) ou ter um banner próprio.
         </p>
@@ -243,7 +242,7 @@ export default function ResourceReportBannerSettings({ settings = {}, canEdit = 
               dangerouslySetInnerHTML={{ __html: bannerHtml(effective) || '<span style="color:#94a3b8;font-size:11px">Sem banner</span>' }}
             />
             <div className="mt-2 pt-2 border-t border-slate-300 text-center text-[11px] font-bold tracking-wide">
-              {kind === 'EQUIPMENT' ? 'EQUIPAMENTOS E MÁQUINAS' : 'FUNCIONÁRIOS'}
+              {kind === 'PLUVIOMETRY' ? 'PERÍODO DO RELATÓRIO' : cfg.label.toUpperCase()}
             </div>
           </div>
           {message && <p className="text-[11px] text-emerald-700 font-semibold">{message}</p>}

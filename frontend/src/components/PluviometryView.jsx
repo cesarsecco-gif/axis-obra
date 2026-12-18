@@ -1,4 +1,4 @@
-import { escapeHtml } from '../lib/resourceReports';
+import { bannerHtml, normalizeBanner, escapeHtml } from '../lib/resourceReports';
 import { afternoonRain, bulletinSummary } from '../lib/rainSummary';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
@@ -723,9 +723,10 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
         ? projects.find((p) => String(p.id) === String(selectedProjectId))
         : projects[0];
 
-    const bannerTitle =
-      reportSettings?.banner_text ||
-      'AXIS OBRA ENGENHARIA E CONSTRUÇÕES LTDA\nBOLETIM TÉCNICO DE CONTROLE PLUVIOMÉTRICO E CLIMÁTICO';
+    const customBanner = reportSettings?.resource_report_banners?.PLUVIOMETRY;
+    const banner = normalizeBanner(customBanner?.use_default === false ? customBanner : null, reportSettings || {});
+    const bannerMarkup = bannerHtml(banner, window.location.origin) ||
+      'AXIS OBRA ENGENHARIA E CONSTRUÇÕES LTDA<br/>BOLETIM TÉCNICO DE CONTROLE PLUVIOMÉTRICO E CLIMÁTICO';
     const subheaderLine =
       reportSettings?.subheader_text ||
       `OBRA: ${(activeProj?.name || 'CONSOLIDADO').toUpperCase()} | LOCAL: ${(activeProj?.city || 'OBRA').toUpperCase()}/${activeProj?.state || 'SP'} | TOTAL ACUMULADO: ${formatNumBR(analytics.totalMm)} mm`;
@@ -823,7 +824,8 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
             .toolbar { background: #0f172a; color: #fff; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; }
             .toolbar button { background: #f59e0b; color: #0f172a; border: none; padding: 7px 16px; border-radius: 6px; font-weight: bold; cursor: pointer; }
             .sheet { max-width: 190mm; margin: 0 auto; padding: 4mm 0; }
-            .banner { text-align: center; font-weight: bold; font-size: 13px; white-space: pre-line; padding-bottom: 6px; border-bottom: 2px solid #0f172a; }
+            .banner { text-align: center; font-weight: bold; font-size: 13px; overflow-wrap: anywhere; padding-bottom: 6px; border-bottom: 2px solid #0f172a; }
+            .banner img { display: block; margin: 0 auto; max-width: 100%; max-height: 24mm; object-fit: contain; }
             .subheader { text-align: center; font-weight: bold; font-size: 11px; margin: 6px 0 10px 0; }
             .chart-box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px; margin-bottom: 10px; }
             .tables-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
@@ -849,7 +851,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
             <button onclick="window.print()">🖨️ Salvar em PDF / Imprimir</button>
           </div>
           <div class="sheet">
-            <div class="banner">${bannerTitle.replace(/</g, '&lt;')}</div>
+            <div class="banner">${bannerMarkup}</div>
             <div class="subheader">${subheaderLine.replace(/</g, '&lt;')}</div>
 
             <div class="chart-box">
@@ -974,7 +976,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
 
             <div class="footer">
               <span>AXIS OBRA • Controle Meteorológico</span>
-              <span>${footerText}</span>
+              <span>${escapeHtml(footerText)}</span>
             </div>
           </div>
           <script>
