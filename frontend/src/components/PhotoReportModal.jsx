@@ -190,6 +190,7 @@ export default function PhotoReportModal({
   selectedProjectId,
   yearFilter,
   monthFilter,
+  dateLabel,
   // Mês fechado: configurações gravadas na emissão (não lê nem salva as atuais)
   frozenSettings = null,
   frozenLabel = '',
@@ -240,6 +241,7 @@ export default function PhotoReportModal({
         : `DATA: ${formatDateBR(customReport.report_date)}`;
       return `${String(customReport.title || '').toUpperCase()} — ${when}`;
     }
+    if (dateLabel) return dateLabel;
     let periodoPart = 'PERÍODO: GERAL';
     if (monthFilter !== 'ALL' && yearFilter !== 'ALL') {
       const mIdx = Math.max(0, Math.min(11, Number(monthFilter) - 1));
@@ -256,7 +258,7 @@ export default function PhotoReportModal({
 
     // Linha abaixo da divisória: só o período (centralizado por padrão).
     return periodoPart;
-  }, [yearFilter, monthFilter, photos, customReport]);
+  }, [yearFilter, monthFilter, photos, customReport, dateLabel]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -381,8 +383,8 @@ export default function PhotoReportModal({
       ? `PERÍODO: ${formatDateBR(summary.first)} A ${formatDateBR(summary.last)}`
       : 'PERÍODO: SEM DATA'
     : '';
-  const coverFilter =
-    yearFilter === 'ALL' ? 'Filtro aplicado: todos os anos · todos os meses' : `Filtro aplicado: ano ${yearFilter} · todos os meses`;
+  const coverFilter = dateLabel || (
+    yearFilter === 'ALL' ? 'Filtro aplicado: todos os anos · todos os meses' : `Filtro aplicado: ano ${yearFilter} · todos os meses`);
   const plural = (n, s, p) => `${n} ${n === 1 ? s : p}`;
   const yearName = (y) => (y.year === SEM_DATA ? 'Sem data' : y.year);
 

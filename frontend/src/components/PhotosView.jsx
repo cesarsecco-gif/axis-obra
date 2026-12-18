@@ -1,3 +1,4 @@
+import { matchesPhotoDate } from '../lib/photoDates';
 import React, { useState, useEffect, useMemo } from 'react';
 import ImageZoomViewer from './ImageZoomViewer';
 import {
@@ -142,8 +143,19 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
 
   // Filters & Grouping
   const [stageFilter, setStageFilter] = useState('ALL');
-  const [yearFilter, setYearFilter] = useState('ALL');
-  const [monthFilter, setMonthFilter] = useState('ALL');
+  const [selectedYear, setYearFilter] = useState('ALL');
+  const [selectedMonth, setMonthFilter] = useState('ALL');
+  const [dateMode, setDateMode] = useState('monthly');
+  const [day, setDay] = useState('');
+  const [from, setFrom] = useState('');
+  const [until, setUntil] = useState('');
+  const yearFilter = dateMode === 'monthly' ? selectedYear : 'ALL';
+  const monthFilter = dateMode === 'monthly' ? selectedMonth : 'ALL';
+  const start = dateMode === 'day' ? day : dateMode === 'range' ? from : '';
+  const end = dateMode === 'day' ? day : dateMode === 'range' ? until : '';
+  const dateLabel = start && start === end ? `DATA: ${formatDateBR(start)}`
+    : start && end ? `PERÍODO: ${formatDateBR(start)} A ${formatDateBR(end)}`
+    : start ? `A PARTIR DE ${formatDateBR(start)}` : end ? `ATÉ ${formatDateBR(end)}` : '';
   const [groupBy, setGroupBy] = useState('MONTH_YEAR'); // 'MONTH_YEAR' | 'YEAR' | 'DATE' | 'STAGE' | 'NONE'
   const [sortOrder, setSortOrder] = useState('DESC'); // 'DESC' (Mais recentes) | 'ASC' (Mais antigas / Cronológica)
   const [searchQuery, setSearchQuery] = useState('');
@@ -760,6 +772,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
       const dateStr = String(p.taken_at || '').slice(0, 10);
       const [year, month] = dateStr.split('-');
 
+      if (!matchesPhotoDate(dateStr, start, end)) return false;
       if (yearFilter !== 'ALL' && year !== yearFilter) return false;
       if (monthFilter !== 'ALL' && month !== monthFilter) return false;
 
@@ -785,7 +798,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
         ? Number(a.id) - Number(b.id)
         : Number(b.id) - Number(a.id);
     });
-  }, [photos, yearFilter, monthFilter, searchQuery, sortOrder]);
+  }, [photos, start, end, yearFilter, monthFilter, searchQuery, sortOrder]);
 
   // Finalidade (Todas / No relatório / Evidências / Sem uso) por cima do período
   const usageTotals = useMemo(() => usageCounts(periodPhotos), [periodPhotos]);
@@ -801,7 +814,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     const filtered = yearFilter !== 'ALL' && monthFilter !== 'ALL' ? `${yearFilter}-${monthFilter}` : '';
     const latest = photos.map((p) => String(p.taken_at || '').slice(0, 7)).sort().pop() || '';
     setShowReportModal(false);
-    setPickerMonth(filtered || latest);
+    setPickerMonth(filtered || (start || end).slice(0, 7) || latest);
   };
   const handlePickerSaved = ({ on, off, month, openReport }) => {
     const onSet = new Set(on);
@@ -815,6 +828,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     if (openReport) {
       const [y, m] = String(month).split('-');
       if (y && m) {
+        setDateMode('monthly');
         setYearFilter(y);
         setMonthFilter(m);
       }
@@ -1352,7 +1366,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
 
       {/* Filters & Period Grouping Bar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3">
           {/* Search */}
           <div className="lg:col-span-2">
             <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
@@ -1367,6 +1381,16 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
             />
           </div>
 
+          <label className="block">
+            <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">Filtrar por</span>
+            <select className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+              value={dateMode} onChange={e => setDateMode(e.target.value)}>
+              <option value="monthly">Mês / Ano</option>
+              <option value="day">Data específica</option>
+              <option value="range">Período</option>
+            </select>
+          </label>
+          {dateMode === 'monthly' ? <>
           {/* Year Filter */}
           <div>
             <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
@@ -1407,6 +1431,30 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
               })}
             </select>
           </div>
+
+          </> : (
+            <div className="sm:col-span-2">
+              <div className="flex items-end gap-2">
+                <label className="flex-1 min-w-0">
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                    {dateMode === 'day' ? 'Data da foto' : 'Data inicial'}
+                  </span>
+                  <input type="date" value={start} onChange={e => dateMode === 'day' ? setDay(e.target.value) : setFrom(e.target.value)}
+                    className="w-full min-w-0 px-2 py-2 rounded-lg border border-slate-300 text-sm" />
+                </label>
+                {dateMode === 'range' && (
+                  <label className="flex-1 min-w-0">
+                    <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">Data final</span>
+                    <input type="date" value={until} min={from || undefined} onChange={e => setUntil(e.target.value)}
+                      className="w-full min-w-0 px-2 py-2 rounded-lg border border-slate-300 text-sm" />
+                  </label>
+                )}
+                <button type="button" className="py-2 text-xs font-semibold text-indigo-700"
+                  onClick={() => { setDay(''); setFrom(''); setUntil(''); }}>Limpar</button>
+              </div>
+              {end && start > end && <p role="alert" className="text-xs text-red-700 mt-1">A data final deve ser igual ou posterior à inicial.</p>}
+            </div>
+          )}
 
           {/* Stage Filter */}
           <div>
@@ -2665,6 +2713,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
         onChoosePhotos={canEditPhoto ? openReportPicker : null}
         projects={projects}
         selectedProjectId={selectedProjectId}
+        dateLabel={dateLabel}
         yearFilter={yearFilter}
         monthFilter={monthFilter}
       />
