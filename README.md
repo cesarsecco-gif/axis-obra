@@ -131,3 +131,14 @@ O repositório traz um modelo de workflow em `deploy/github-actions-deploy.yml`.
 ## Versão
 
 A versão em execução aparece no menu lateral, abaixo de "Gestão de Engenharia" (mesmo sistema do AXIS Orçamento). Ela vem do `versao.json` na raiz: **a cada PR, adicione uma entrada no topo do `historico`** (na ordem real dos merges, mesmo que o número do PR seja menor que o anterior) com o número do PR, a data, os módulos alterados (`fotos`, `rdo`, `ocorrencias`, `cadastros`, `geral`) e as novidades. A versão fica `v PR.fotos.rdo.ocorrencias.cadastros.geral`; cada casa conta quantas vezes o módulo mudou e nunca zera. Clicar no número abre as novidades.
+
+## Central de Relatórios
+
+Abra a Central pelo menu lateral. O filtro global limita as obras disponíveis. Para comparar sub-obras, selecione a obra principal e marque as sub-obras desejadas na Central. A Central usa os acessos existentes, incluindo a permissão de exportar fotos e ocorrências.
+
+1. Escolha um modelo ou marque as fontes. O período considera a data de registro da ocorrência, da foto, da folha de RDO ou do boletim de chuva. Funcionários e equipamentos mostram o cadastro atual vinculado às obras, sem custos.
+2. Ajuste título, cabeçalho, rodapé, indicadores, gráfico e fichas. Para um resumo, desative as fichas. O gráfico conta registros, inclusive quando há vários módulos para uma mesma data.
+3. Marque os itens e as fotografias. A busca também restringe o arquivo. Para selecionar alguns itens com buscas diferentes, desmarque todos antes da primeira busca e limpe a busca ao terminar.
+4. Confira a prévia A4 e exporte. A prévia usa o gerador PDF. A paginação de Word e Excel depende do aplicativo. Os relatórios internos complementam os documentos oficiais dos módulos.
+
+Os modelos pessoais guardam apresentação, período e fontes no navegador. Períodos relativos são recalculados ao usar o modelo. Obras, textos de busca, registros e fotos individuais precisam ser escolhidos a cada uso. O histórico armazena os dados das últimas 50 exportações locais por conta, sem cópias dos arquivos. Limpar os dados do site apaga essas preferências e o histórico local.
