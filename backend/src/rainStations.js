@@ -488,6 +488,18 @@ function createRainStationService(db, { getActiveClosure, syncRdoWeather, monthO
   return {
     SINCE_START,
     stationForDate,
+    // Só a base vigente na data, inclusive quando herdada da obra principal.
+    readingForProject(pid, date) {
+      const station = stationForDate(pid, date);
+      const reading = station && q.reading.get(station.id, date);
+      if (!reading) return null;
+      const shifts = normalizeShifts(reading);
+      return {
+        project_id: Number(pid), record_date: date, station_id: station.id,
+        station_name: station.name, from_station: true,
+        ...shifts, ...deriveDayFields(shifts), hours_lost: null
+      };
+    },
     linkRanges,
     resyncProject,
     afterManualSave,

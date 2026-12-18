@@ -1,3 +1,4 @@
+import { localDate } from '../lib/occurrenceReport';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   FileText,
@@ -313,21 +314,17 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     selectedProjectId !== 'ALL' ? selectedProjectId : (projects[0]?.id || '')
   );
 
-  // Quick Year and Month filters
-  const [selectedYear, setSelectedYear] = useState('2026');
-  const [selectedMonth, setSelectedMonth] = useState('ALL');
-
-  // Interval filter for RDO pills and exports
-  const [fromDate, setFromDate] = useState('2026-10-01');
-  const [toDate, setToDate] = useState('2026-11-30');
-
-  // Current active date being viewed / edited
-  const [currentDate, setCurrentDate] = useState('2026-11-01');
-
-  // Custom Calendar Dropdown State
+  // A folha abre no dia local, inclusive depois das 21h no Brasil.
+  const [today] = useState(() => localDate(new Date()));
+  const [year, month] = today.split('-');
+  const [selectedYear, setSelectedYear] = useState(year);
+  const [selectedMonth, setSelectedMonth] = useState(month);
+  const [fromDate, setFromDate] = useState(today.slice(0, 7) + '-01');
+  const [toDate, setToDate] = useState(() => localDate(new Date(Number(year), Number(month), 0)));
+  const [currentDate, setCurrentDate] = useState(today);
   const [calendarOpen, setCalendarOpen] = useState(false);
-  const [calMonth, setCalMonth] = useState(10); // 0-based: 10 = Nov
-  const [calYear, setCalYear] = useState(2026);
+  const [calMonth, setCalMonth] = useState(Number(month) - 1);
+  const [calYear, setCalYear] = useState(Number(year));
   const calendarRef = useRef(null);
 
   // Loading & Action states
@@ -554,6 +551,8 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             precipitation_mm: data.precipitation_mm,
             suggested_weather: data.suggested_weather,
             pluviometry: data.pluviometry,
+            rain_station_name: data.rain_station_name,
+            precipitation_input: data.precipitation_mm == null ? prev.precipitation_input : '',
             weather_condition: followsPluviometry ? data.suggested_weather : prev.weather_condition
           };
         });
@@ -589,7 +588,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
 
   const handleMonthFilterChange = (mo) => {
     setSelectedMonth(mo);
-    const yr = selectedYear === 'ALL' ? '2026' : selectedYear;
+    const yr = selectedYear === 'ALL' ? year : selectedYear;
     if (mo === 'ALL') {
       setFromDate(`${yr}-01-01`);
       setToDate(`${yr}-12-31`);
@@ -609,7 +608,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   };
 
   const handleSetToday = () => {
-    const now = new Date().toISOString().slice(0, 10);
+    const now = localDate(new Date());
     setCurrentDate(now);
   };
 
@@ -1007,7 +1006,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   } = sheetHeaderFor(rdoData);
 
   const dateParts = useMemo(() => {
-    if (!currentDate) return { day: '01', month: '01', year: '2026', weekdayKey: 1 };
+    if (!currentDate) return { day: '01', month: '01', year, weekdayKey: 1 };
     const [y, m, d] = currentDate.split('-').map(Number);
     const dt = new Date(Date.UTC(y, m - 1, d));
     return {
@@ -2136,9 +2135,8 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                   className="w-full sm:w-auto border border-slate-300 rounded-lg px-2 py-1.5 sm:py-1 text-xs font-semibold bg-white"
                 >
                   <option value="ALL">Todos os Anos</option>
-                  <option value="2026">2026</option>
-                  <option value="2025">2025</option>
-                  <option value="2024">2024</option>
+                  {Array.from(new Set([year, '2026', '2025', '2024', ...existingRdos.map(r => r.rdo_date.slice(0,4))]))
+                    .sort().reverse().map(y => <option key={y} value={y}>{y}</option>)}
                 </select>
               </div>
 
@@ -2858,6 +2856,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                       </span>
                       {rdoData.pluviometry && (
                         <span className="text-[10px] text-sky-700">
+                          {rdoData.pluviometry.station_name && <strong>{rdoData.pluviometry.station_name} · </strong>}
                           manhã {formatMm(rdoData.pluviometry.morning_mm)} · tarde {formatMm(rdoData.pluviometry.afternoon_mm)} · noite{' '}
                           {formatMm(rdoData.pluviometry.night_mm)}
                           {Number(rdoData.pluviometry.hours_lost) > 0
@@ -2876,12 +2875,18 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                         disabled={isLocked}
                         value={rdoData.precipitation_input ?? ''}
                         onChange={(e) => setRdoData({ ...rdoData, precipitation_input: e.target.value })}
-                        placeholder="0,0"
+                        placeholder="—"
                         aria-label="Precipitação do dia em mm"
                         className="w-20 px-1.5 py-0.5 rounded border border-amber-300 bg-white text-xs font-mono text-slate-900"
                       />
                       <span>mm</span>
-                      <span className="font-medium">Sem lançamento na Pluviometria. Ao salvar, grava também no Módulo 7.</span>
+                      <span className="font-medium">
+                        {rdoData.project_code} · {formatDateBR(currentDate)} · {' '}
+                        {monthClosure ? 'Sem medição na emissão do mês fechado.' : rdoData.rain_station_name
+                          ? `Sem leitura na base ${rdoData.rain_station_name} nesta data.`
+                          : 'Sem boletim local nem base vinculada nesta data. Confira Pluviometria → Bases.'}
+                        {!isLocked && ' Preencha apenas se tiver uma medição. Ao salvar, ela será registrada no módulo 7.'}
+                      </span>
                     </div>
                   )}
                 </div>

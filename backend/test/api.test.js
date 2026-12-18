@@ -1758,3 +1758,31 @@ test('versão pública acompanha o histórico e preserva as contagens após o PR
   assert.equal(history.get(53), '53.14.17.12.10.12');
   assert.equal(history.get(54), '54.14.17.12.10.13');
 });
+
+test('RDO consulta somente a base vigente e preserva zero local', async () => {
+  const token = await login('cesarsecco@gmail.com');
+  const post = (url, body) => api(url, { method: 'POST', token, body });
+  const date = '2036-12-01';
+  const day = async pid => (await api(`/api/rdo/by-date?projectId=${pid}&date=${date}`, { token })).data;
+  const station = await post('/api/rain-stations', { name: 'INMET - A999 Teste', kind: 'INMET', code: 'A999' });
+  const sid = station.data.id;
+  assert.equal((await post('/api/rain-stations/project/2', { station_id: sid, valid_from: date })).status, 201);
+  assert.equal((await post(`/api/rain-stations/${sid}/import`, {
+    records: [{ record_date: date, rainfall_mm: 7.4, morning_mm: 7.4 }], mode: 'KEEP'
+  })).status, 201);
+  // Simula a falta do boletim materializado no banco temporário.
+  const db = new (require('node:sqlite').DatabaseSync)(path.join(tmpDir, 'axis_obra.db'));
+  try {
+    assert.equal(db.prepare('DELETE FROM pluviometry WHERE project_id=? AND record_date=?').run(2, date).changes, 1);
+  } finally { db.close(); }
+  const sheet = await day(2);
+  assert.equal(sheet.precipitation_mm, 7.4);
+  assert.equal(sheet.pluviometry.morning_mm, 7.4);
+  assert.equal(sheet.weather_condition, 'CHUVOSO');
+  assert.equal((await day(3)).precipitation_mm, null);
+  const saved = await post('/api/rdo', { project_id: 2, rdo_date: date, precipitation_mm: 0 });
+  assert.equal(saved.data.precipitation_mm, 7.4);
+  assert.equal((await day(2)).precipitation_mm, 7.4);
+  await post('/api/pluviometry', { project_id: 2, record_date: date, rainfall_mm: 0, morning_weather: 'SOL', afternoon_weather: 'SOL' });
+  assert.equal((await day(2)).precipitation_mm, 0);
+});

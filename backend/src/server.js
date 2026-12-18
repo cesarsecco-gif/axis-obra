@@ -4626,8 +4626,16 @@ function suggestWeatherFromPluviometry(pluv, fallback = 'BOM') {
   return 'BOM';
 }
 
-const getDayPluviometry = (projectId, date) =>
+const getLocalPluviometry = (projectId, date) =>
   db.prepare('SELECT * FROM pluviometry WHERE project_id = ? AND record_date = ? ORDER BY id DESC LIMIT 1').get(projectId, date);
+
+// Consulta para o RDO. Uma leitura local (inclusive 0 mm) sempre prevalece.
+// Consultar uma folha não cria boletins nem altera a base de outras obras.
+function getDayPluviometry(pid, date) {
+  const local = getLocalPluviometry(pid, date);
+  if (local || getActiveClosure(pid, monthOf(date))) return local;
+  return rainStations.readingForProject(pid, date);
+}
 
 // Precipitação do dia (Módulo 7) e clima sugerido. Folha em rascunho com clima não ajustado à mão
 // acompanha a pluviometria; folha finalizada mantém o clima gravado.
@@ -4638,6 +4646,7 @@ const withLiveWeather = (rdo) => {
   const followsPluviometry = pluv && rdo.status !== 'final' && !Number(rdo.weather_manual);
   return {
     ...rdo,
+    pluviometry: pluv || null,
     weather_condition: followsPluviometry ? suggested : rdo.weather_condition,
     suggested_weather: pluv ? suggested : null,
     precipitation_mm: pluv ? Number(pluv.rainfall_mm) || 0 : null
@@ -5227,11 +5236,9 @@ function monthChecklist(projectId, month) {
   const days = monthDays(month);
   const rdos = db.prepare('SELECT * FROM rdo_records WHERE project_id = ? AND substr(rdo_date, 1, 7) = ?').all(pid, month);
   const byDate = new Map(rdos.map((r) => [r.rdo_date, r]));
-  const pluvDates = new Set(
-    db.prepare('SELECT record_date FROM pluviometry WHERE project_id = ? AND substr(record_date, 1, 7) = ?').all(pid, month).map((r) => r.record_date)
-  );
+  const rainByDate = new Map(days.map(date => [date, getDayPluviometry(pid, date)]));
   const missingRdo = days.filter((d) => !byDate.has(d));
-  const missingPrecipitation = days.filter((d) => !pluvDates.has(d));
+  const missingPrecipitation = days.filter((d) => !rainByDate.get(d));
   const drafts = rdos.filter((r) => r.status !== 'final').map((r) => r.rdo_date).sort();
   const missingSignatories = [];
   for (const d of days) {
@@ -5260,7 +5267,7 @@ function monthChecklist(projectId, month) {
     }
   }
   for (const d of days) {
-    const pl = pluvDates.has(d) ? getDayPluviometry(pid, d) : null;
+    const pl = rainByDate.get(d);
     if (pl) totalMm += Number(pl.rainfall_mm) || 0;
   }
   const signatoriesAtEnd = signatoriesAt(pid, days[days.length - 1]);
@@ -5503,6 +5510,9 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
 
   const pluv = getDayPluviometry(pid, date);
 
+  const station = !pluv && !getActiveClosure(pid, monthOf(date)) ? rainStations.stationForDate(pid, date) : null;
+  const rainStationName = station?.name || null;
+
   const settings = db.prepare('SELECT * FROM report_settings WHERE id = 1').get() || {};
   const project = db.prepare('SELECT id, code, name FROM projects WHERE id = ?').get(pid);
 
@@ -5526,7 +5536,8 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
       available_photos: photos,
       suggested_services: autoServices,
       recurring_suggestions: out.recurring_suggestions,
-      pluviometry: out.month_closure ? out.pluviometry || null : pluv || null,
+      rain_station_name: rainStationName,
+      pluviometry: out.pluviometry || null,
       settings: out.month_closure ? out.settings : settings
     });
   }
@@ -5565,6 +5576,7 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
     available_photos: photos,
     suggested_services: autoServices,
     pluviometry: pluv || null,
+    rain_station_name: rainStationName,
     settings,
     status: 'draft'
   });
@@ -6262,7 +6274,7 @@ app.post('/api/pluviometry', authenticate, (req, res) => {
   const finalAfternoonMm = shiftSum === 0 && totalMm > 0 ? totalMm : aMm;
 
   // Um registro por obra e dia: se o dia já veio da base pluviométrica, o lançamento completa esse registro
-  const sameDay = getDayPluviometry(pid, record_date);
+  const sameDay = getLocalPluviometry(pid, record_date);
   const info = db
     .prepare(
       sameDay
