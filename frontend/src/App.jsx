@@ -1,6 +1,8 @@
+import { allowedSources } from './lib/reportCenter';
 import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import {
   LayoutDashboard,
+  Files,
   Camera,
   ClipboardList,
   AlertTriangle,
@@ -49,8 +51,10 @@ const PluviometryView = lazy(() => import('./components/PluviometryView'));
 const SettingsView = lazy(() => import('./components/SettingsView'));
 const AccountsView = lazy(() => import('./components/AccountsView'));
 
+const ReportCenter = lazy(() => import('./components/ReportCenter'));
 const NAV_ITEMS = [
   { id: 'DASHBOARD', label: 'Painel Consolidado', icon: LayoutDashboard, badge: null },
+  { id: 'REPORTS', label: 'Central de Relatórios', icon: Files, badge: null },
   { id: 'PHOTOS', label: '1. Registro Fotográfico', icon: Camera, badge: 'Módulo 1' },
   { id: 'RDO', label: '2. Diário de Obras (RDO)', icon: ClipboardList, badge: 'Módulo 2' },
   { id: 'OCCURRENCES', label: '3. Registro de Ocorrências', icon: AlertTriangle, badge: 'Módulo 3' },
@@ -188,7 +192,7 @@ export default function App() {
   }
 
   // Módulos que o perfil de acesso permite ver
-  const visibleNav = NAV_ITEMS.filter((item) => can(currentUser, item.id));
+  const visibleNav = NAV_ITEMS.filter(item => item.id === 'REPORTS' ? allowedSources(currentUser).length > 0 : can(currentUser, item.id));
   const currentNav = visibleNav.some((i) => i.id === activeNav) ? activeNav : visibleNav[0]?.id;
   const roleLabel = currentUser.role_info?.name || currentUser.role;
   const allProjectsAccess = currentUser.permissions === 'ALL' || currentUser.role_info?.scope === 'ALL';
@@ -536,6 +540,7 @@ export default function App() {
           <Suspense fallback={moduleFallback}>
           {/* Trocar entre "todas" e uma obra principal (as duas chegam como "todas") recarrega o módulo */}
           <React.Fragment key={`scope-${scopeGroupId || 'none'}`}>
+          {currentNav === 'REPORTS' && <ReportCenter key={currentUser.id + ':' + selectedProjectId} user={currentUser} projects={scopeProjects} projectId={viewProjectId} />}
           {currentNav === 'DASHBOARD' && (
             <DashboardView
               dashboardState={dashboardState}
