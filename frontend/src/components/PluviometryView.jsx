@@ -833,7 +833,14 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
             td { padding: 4px 6px; border: 1px solid #cbd5e1; text-align: center; }
             tr.total-row td { font-weight: bold; background: #f1f5f9; }
             .footer { margin-top: 8px; padding-top: 4px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 10px; }
-            @media print { .toolbar { display: none !important; } }
+            .daily-log { margin-top: 8px; }
+            @media print {
+              .toolbar { display: none !important; }
+              .daily-log { page-break-before: always; break-before: page; margin-top: 0; }
+              .daily-log thead { display: table-header-group; }
+              .daily-log tr, .footer { break-inside: avoid; }
+              .daily-log td { overflow-wrap: anywhere; }
+            }
           </style>
         </head>
         <body>
@@ -945,7 +952,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
               </div>
             </div>
 
-            <table style="margin-top:8px;">
+            <table class="daily-log">
               <thead>
                 <tr><th colspan="9" class="section-title">REGISTROS DIÁRIOS DETALHADOS DO PERÍODO (${analytics.summary})</th></tr>
                 <tr>
@@ -968,7 +975,6 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
             <div class="footer">
               <span>AXIS OBRA • Controle Meteorológico</span>
               <span>${footerText}</span>
-              <span>Página 1</span>
             </div>
           </div>
           <script>
