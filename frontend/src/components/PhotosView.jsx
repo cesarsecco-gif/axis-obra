@@ -1,3 +1,4 @@
+import { localDate } from '../lib/occurrenceReport';
 import { matchesPhotoDate } from '../lib/photoDates';
 import React, { useState, useEffect, useMemo } from 'react';
 import ImageZoomViewer from './ImageZoomViewer';
@@ -15,6 +16,7 @@ import {
   Sun,
   Cloud,
   CloudRain,
+  Clock,
   Sparkles,
   Building2,
   FolderOpen,
@@ -84,11 +86,43 @@ const DEFAULT_STAGES = [
 ];
 
 const WEATHER_LABELS = {
+  PENDENTE: { label: 'Aguardando pluviometria', icon: Clock, color: 'text-amber-600' },
+  IMPRATICAVEL: { label: 'Impraticável', icon: CloudRain, color: 'text-rose-600' },
+  SEM_EXPEDIENTE: { label: 'Sem expediente', icon: Clock, color: 'text-slate-500' },
   SOL: { label: 'Ensolarado', icon: Sun, color: 'text-amber-500' },
   NUBLADO: { label: 'Nublado', icon: Cloud, color: 'text-slate-500' },
   CHUVA_FRACA: { label: 'Chuva Fraca', icon: CloudRain, color: 'text-blue-500' },
   CHUVA_FORTE: { label: 'Chuva Forte', icon: CloudRain, color: 'text-indigo-600' }
 };
+
+function AutoWeatherPreview({ projectId, date }) {
+  const [label, setLabel] = useState('');
+  useEffect(() => {
+    if (!projectId || !date) return;
+    let active = true;
+    const refresh = async () => {
+      if (document.hidden) return;
+      try {
+        const params = new URLSearchParams({ projectId, date });
+        const data = await apiRequest('/api/photos/weather-preview?' + params);
+        if (active) setLabel(WEATHER_LABELS[data.condition].label);
+      } catch {
+        if (active) setLabel('Não foi possível consultar o clima');
+      }
+    };
+    refresh();
+    const timer = setInterval(refresh, 60000);
+    window.addEventListener('focus', refresh);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [projectId, date]);
+  return <p className="mt-1 text-xs text-sky-800" role="status">
+    {projectId && date ? label || 'Consultando…' : 'Selecione obra e data'}. Atualiza com o Módulo 7.
+  </p>;
+}
 
 const MONTH_NAMES = [
   'Janeiro',
@@ -195,8 +229,8 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
   // Common batch defaults (for New Photo Batch) & single Edit form
   const initialCommonForm = {
     project_id: selectedProjectId !== 'ALL' ? selectedProjectId : (projects[0]?.id || ''),
-    taken_at: new Date().toISOString().slice(0, 10),
-    weather_condition: 'SOL',
+    taken_at: localDate(new Date()),
+    weather_condition: 'AUTO',
     default_stage: defaultStageCode,
     default_location_area: '',
     // Used when editing a single existing photo:
@@ -289,6 +323,38 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
     loadPhotos();
   }, [selectedProjectId, stageFilter]);
 
+  const hasAutoWeather = photos.some(photo => photo.weather_auto);
+  useEffect(() => {
+    if (!hasAutoWeather) return;
+    let active = true;
+    let busy = false;
+    const refresh = async () => {
+      if (document.hidden || busy) return;
+      busy = true;
+      try {
+        const params = new URLSearchParams({ weatherOnly: '1', projectId: selectedProjectId || 'ALL', stage: stageFilter });
+        const rows = await apiRequest('/api/photos?' + params);
+        if (!active) return;
+        const conditions = new Map(rows.map(row => [row.id, row.weather_condition]));
+        setPhotos(prev => {
+          const changed = photo => photo.weather_auto && conditions.has(photo.id)
+            && conditions.get(photo.id) !== photo.weather_condition;
+          if (!prev.some(changed)) return prev;
+          return prev.map(photo => changed(photo) ? { ...photo, weather_condition: conditions.get(photo.id) } : photo);
+        });
+      } catch (err) {
+        console.warn('Falha ao consultar clima das fotos', err);
+      } finally { busy = false; }
+    };
+    const timer = setInterval(refresh, 60000);
+    window.addEventListener('focus', refresh);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [hasAutoWeather, selectedProjectId, stageFilter]);
+
   const openCreateModal = () => {
     setEditingPhoto(null);
     setError('');
@@ -318,7 +384,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
       stage: photo.stage || defaultStageCode,
       location_area: photo.location_area || '',
       taken_at: String(photo.taken_at || '').slice(0, 10),
-      weather_condition: photo.weather_condition || 'SOL',
+      weather_condition: photo.weather_auto ? 'AUTO' : photo.weather_condition || 'SOL',
       latitude: hasGps(photo) ? Number(photo.latitude) : null,
       longitude: hasGps(photo) ? Number(photo.longitude) : null,
       gps_source: hasGps(photo) ? photo.gps_source || 'MANUAL' : '',
@@ -1258,8 +1324,8 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                 {photo.author_name || 'Equipe Técnica'}
               </span>
               <div className="flex items-center gap-1.5">
-                <span className="inline-flex items-center gap-1 text-slate-600 mr-1" title={weatherInfo.label}>
-                  <WeatherIcon className={`w-3.5 h-3.5 ${weatherInfo.color}`} />
+                <span className="inline-flex items-center gap-1 text-slate-600 mr-1" title={weatherInfo.label + (photo.weather_auto && photo.weather_condition !== 'PENDENTE' ? ' · Pluviometria' : '')}>
+                  <WeatherIcon aria-label={weatherInfo.label} className={`w-3.5 h-3.5 ${weatherInfo.color}`} />
                 </span>
                 {canEditPhoto && (
                   <button
@@ -1903,11 +1969,15 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                         onChange={(e) => setForm({ ...form, weather_condition: e.target.value })}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                       >
+                        <option value="AUTO">Automático · Pluviometria</option>
                         <option value="SOL">Ensolarado</option>
                         <option value="NUBLADO">Nublado</option>
                         <option value="CHUVA_FRACA">Chuva Fraca</option>
                         <option value="CHUVA_FORTE">Chuva Forte</option>
                       </select>
+                      {form.weather_condition === 'AUTO' && (
+                        <AutoWeatherPreview key={form.project_id + '/' + form.taken_at} projectId={form.project_id} date={form.taken_at} />
+                      )}
                     </div>
                   </div>
 
@@ -2096,11 +2166,15 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                           onChange={(e) => setForm({ ...form, weather_condition: e.target.value })}
                           className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                         >
+                          <option value="AUTO">Automático · Pluviometria</option>
                           <option value="SOL">Ensolarado</option>
                           <option value="NUBLADO">Nublado</option>
                           <option value="CHUVA_FRACA">Chuva Fraca</option>
                           <option value="CHUVA_FORTE">Chuva Forte</option>
                         </select>
+                        {form.weather_condition === 'AUTO' && (
+                          <AutoWeatherPreview key={form.project_id + '/' + form.taken_at} projectId={form.project_id} date={form.taken_at} />
+                        )}
                       </div>
 
                       <div>

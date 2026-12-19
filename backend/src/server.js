@@ -2678,6 +2678,35 @@ function backfillOccurrencePhotoGps() {
 }
 backfillOccurrencePhotoGps();
 
+// AUTO é a preferência persistida. A leitura atual vale mesmo para fotos anteriores à importação.
+function photoWeather(pid, day) {
+  const rain = getDayPluviometry(pid, day);
+  if (!rain) return 'PENDENTE';
+  const shifts = [rain.morning_weather, rain.afternoon_weather, rain.night_weather];
+  if (shifts.includes('IMPRATICAVEL')) return 'IMPRATICAVEL';
+  if (shifts.includes('CHUVA_FORTE')) return 'CHUVA_FORTE';
+  if (shifts.includes('CHUVA_FRACA')) return 'CHUVA_FRACA';
+  if (Number(rain.rainfall_mm) > 0) return rain.rainfall_mm >= 10 ? 'CHUVA_FORTE' : 'CHUVA_FRACA';
+  if (shifts.includes('NUBLADO')) return 'NUBLADO';
+  return shifts.includes('SOL') ? 'SOL' : 'SEM_EXPEDIENTE';
+}
+
+function resolvePhotoWeather(row, cache = new Map()) {
+  if (row?.weather_condition !== 'AUTO') return row;
+  const day = String(row.taken_at).slice(0, 10);
+  const key = row.project_id + '/' + day;
+  if (!cache.has(key)) cache.set(key, photoWeather(row.project_id, day));
+  return { ...row, weather_auto: true, weather_condition: cache.get(key) };
+}
+
+app.get('/api/photos/weather-preview', authenticate, (req, res) => {
+  const pid = Number(req.query.projectId);
+  const date = String(req.query.date || '');
+  if (!canUserAccessProject(req.user, pid)) return res.sendStatus(403);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.sendStatus(400);
+  res.json({ condition: photoWeather(pid, date) });
+});
+
 app.get('/api/photos', authenticate, (req, res) => {
   const { projectId, stage } = req.query;
   const accessible = req.accessibleProjectIds;
@@ -2707,8 +2736,18 @@ app.get('/api/photos', authenticate, (req, res) => {
     params.push(stage);
   }
 
+  const cache = new Map();
+  if (req.query.weatherOnly === '1') {
+    query += " AND ph.weather_condition = 'AUTO'";
+    if (!perms.can(req.role, 'OCCURRENCES', 'view')) query += " AND COALESCE(ph.origin, 'GALERIA') = 'GALERIA'";
+    const results = db.prepare(query).all(...params).map(row => {
+      const { id, weather_condition } = resolvePhotoWeather(row, cache);
+      return { id, weather_condition };
+    });
+    return res.json(results);
+  }
   query += ' ORDER BY ph.taken_at DESC, ph.id DESC';
-  const rows = db.prepare(query).all(...params).map(withFileSize);
+  const rows = db.prepare(query).all(...params).map(row => resolvePhotoWeather(withFileSize(row), cache));
   // Quem não vê ocorrências não vê as evidências enviadas por elas.
   if (!perms.can(req.role, 'OCCURRENCES', 'view')) {
     return res.json(rows.filter((r) => (r.origin || 'GALERIA') === 'GALERIA'));
@@ -2739,6 +2778,7 @@ function photoReportRow(id) {
 }
 
 function photoReportPhotos(reportId) {
+  const cache = new Map();
   return db
     .prepare(
       `SELECT ph.*, p.name as project_name, p.code as project_code, u.name as author_name, i.position AS report_position
@@ -2750,7 +2790,7 @@ function photoReportPhotos(reportId) {
        ORDER BY i.position ASC, ph.taken_at ASC, ph.id ASC`
     )
     .all(Number(reportId))
-    .map(withFileSize);
+    .map(row => resolvePhotoWeather(withFileSize(row), cache));
 }
 
 // Valida o corpo de criação/edição. Devolve { error } ou os valores limpos.
@@ -3063,7 +3103,7 @@ app.get('/api/photos/:id', authenticate, (req, res) => {
   if (!canUserAccessProject(req.user, row.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
   const canSeeOcc = perms.can(req.role, 'OCCURRENCES', 'view');
   if (!canSeeOcc && (row.origin || 'GALERIA') !== 'GALERIA') return res.status(403).json({ error: 'Sem acesso a esta foto.' });
-  const photo = withFileSize(row);
+  const photo = resolvePhotoWeather(withFileSize(row));
   res.json(canSeeOcc ? attachLinkedOccurrences([photo])[0] : photo);
 });
 
@@ -3178,7 +3218,7 @@ app.post('/api/photos', authenticate, upload.single('image'), (req, res) => {
     .get(Number(info.lastInsertRowid));
 
   if (created) syncRdoFromPhotos(created.project_id, created.taken_at);
-  res.status(201).json(withFileSize(created));
+  res.status(201).json(resolvePhotoWeather(withFileSize(created)));
 });
 
 app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
@@ -3296,7 +3336,7 @@ app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
   }
   // Laudo/título da foto vai para as folhas dos relatórios fotográficos em que ela está.
   syncReportsOfPhoto(existing.id);
-  res.json(withFileSize(updated));
+  res.json(resolvePhotoWeather(withFileSize(updated)));
 });
 
 app.delete('/api/photos/:id', authenticate, (req, res) => {
