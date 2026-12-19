@@ -966,7 +966,7 @@ export default function PhotoReportModal({
             <td style="border:1px solid #cbd5e1; padding:6px;">${p.stage || '—'}</td>
             <td style="border:1px solid #cbd5e1; padding:6px; font-weight:bold;">${p.title || ''}</td>
             <td style="border:1px solid #cbd5e1; padding:6px;">${p.description || ''}</td>
-            <td style="text-align:center; border:1px solid #cbd5e1; padding:6px;">${p.weather_condition || 'SOL'}</td>
+            <td style="text-align:center; border:1px solid #cbd5e1; padding:6px;">${p.weather_condition === 'PENDENTE' ? 'Aguardando pluviometria' : p.weather_condition || 'SOL'}</td>
             <td style="border:1px solid #cbd5e1; padding:6px;">${p.author_name || 'Equipe Técnica'}</td>
             <td style="border:1px solid #cbd5e1; padding:6px;"><a href="${fullImgUrl}">${fullImgUrl}</a></td>
           </tr>

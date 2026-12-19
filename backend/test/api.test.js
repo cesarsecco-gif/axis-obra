@@ -1786,3 +1786,35 @@ test('RDO consulta somente a base vigente e preserva zero local', async () => {
   await post('/api/pluviometry', { project_id: 2, record_date: date, rainfall_mm: 0, morning_weather: 'SOL', afternoon_weather: 'SOL' });
   assert.equal((await day(2)).precipitation_mm, 0);
 });
+
+test('foto automática acompanha a pluviometria posterior e respeita edição manual', async () => {
+  const token = await login('cesarsecco@gmail.com');
+  const date = '2034-08-23';
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const created = await api('/api/photos', { method: 'POST', token, body: {
+    project_id: 1, taken_at: date, title: 'Teste clima', stage: 'ESTRUTURA', weather_condition: 'AUTO',
+    image_base64: `data:image/png;base64,${png}`
+  } });
+  assert.equal(created.data.weather_condition, 'PENDENTE');
+  const url = '/api/photos/' + created.data.id;
+  const read = async () => (await api(url, { token })).data;
+  const rain = await api('/api/pluviometry', { method: 'POST', token, body: {
+    project_id: 1, record_date: date, morning_weather: 'SOL', afternoon_weather: 'CHUVA_FRACA', rainfall_mm: 7.4
+  } });
+  assert.equal((await read()).weather_condition, 'CHUVA_FRACA');
+  const gallery = await api('/api/photos?projectId=1', { token });
+  assert.equal(gallery.data.find(p => p.id === created.data.id).weather_auto, true);
+  const refresh = await api("/api/photos?projectId=1&weatherOnly=1", { token });
+  assert.equal(refresh.data.find(p => p.id === created.data.id).weather_condition, "CHUVA_FRACA");
+  const preview = await api('/api/photos/weather-preview?projectId=1&date=' + date, { token });
+  assert.equal(preview.data.condition, 'CHUVA_FRACA');
+  await api('/api/pluviometry/' + rain.data.id, { method: 'DELETE', token });
+  assert.equal((await read()).weather_condition, 'PENDENTE');
+  await api(url, { method: 'PUT', token, body: { weather_condition: 'NUBLADO' } });
+  await api('/api/pluviometry', { method: 'POST', token, body: {
+    project_id: 1, record_date: date, morning_weather: 'SOL', afternoon_weather: 'SOL', rainfall_mm: 0
+  } });
+  assert.equal((await read()).weather_condition, 'NUBLADO');
+  await api(url, { method: 'PUT', token, body: { weather_condition: 'AUTO' } });
+  assert.equal((await read()).weather_condition, 'SOL');
+});
