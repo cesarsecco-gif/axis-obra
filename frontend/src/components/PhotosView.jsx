@@ -143,7 +143,7 @@ const MONTH_NAMES = [
 const FIELD_DESTINATIONS = {
   title: 'Vai para: relatório fotográfico (Serviço), carimbo da foto e lista de serviços do RDO do dia.',
   location: 'Vai para: relatório fotográfico (Local) e carimbo da foto. Em branco, o relatório imprime "Canteiro".',
-  description: 'Vai para: RDO do dia de cada relatório fotográfico criado com esta foto (observações) e relatório fotográfico, logo após o título.'
+  description: 'Vai para: observações do RDO do dia da foto (quando marcada como Serviço executado), RDO do dia de cada relatório fotográfico criado com esta foto e relatório fotográfico, logo após o título.'
 };
 
 function FieldHint({ children }) {
@@ -1285,7 +1285,7 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
               {isServicePhoto(photo) && (
                 <span
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 text-sky-800 border border-sky-200"
-                  title="O título vira serviço no RDO do dia"
+                  title="O título vira serviço e o laudo vai para as observações do RDO do dia"
                 >
                   <ClipboardList className="w-3 h-3" />
                   RDO

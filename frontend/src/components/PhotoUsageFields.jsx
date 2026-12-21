@@ -47,7 +47,7 @@ export default function PhotoUsageFields({ inReport, isService, takenAt, occurre
         onToggle={(v) => onChange({ is_service: v ? 1 : 0 })}
         icon={ClipboardList}
         title="Serviço executado"
-        detail={isService ? `O título vira serviço no RDO de ${dayBR(takenAt) || 'seu dia'}` : 'Não gera serviço no RDO'}
+        detail={isService ? `O título vira serviço e o laudo vai para as observações do RDO de ${dayBR(takenAt) || 'seu dia'}` : 'Não gera serviço no RDO'}
       />
       <div className="flex items-start gap-2.5">
         <AlertTriangle className="w-4 h-4 text-rose-600 mt-0.5 shrink-0" />
