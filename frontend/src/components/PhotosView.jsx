@@ -44,7 +44,7 @@ import {
 } from 'lucide-react';
 import PhotoUsageFields from './PhotoUsageFields';
 import ReportPhotoPicker from './ReportPhotoPicker';
-import { USAGE_FILTERS, matchesUsage, usageCounts, isInReport, isServicePhoto, phaseTag } from '../lib/photoUsage';
+import { USAGE_FILTERS, matchesUsage, usageCounts, isInReport, isServicePhoto, feedsRdo, phaseTag } from '../lib/photoUsage';
 import { apiRequest, formatDateBR, can } from '../api';
 import { compressPhoto, formatBytes, isTouchDevice, PHOTO_MAX_DIMENSION } from '../imageUtils';
 import PhotoReportModal from './PhotoReportModal';
@@ -141,9 +141,9 @@ const MONTH_NAMES = [
 
 // Onde cada campo da foto aparece depois de salvo (legenda abaixo do campo).
 const FIELD_DESTINATIONS = {
-  title: 'Vai para: relatório fotográfico (Serviço), carimbo da foto e lista de serviços do RDO do dia.',
+  title: 'Vai para: relatório fotográfico (Serviço), carimbo da foto e lista de serviços do RDO do dia (só se a foto estiver num relatório fotográfico criado).',
   location: 'Vai para: relatório fotográfico (Local) e carimbo da foto. Em branco, o relatório imprime "Canteiro".',
-  description: 'Vai para: observações do RDO do dia da foto (quando marcada como Serviço executado), RDO do dia de cada relatório fotográfico criado com esta foto e relatório fotográfico, logo após o título.'
+  description: 'Vai para: relatório fotográfico, logo após o título, e observações do RDO do dia da foto quando ela está num relatório fotográfico criado (e marcada como Serviço executado).'
 };
 
 function FieldHint({ children }) {
@@ -1282,10 +1282,10 @@ export default function PhotosView({ projects, selectedProjectId, onRefreshDashb
                   Fora do relatório
                 </span>
               )}
-              {isServicePhoto(photo) && (
+              {feedsRdo(photo) && (
                 <span
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 text-sky-800 border border-sky-200"
-                  title="O título vira serviço e o laudo vai para as observações do RDO do dia"
+                  title="Está num relatório fotográfico criado: o título vira serviço e o laudo vai para as observações do RDO do dia"
                 >
                   <ClipboardList className="w-3 h-3" />
                   RDO

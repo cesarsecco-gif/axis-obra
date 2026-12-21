@@ -163,7 +163,7 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
                 {editing ? 'Editar relatório fotográfico' : 'Novo relatório fotográfico'}
               </h3>
               <p className="text-xs text-slate-500">
-                O título de cada foto vai para este relatório e o laudo vai para o RDO vinculado. Uma foto pode estar em mais de um relatório.
+                Só as fotos escolhidas vão para o RDO: título e laudo de cada uma entram na folha do dia da foto. Uma foto pode estar em mais de um relatório.
               </p>
             </div>
             <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-600" aria-label="Fechar">
@@ -225,7 +225,7 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
               {rangeError ? (
                 <span className="text-rose-600">{rangeError}</span>
               ) : (
-                <>Laudos vão para a folha RDO de <b>{formatDateBR(to)}</b>.</>
+                <>Fotos escolhidas vão para a folha RDO do dia de cada uma; a folha de <b>{formatDateBR(to)}</b> cita o relatório.</>
               )}
             </p>
           </div>

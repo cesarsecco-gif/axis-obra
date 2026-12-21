@@ -154,9 +154,12 @@ test('perfil só de visualização não cria relatório', async () => {
   assert.ok([201, 403].includes(r.status), JSON.stringify(r.data));
 });
 
-test('opção A: relatório liga à folha do dia (cria rascunho) e leva os laudos', async () => {
+test('opção A: relatório liga à folha da data dele (cria rascunho) e cita o relatório; o laudo vai para o dia da foto', async () => {
   const [a, b] = photos;
-  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { description: 'Trinca no concreto' } });
+  const fotoDia = '2029-02-10';
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: fotoDia, is_service: 1, description: 'Trinca no concreto' } });
+  const folhaFoto = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: fotoDia } });
+  assert.equal(folhaFoto.status, 200, JSON.stringify(folhaFoto.data));
   const date = '2029-02-14';
   const antes = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
   assert.ok(!antes.data.id, 'dia sem folha');
@@ -169,14 +172,18 @@ test('opção A: relatório liga à folha do dia (cria rascunho) e leva os laudo
   const rdo = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
   assert.equal(rdo.data.id, r.data.rdo_id);
   assert.equal(rdo.data.status, 'draft');
-  assert.equal(rdo.data.report_laudos.length, 1);
-  assert.equal(rdo.data.report_laudos[0].laudos[0].laudo, 'Trinca no concreto');
-  assert.match(rdo.data.report_laudos_text, /RELATÓRIO FOTOGRÁFICO "Drenagem" \(2 fotos\): .*Trinca no concreto/);
+  assert.match(rdo.data.report_laudos_text, /RELATÓRIO FOTOGRÁFICO "Drenagem" \(2 fotos\)\./);
+  assert.doesNotMatch(rdo.data.report_laudos_text, /Trinca/);
 
-  // Editar o laudo da foto atualiza a folha rascunho.
+  // A foto entrou num relatório: título vira serviço e laudo vai para a folha do dia dela.
+  const dia = await api(`/api/rdo/by-date?projectId=1&date=${fotoDia}`, { token });
+  assert.ok(JSON.parse(dia.data.services_developed).includes(String(a.title).trim().replace(/\s+/g, ' ').toUpperCase()));
+  assert.match(dia.data.report_laudos_text, /LAUDOS DAS FOTOS DO DIA: .*Trinca no concreto/);
+
+  // Editar o laudo da foto atualiza a folha rascunho do dia.
   await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { description: 'Trinca corrigida' } });
-  const rdo2 = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
-  assert.match(rdo2.data.report_laudos_text, /Trinca corrigida/);
+  const dia2 = await api(`/api/rdo/by-date?projectId=1&date=${fotoDia}`, { token });
+  assert.match(dia2.data.report_laudos_text, /Trinca corrigida/);
 
   // Folha finalizada não muda sozinha: novo relatório vira atualização pendente.
   const fin = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date, status: 'final' } });
@@ -228,31 +235,41 @@ test('relatório por período liga à folha da data final; por data volta a ser 
   assert.equal(up.data.rdo_date, '2029-04-03');
 });
 
-test('foto avulsa com "Serviço executado" leva o laudo para as observações da folha do dia', async () => {
+test('só foto escolhida num relatório criado vai para o RDO (serviço e laudo), uma vez só', async () => {
   const [, , c] = photos.length >= 3 ? photos : [null, null, photos[1]];
   const date = '2029-05-10';
   const nova = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date } });
   assert.equal(nova.status, 200, JSON.stringify(nova.data));
+  const svc = String(c.title).trim().replace(/\s+/g, ' ').toUpperCase();
 
-  const up = await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, description: 'Bueiro desobstruído' } });
-  assert.equal(up.status, 200, JSON.stringify(up.data));
-  const rdo = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
-  const dia = rdo.data.report_laudos.find((r) => r.kind === 'fotos');
-  assert.ok(dia, JSON.stringify(rdo.data.report_laudos));
-  assert.equal(dia.laudos[0].laudo, 'Bueiro desobstruído');
-  assert.match(rdo.data.report_laudos_text, /LAUDOS DAS FOTOS DO DIA: .*Bueiro desobstruído/);
+  // Foto avulsa (fora de relatório criado): nada vai para a folha.
+  await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, description: 'Bueiro desobstruído' } });
+  const avulsa = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.ok(!JSON.parse(avulsa.data.services_developed).includes(svc));
+  assert.ok(!avulsa.data.report_laudos.some((r) => r.kind === 'fotos'));
 
-  // Sem "Serviço executado" o laudo sai da folha.
+  // Escolhida em dois relatórios: serviço e laudo entram na folha do dia, uma vez só.
+  const r1 = await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Bueiros', report_date: '2029-05-31', photo_ids: [c.id] } });
+  await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Bueiros 2', report_date: date, photo_ids: [c.id] } });
+  const dentro = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.ok(JSON.parse(dentro.data.services_developed).includes(svc));
+  assert.equal((dentro.data.report_laudos_text.match(/Bueiro desobstruído/g) || []).length, 1);
+
+  // Desmarcar "Serviço executado" tira mesmo estando no relatório.
   await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { is_service: 0 } });
   const sem = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
   assert.ok(!sem.data.report_laudos.some((r) => r.kind === 'fotos'));
-
-  // Foto que já está num relatório fotográfico do mesmo dia não repete o laudo.
+  assert.ok(!JSON.parse(sem.data.services_developed).includes(svc));
   await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { is_service: 1 } });
-  await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Bueiros', report_date: date, photo_ids: [c.id] } });
-  const comRel = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
-  assert.ok(!comRel.data.report_laudos.some((r) => r.kind === 'fotos'));
-  assert.equal((comRel.data.report_laudos_text.match(/Bueiro desobstruído/g) || []).length, 1);
+
+  // Excluir os relatórios tira a foto da folha.
+  const lista = await api('/api/photos/reports?projectId=1', { token });
+  for (const r of (Array.isArray(lista.data) ? lista.data : []).filter((x) => ['Bueiros', 'Bueiros 2'].includes(x.title))) {
+    await api(`/api/photos/reports/${r.id}`, { method: 'DELETE', token });
+  }
+  assert.ok(r1.data.id);
+  const fora = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.ok(!JSON.parse(fora.data.services_developed).includes(svc), JSON.stringify(fora.data.services_developed));
 });
 
 test('folha nova (prévia) já mostra o laudo das fotos de serviço do dia', async () => {

@@ -13,6 +13,9 @@ export const phaseTag = (phase) => OCC_PHASE_TAGS[phase] || OCC_PHASE_TAGS.REGIS
 
 export const isInReport = (p) => Number(p?.in_report ?? 1) === 1;
 export const isServicePhoto = (p) => Number(p?.is_service ?? 1) === 1;
+// Vai para o RDO do dia: "Serviço executado" e escolhida em algum relatório fotográfico criado.
+// Sem report_count (resposta antiga), considera só a marcação.
+export const feedsRdo = (p) => isServicePhoto(p) && (p?.report_count === undefined || Number(p.report_count) > 0);
 export const isEvidence = (p) =>
   (Array.isArray(p?.occurrences) && p.occurrences.length > 0) || (!!p?.origin && p.origin !== 'GALERIA');
 
