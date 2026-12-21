@@ -2964,8 +2964,12 @@ function reportLaudosFor(projectId, date) {
     `SELECT ph.id, ph.title, ph.description, ph.taken_at FROM photo_report_items i JOIN photos ph ON ph.id = i.photo_id
      WHERE i.report_id = ? ORDER BY i.position ASC, ph.taken_at ASC, ph.id ASC`
   );
-  return reports.map((r) => {
+  // Fotos avulsas do dia que viram serviço no RDO ("Serviço executado"): o laudo vai junto,
+  // menos as que já aparecem num relatório fotográfico desta mesma data.
+  const inReports = new Set();
+  const fromReports = reports.map((r) => {
     const photos = itemsStmt.all(r.id);
+    photos.forEach((ph) => inReports.add(ph.id));
     return {
       report_id: r.id,
       title: r.title,
@@ -2975,7 +2979,20 @@ function reportLaudosFor(projectId, date) {
         .map((ph) => ({ photo_id: ph.id, title: String(ph.title || '').trim(), laudo: String(ph.description || '').trim(), date: ph.taken_at }))
     };
   });
+  const dayLaudos = db
+    .prepare(
+      `SELECT id, title, description, taken_at FROM photos
+       WHERE project_id = ? AND taken_at = ? AND ${SERVICE_PHOTO} AND TRIM(COALESCE(description, '')) <> ''
+       ORDER BY id ASC`
+    )
+    .all(Number(projectId), date)
+    .filter((ph) => !inReports.has(ph.id))
+    .map((ph) => ({ photo_id: ph.id, title: String(ph.title || '').trim().replace(/\s+/g, ' ').toUpperCase(), laudo: String(ph.description || '').trim(), date: ph.taken_at }));
+  if (!dayLaudos.length) return fromReports;
+  return [{ kind: 'fotos', report_id: 'fotos-do-dia', title: 'Fotos do dia', photo_count: dayLaudos.length, laudos: dayLaudos }, ...fromReports];
 }
+
+const isDayPhotosEntry = (r) => r && r.kind === 'fotos';
 
 const parseReportLaudos = (raw) => (Array.isArray(raw) ? raw : parseJsonList(raw));
 const laudosSignature = (list) => JSON.stringify(parseReportLaudos(list));
@@ -2984,6 +3001,9 @@ const laudosSignature = (list) => JSON.stringify(parseReportLaudos(list));
 function reportLaudosText(list) {
   return parseReportLaudos(list)
     .map((r) => {
+      if (isDayPhotosEntry(r)) {
+        return `LAUDOS DAS FOTOS DO DIA: ${(r.laudos || []).map((l) => (l.title ? `${l.title}: ${l.laudo}` : l.laudo)).join('; ')}.`;
+      }
       const head = `RELATÓRIO FOTOGRÁFICO "${r.title}" (${r.photo_count} foto${r.photo_count === 1 ? '' : 's'})`;
       if (!r.laudos || !r.laudos.length) return `${head}.`;
       return `${head}: ${r.laudos.map((l) => (l.title ? `${l.title}: ${l.laudo}` : l.laudo)).join('; ')}.`;
@@ -3041,10 +3061,17 @@ function syncRdoReportLaudos(projectId, date) {
   const before = new Map(parseReportLaudos(rdo.report_laudos).map((r) => [r.report_id, r]));
   const changes = current
     .filter((r) => JSON.stringify(before.get(r.report_id)) !== JSON.stringify(r))
-    .map((r) => ({ kind: 'laudos', text: `Laudos do relatório fotográfico "${r.title}" atualizados` }));
+    .map((r) => ({
+      kind: 'laudos',
+      text: isDayPhotosEntry(r) ? 'Laudos das fotos do dia atualizados' : `Laudos do relatório fotográfico "${r.title}" atualizados`
+    }));
   const nowIds = new Set(current.map((r) => r.report_id));
   for (const [id, r] of before) {
-    if (!nowIds.has(id)) changes.push({ kind: 'laudos', text: `Relatório fotográfico "${r.title}" saiu desta folha` });
+    if (nowIds.has(id)) continue;
+    changes.push({
+      kind: 'laudos',
+      text: isDayPhotosEntry(r) ? 'Laudos das fotos do dia saíram desta folha' : `Relatório fotográfico "${r.title}" saiu desta folha`
+    });
   }
   db.prepare('UPDATE rdo_records SET report_laudos = ? WHERE id = ?').run(JSON.stringify(current), rdo.id);
   recordAutoChange(rdo, changes);
@@ -4797,6 +4824,8 @@ function syncRdoFromPhotos(projectId, date) {
   }
   db.prepare('UPDATE rdo_records SET services_developed = ?, photo_services = ? WHERE id = ?').run(JSON.stringify(lines), JSON.stringify(current), rdo.id);
   recordAutoChange(rdo, changes);
+  // O laudo das fotos de serviço acompanha o título: vai para as observações da folha.
+  syncRdoReportLaudos(pid, date);
 }
 
 // Diferenças entre a folha finalizada e as fontes de hoje (fotos e pluviometria).
@@ -4823,13 +4852,13 @@ function pendingUpdatesFor(rdo) {
   const laudosNow = reportLaudosFor(rdo.project_id, rdo.rdo_date);
   if (laudosSignature(laudosNow) !== laudosSignature(rdo.report_laudos)) {
     const hash = crypto.createHash('sha1').update(laudosSignature(laudosNow)).digest('hex').slice(0, 10);
-    const names = laudosNow.map((r) => `"${r.title}"`).join(', ');
+    const names = laudosNow.map((r) => (isDayPhotosEntry(r) ? 'fotos do dia' : `"${r.title}"`)).join(', ');
     items.push({
       key: `laudos:${hash}`,
       kind: 'laudos',
       text: laudosNow.length
-        ? `Laudos dos relatórios fotográficos do dia mudaram (${names})`
-        : 'Os relatórios fotográficos deste dia foram retirados',
+        ? `Laudos das fotos do dia mudaram (${names})`
+        : 'Os laudos das fotos e relatórios fotográficos deste dia foram retirados',
       value: laudosNow
     });
   }
@@ -5615,6 +5644,8 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
     photos_count: photos.length,
     available_photos: photos,
     suggested_services: autoServices,
+    report_laudos: reportLaudosFor(pid, date),
+    report_laudos_text: reportLaudosText(reportLaudosFor(pid, date)),
     pluviometry: pluv || null,
     rain_station_name: rainStationName,
     settings,

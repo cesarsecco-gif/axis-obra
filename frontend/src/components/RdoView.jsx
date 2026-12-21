@@ -3159,7 +3159,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
               {parseReportLaudos(rdoData.report_laudos).length > 0 && (
                 <div className="border-t border-dashed border-slate-300 pt-1.5 text-xs text-slate-800">
                   <span className="block text-[10px] font-bold text-indigo-700">
-                    Dos relatórios fotográficos deste dia (sai impresso logo após as observações; o laudo se edita na foto):
+                    Laudos das fotos deste dia (sai impresso logo após as observações; o laudo se edita na foto):
                   </span>
                   {reportLaudosText(rdoData.report_laudos)}
                 </div>

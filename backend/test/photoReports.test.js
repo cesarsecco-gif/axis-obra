@@ -227,3 +227,41 @@ test('relatório por período liga à folha da data final; por data volta a ser 
   assert.equal(up.data.report_date, '2029-04-03');
   assert.equal(up.data.rdo_date, '2029-04-03');
 });
+
+test('foto avulsa com "Serviço executado" leva o laudo para as observações da folha do dia', async () => {
+  const [, , c] = photos.length >= 3 ? photos : [null, null, photos[1]];
+  const date = '2029-05-10';
+  const nova = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date } });
+  assert.equal(nova.status, 200, JSON.stringify(nova.data));
+
+  const up = await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, description: 'Bueiro desobstruído' } });
+  assert.equal(up.status, 200, JSON.stringify(up.data));
+  const rdo = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  const dia = rdo.data.report_laudos.find((r) => r.kind === 'fotos');
+  assert.ok(dia, JSON.stringify(rdo.data.report_laudos));
+  assert.equal(dia.laudos[0].laudo, 'Bueiro desobstruído');
+  assert.match(rdo.data.report_laudos_text, /LAUDOS DAS FOTOS DO DIA: .*Bueiro desobstruído/);
+
+  // Sem "Serviço executado" o laudo sai da folha.
+  await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { is_service: 0 } });
+  const sem = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.ok(!sem.data.report_laudos.some((r) => r.kind === 'fotos'));
+
+  // Foto que já está num relatório fotográfico do mesmo dia não repete o laudo.
+  await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { is_service: 1 } });
+  await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Bueiros', report_date: date, photo_ids: [c.id] } });
+  const comRel = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.ok(!comRel.data.report_laudos.some((r) => r.kind === 'fotos'));
+  assert.equal((comRel.data.report_laudos_text.match(/Bueiro desobstruído/g) || []).length, 1);
+});
+
+test('folha nova (prévia) já mostra o laudo das fotos de serviço do dia', async () => {
+  const [a] = photos;
+  const date = '2029-06-02';
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, description: 'Base compactada' } });
+  const previa = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  assert.ok(!previa.data.id);
+  assert.match(previa.data.report_laudos_text, /Base compactada/);
+  const nova = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date } });
+  assert.match(JSON.stringify(nova.data.report_laudos), /Base compactada/);
+});
