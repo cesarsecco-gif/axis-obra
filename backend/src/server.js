@@ -2723,7 +2723,8 @@ app.get('/api/photos', authenticate, (req, res) => {
 
   const placeholders = targetIds.map(() => '?').join(',');
   let query = `
-    SELECT ph.*, p.name as project_name, p.code as project_code, u.name as author_name
+    SELECT ph.*, p.name as project_name, p.code as project_code, u.name as author_name,
+      (SELECT COUNT(*) FROM photo_report_items i WHERE i.photo_id = ph.id) AS report_count
     FROM photos ph
     JOIN projects p ON p.id = ph.project_id
     LEFT JOIN users u ON u.id = ph.user_id
@@ -2840,9 +2841,28 @@ function parsePhotoReportBody(req, existing = null) {
 }
 
 function savePhotoReportItems(reportId, photoIds) {
+  const before = photoDaysOfReport(reportId);
   db.prepare('DELETE FROM photo_report_items WHERE report_id = ?').run(reportId);
   const ins = db.prepare('INSERT INTO photo_report_items (report_id, photo_id, position) VALUES (?, ?, ?)');
   photoIds.forEach((pid, idx) => ins.run(reportId, pid, idx));
+  syncPhotoDays([...before, ...photoDaysOfReport(reportId)]);
+}
+
+// Dias (obra, data) das fotos de um relatório: o RDO desses dias muda quando a foto entra ou sai do relatório.
+function photoDaysOfReport(reportId) {
+  return db
+    .prepare('SELECT DISTINCT ph.project_id, ph.taken_at FROM photo_report_items i JOIN photos ph ON ph.id = i.photo_id WHERE i.report_id = ?')
+    .all(Number(reportId));
+}
+
+function syncPhotoDays(days) {
+  const seen = new Set();
+  for (const d of days) {
+    const key = `${d.project_id}|${d.taken_at}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    syncRdoFromPhotos(d.project_id, d.taken_at);
+  }
 }
 
 // Executa fn dentro de uma transação (node:sqlite não tem transaction()).
@@ -2942,7 +2962,10 @@ app.delete('/api/photos/reports/:id', authenticate, (req, res) => {
   if (!existing) return res.status(404).json({ error: 'Relatório fotográfico não encontrado.' });
   if (!canUserAccessProject(req.user, existing.project_id)) return res.status(403).json({ error: 'Sem permissão.' });
   inPhotoReportTx(() => {
+    const days = photoDaysOfReport(existing.id);
+    db.prepare('DELETE FROM photo_report_items WHERE report_id = ?').run(existing.id);
     db.prepare('DELETE FROM photo_reports WHERE id = ?').run(existing.id);
+    syncPhotoDays(days);
     unlinkPhotoReportRdo(existing);
   });
   res.json({ success: true });
@@ -2955,30 +2978,19 @@ app.delete('/api/photos/reports/:id', authenticate, (req, res) => {
 // Folha finalizada não muda: a diferença aparece como atualização pendente. Mês fechado: nada muda.
 // ----------------------------------------------------------------------------
 
-// Laudos que a folha de (obra, data) deve mostrar: um item por relatório ligado a essa data.
+// Laudos que a folha de (obra, data) deve mostrar (2026-12-21, pedido do cesar: o RDO só usa fotos de relatório criado).
+// - Fotos do dia que estão em algum relatório fotográfico criado (e marcadas "Serviço executado"):
+//   o título vira serviço e o laudo vai para as observações da folha do dia da foto.
+// - Relatório ligado a esta data (opção A): fica só a referência "RELATÓRIO FOTOGRÁFICO ... (n fotos)",
+//   sem repetir os laudos, que já saíram nas folhas dos dias das fotos.
 function reportLaudosFor(projectId, date) {
   const reports = db
-    .prepare('SELECT id, title FROM photo_reports WHERE project_id = ? AND report_date = ? ORDER BY id ASC')
+    .prepare(
+      `SELECT r.id, r.title, (SELECT COUNT(*) FROM photo_report_items i WHERE i.report_id = r.id) AS photo_count
+       FROM photo_reports r WHERE r.project_id = ? AND r.report_date = ? ORDER BY r.id ASC`
+    )
     .all(Number(projectId), date);
-  const itemsStmt = db.prepare(
-    `SELECT ph.id, ph.title, ph.description, ph.taken_at FROM photo_report_items i JOIN photos ph ON ph.id = i.photo_id
-     WHERE i.report_id = ? ORDER BY i.position ASC, ph.taken_at ASC, ph.id ASC`
-  );
-  // Fotos avulsas do dia que viram serviço no RDO ("Serviço executado"): o laudo vai junto,
-  // menos as que já aparecem num relatório fotográfico desta mesma data.
-  const inReports = new Set();
-  const fromReports = reports.map((r) => {
-    const photos = itemsStmt.all(r.id);
-    photos.forEach((ph) => inReports.add(ph.id));
-    return {
-      report_id: r.id,
-      title: r.title,
-      photo_count: photos.length,
-      laudos: photos
-        .filter((ph) => String(ph.description || '').trim())
-        .map((ph) => ({ photo_id: ph.id, title: String(ph.title || '').trim(), laudo: String(ph.description || '').trim(), date: ph.taken_at }))
-    };
-  });
+  const fromReports = reports.map((r) => ({ report_id: r.id, title: r.title, photo_count: Number(r.photo_count) || 0, laudos: [] }));
   const dayLaudos = db
     .prepare(
       `SELECT id, title, description, taken_at FROM photos
@@ -2986,7 +2998,6 @@ function reportLaudosFor(projectId, date) {
        ORDER BY id ASC`
     )
     .all(Number(projectId), date)
-    .filter((ph) => !inReports.has(ph.id))
     .map((ph) => ({ photo_id: ph.id, title: String(ph.title || '').trim().replace(/\s+/g, ' ').toUpperCase(), laudo: String(ph.description || '').trim(), date: ph.taken_at }));
   if (!dayLaudos.length) return fromReports;
   return [{ kind: 'fotos', report_id: 'fotos-do-dia', title: 'Fotos do dia', photo_count: dayLaudos.length, laudos: dayLaudos }, ...fromReports];
@@ -4774,7 +4785,10 @@ const parseJsonList = (raw) => {
 };
 
 // Só fotos marcadas como "Serviço executado" alimentam o RDO (evidências de ocorrência não viram serviço).
-const SERVICE_PHOTO = 'COALESCE(is_service, 1) = 1';
+// Foto que alimenta o RDO: está em algum relatório fotográfico criado e não foi desmarcada de "Serviço executado".
+// Usar só em consultas sobre a tabela photos sem apelido.
+const SERVICE_PHOTO =
+  'COALESCE(is_service, 1) = 1 AND EXISTS (SELECT 1 FROM photo_report_items pri JOIN photo_reports prr ON prr.id = pri.report_id WHERE pri.photo_id = photos.id AND prr.project_id = photos.project_id)';
 const photoServicesFor = (projectId, date) => {
   const set = new Set();
   db.prepare(`SELECT title FROM photos WHERE project_id = ? AND taken_at = ? AND ${SERVICE_PHOTO} ORDER BY id ASC`)

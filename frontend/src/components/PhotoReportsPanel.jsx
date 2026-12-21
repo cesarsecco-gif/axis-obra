@@ -50,7 +50,7 @@ export default function PhotoReportsPanel({ projectId, canEdit, canExport, reloa
               Relatórios fotográficos
             </h3>
             <p className="text-xs text-slate-500">
-              Cada relatório tem as fotos escolhidas e um RDO vinculado. O relatório do mês (fotos com ★) continua no botão Relatório Fotográfico.
+              Só as fotos escolhidas nos relatórios vão para o RDO (título e laudo, na folha do dia de cada foto). O relatório do mês (fotos com ★) continua no botão Relatório Fotográfico.
             </p>
           </div>
           <div className="flex items-center gap-2">

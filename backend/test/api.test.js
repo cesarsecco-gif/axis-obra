@@ -367,10 +367,15 @@ test('regra recorrente pode ser aplicada em folhas existentes com prévia, sem m
 test('rotina atualiza rascunhos com fotos e pluviometria e avisa nas folhas finalizadas', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
-  const photo = (date, title) => api('/api/photos', {
-    method: 'POST', token: admin,
-    body: { project_id: 1, title, stage: 'ESTRUTURA', taken_at: date, image_base64: `data:image/png;base64,${png}` }
-  });
+  // Só foto escolhida num relatório fotográfico criado vai para o RDO.
+  const photo = async (date, title) => {
+    const r = await api('/api/photos', {
+      method: 'POST', token: admin,
+      body: { project_id: 1, title, stage: 'ESTRUTURA', taken_at: date, image_base64: `data:image/png;base64,${png}` }
+    });
+    await api('/api/photos/reports', { method: 'POST', token: admin, body: { project_id: 1, title: `Rel ${title}`, report_date: '2031-12-31', photo_ids: [r.data.id] } });
+    return r;
+  };
   const day = async (date) => (await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token: admin })).data;
   const draftDate = '2028-08-08';
   const finalDate = '2028-08-09';
@@ -1722,6 +1727,9 @@ test('galeria única: foto enviada na ocorrência vai para o Registro Fotográfi
 
   // Marcar como serviço executado: o título entra no RDO
   await api(`/api/photos/${photo.id}`, { method: 'PUT', token: admin, body: { is_service: true } });
+  const semRelatorio = (await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token: admin })).data;
+  assert.ok(!JSON.parse(semRelatorio.services_developed).includes('208116'), 'fora de relatório criado não vai para o RDO');
+  await api('/api/photos/reports', { method: 'POST', token: admin, body: { project_id: 1, title: 'Evidências', report_date: date, photo_ids: [photo.id] } });
   const rdo2 = (await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token: admin })).data;
   assert.ok(JSON.parse(rdo2.services_developed).includes('208116'));
   await api(`/api/photos/${photo.id}`, { method: 'PUT', token: admin, body: { is_service: false, in_report: false } });
