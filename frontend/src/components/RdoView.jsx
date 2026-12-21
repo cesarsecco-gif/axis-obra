@@ -38,6 +38,18 @@ import RecurringRdoActivitiesModal from './RecurringRdoActivitiesModal';
 import { createLatestGate } from '../lib/latestGate';
 import { parseReportLaudos, reportLaudosText } from '../lib/reportLaudos';
 
+// photo_services vem como texto JSON da folha; undefined = tela sem base (o servidor não mexe na lista).
+function photoServicesBase(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== 'string') return undefined;
+  try {
+    const v = JSON.parse(raw || '[]');
+    return Array.isArray(v) ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const WEEKDAYS = [
   { key: 0, label: 'DOM' },
   { key: 1, label: 'SEG' },
@@ -810,6 +822,8 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         supervisor_notes: rdoData.supervisor_notes || '',
         fiscal_notes: rdoData.fiscal_notes || '',
         services_developed: cleanServices,
+        // Serviços das fotos quando a folha foi carregada: o servidor reaplica o que as fotos mudaram depois.
+        photo_services_base: photoServicesBase(rdoData.photo_services),
         recurring_suggestions: rdoData.recurring_suggestions || [],
         recurring_ignored: rdoData.recurring_ignored || [],
         status: newStatus,
@@ -822,10 +836,19 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       });
 
       setDayExists(true);
+      // O servidor pode ter ajustado a lista (foto renomeada/excluída enquanto a tela estava aberta).
+      const savedServices = res.services_developed !== undefined ? parseServices(res.services_developed) : cleanServices;
+      if (savedServices.join('\n') !== cleanServices.join('\n')) {
+        const slots = Array(Math.max(servicesLines.length, Math.ceil(savedServices.length / 12) * 12, 12)).fill('');
+        savedServices.forEach((sv, idx) => {
+          slots[idx] = sv;
+        });
+        setServicesLines(slots);
+      }
       setRdoData((prev) => ({
         ...prev,
         ...res,
-        services_developed: cleanServices,
+        services_developed: savedServices,
         recurring_suggestions: res.recurring_suggestions || [],
         status: res.status || newStatus
       }));
