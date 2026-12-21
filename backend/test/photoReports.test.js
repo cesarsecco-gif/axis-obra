@@ -265,3 +265,37 @@ test('folha nova (prévia) já mostra o laudo das fotos de serviço do dia', asy
   const nova = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date } });
   assert.match(JSON.stringify(nova.data.report_laudos), /Base compactada/);
 });
+
+test('título da foto editado com a folha aberta: salvar a tela não volta o serviço antigo', async () => {
+  const [a] = photos;
+  const date = '2029-07-10';
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, title: 'Canaleta' } });
+  const nova = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date, services_developed: ['CANALETA', 'LIMPEZA MANUAL'] } });
+  assert.equal(nova.status, 200, JSON.stringify(nova.data));
+  const aberta = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { title: 'Execução de canaleta' } });
+  const salva = await api('/api/rdo', {
+    method: 'POST',
+    token,
+    body: { project_id: 1, rdo_date: date, services_developed: ['CANALETA', 'LIMPEZA MANUAL'], photo_services_base: JSON.parse(aberta.data.photo_services) }
+  });
+  assert.equal(salva.status, 200, JSON.stringify(salva.data));
+  assert.deepEqual(JSON.parse(salva.data.services_developed), ['LIMPEZA MANUAL', 'EXECUÇÃO DE CANALETA']);
+});
+
+test('folha finalizada: título da foto editado vira atualização que troca o serviço', async () => {
+  const [a] = photos;
+  const date = '2029-08-05';
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, title: 'Meio-fio' } });
+  await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date, services_developed: ['MEIO-FIO'] } });
+  const fin = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date, services_developed: ['MEIO-FIO'], status: 'final' } });
+  assert.equal(fin.status, 200, JSON.stringify(fin.data));
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { title: 'Meio-fio extrusado' } });
+  const rdo = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  const kinds = rdo.data.pending_updates.map((u) => u.kind);
+  assert.ok(kinds.includes('servico') && kinds.includes('servico_removido'), JSON.stringify(rdo.data.pending_updates));
+  const ap = await api(`/api/rdo/${rdo.data.id}/apply-updates`, { method: 'POST', token, body: { reason: 'título corrigido' } });
+  assert.equal(ap.status, 200, JSON.stringify(ap.data));
+  assert.deepEqual(JSON.parse(ap.data.services_developed), ['MEIO-FIO EXTRUSADO']);
+});

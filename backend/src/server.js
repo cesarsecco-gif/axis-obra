@@ -4828,14 +4828,42 @@ function syncRdoFromPhotos(projectId, date) {
   syncRdoReportLaudos(pid, date);
 }
 
+// Lista salva pela tela x serviços das fotos: o que saiu das fotos desde a base sai da lista; o que entrou, entra.
+function mergePhotoServices(lines, base, current) {
+  const baseSet = new Set(base.map(normServiceText).filter(Boolean));
+  const currentSet = new Set(current.map(normServiceText).filter(Boolean));
+  let out = lines.filter((line) => {
+    const key = normServiceText(line);
+    return !(key && baseSet.has(key) && !currentSet.has(key));
+  });
+  const inLines = new Set(out.map(normServiceText).filter(Boolean));
+  for (const sv of currentSet) {
+    if (baseSet.has(sv) || inLines.has(sv)) continue;
+    const free = out.findIndex((line) => !String(line || '').trim());
+    if (free >= 0) out[free] = sv;
+    else out.push(sv);
+    inLines.add(sv);
+  }
+  return out;
+}
+
 // Diferenças entre a folha finalizada e as fontes de hoje (fotos e pluviometria).
 function pendingUpdatesFor(rdo) {
   if (!rdo || rdo.status !== 'final') return [];
   const dismissed = new Set(parseJsonList(rdo.updates_dismissed).map(String));
   const lines = new Set(parseServiceLines(rdo.services_developed).map(normServiceText).filter(Boolean));
-  const items = photoServicesFor(rdo.project_id, rdo.rdo_date)
+  const nowPhotos = photoServicesFor(rdo.project_id, rdo.rdo_date);
+  const nowSet = new Set(nowPhotos);
+  const items = nowPhotos
     .filter((sv) => !lines.has(sv))
     .map((sv) => ({ key: `servico:${sv}`, kind: 'servico', text: `Serviço novo das fotos: ${sv}`, value: sv }));
+  // Serviço que veio de uma foto que mudou de título, saiu do dia ou deixou de ser serviço.
+  parseJsonList(rdo.photo_services)
+    .map(normServiceText)
+    .filter((sv) => sv && !nowSet.has(sv) && lines.has(sv))
+    .forEach((sv) =>
+      items.push({ key: `servico_removido:${sv}`, kind: 'servico_removido', text: `Serviço sem foto no dia (título mudou ou foto saiu): ${sv}`, value: sv })
+    );
   const pluv = getDayPluviometry(rdo.project_id, rdo.rdo_date);
   if (pluv && !Number(rdo.weather_manual)) {
     const suggested = suggestWeatherFromPluviometry(pluv, 'BOM');
@@ -5709,7 +5737,7 @@ app.post('/api/rdo', authenticate, (req, res) => {
     return res.status(403).json({ error: 'Sem permissão nesta obra.' });
   }
 
-  const servicesJson = Array.isArray(services_developed)
+  let servicesJson = Array.isArray(services_developed)
     ? JSON.stringify(services_developed)
     : typeof services_developed === 'string'
     ? services_developed
@@ -5754,6 +5782,14 @@ app.post('/api/rdo', authenticate, (req, res) => {
 
   if (requestedStatus === 'final' && !can(req, 'RDO', 'finalize')) {
     return res.status(403).json({ error: 'Seu perfil não permite finalizar o RDO.' });
+  }
+
+  // Tela aberta antes de uma foto mudar (título editado, foto excluída ou desmarcada): a lista enviada
+  // ainda tem os serviços antigos. Reaplica o que as fotos mudaram desde que a tela carregou a folha.
+  if (existing && Array.isArray(req.body?.photo_services_base)) {
+    servicesJson = JSON.stringify(
+      mergePhotoServices(parseServiceLines(servicesJson), req.body.photo_services_base, parseJsonList(existing.photo_services))
+    );
   }
 
   // Número da folha é sempre definido pelo servidor (ordem das datas dentro do mês; renumerado após gravar).
@@ -6205,6 +6241,10 @@ app.post('/api/rdo/:id/apply-updates', authenticate, (req, res) => {
   let laudos = rdo.report_laudos || '[]';
   for (const item of items) {
     if (item.kind === 'laudos') laudos = JSON.stringify(item.value);
+    if (item.kind === 'servico_removido') {
+      const idx = lines.findIndex((line) => normServiceText(line) === item.value);
+      if (idx >= 0) lines.splice(idx, 1);
+    }
     if (item.kind === 'servico') {
       const free = lines.findIndex((line) => !String(line || '').trim());
       if (free >= 0) lines[free] = item.value;
