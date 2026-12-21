@@ -34,7 +34,7 @@ import { SkeletonBlock, LoadError, RefreshingBadge, EmptyState } from './LoadSta
 import RdoBatchConfirmModal from './RdoBatchConfirmModal';
 import RdoMonthCalendar from './RdoMonthCalendar';
 import MonthClosingModal from './MonthClosingModal';
-import RdoByReportModal from './RdoByReportModal';
+import { ReportSheetDayPanel, sheetPrintRecord } from './RdoReportSheets';
 import RecurringRdoActivitiesModal from './RecurringRdoActivitiesModal';
 import { createLatestGate } from '../lib/latestGate';
 import { parseReportLaudos, reportLaudosText } from '../lib/reportLaudos';
@@ -349,6 +349,12 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   const [errorMessage, setErrorMessage] = useState('');
   const [validationIssues, setValidationIssues] = useState([]);
 
+  // Campo "Relatório fotográfico" do Módulo 2: vazio = folha diária; um relatório = RDO próprio dele.
+  const [reportOptions, setReportOptions] = useState([]);
+  const [reportId, setReportId] = useState('');
+  const [reportPayload, setReportPayload] = useState(null);
+  const [reportGenerating, setReportGenerating] = useState(false);
+
   // Lista de RDOs e resumo de fotos por data da obra: carregando / pronto / erro, sempre da obra
   // selecionada (dados de outra obra nunca aparecem enquanto a nova carrega).
   const [rdoListState, runRdoListLoad] = useLoadState();
@@ -625,13 +631,73 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     setCurrentDate(now);
   };
 
+  useEffect(() => {
+    setReportId('');
+    setReportPayload(null);
+    setReportOptions([]);
+    if (!targetProjectId || targetProjectId === 'ALL') return;
+    let alive = true;
+    apiRequest(`/api/photos/reports?projectId=${targetProjectId}`)
+      .then((list) => alive && setReportOptions(Array.isArray(list) ? list : []))
+      .catch(() => alive && setReportOptions([]));
+    return () => {
+      alive = false;
+    };
+  }, [targetProjectId]);
+
+  const loadReportPayload = useCallback(async (rid) => {
+    if (!rid) {
+      setReportPayload(null);
+      return;
+    }
+    try {
+      setReportPayload(await apiRequest(`/api/rdo/report-sheets?reportId=${rid}`));
+    } catch (err) {
+      setErrorMessage(err.message || 'Erro ao carregar as folhas do relatório.');
+    }
+  }, []);
+
+  useEffect(() => {
+    setReportPayload(null);
+    loadReportPayload(reportId);
+  }, [reportId, loadReportPayload]);
+
+  // Ao escolher o relatório, abre a primeira folha dele se o dia aberto não tem folha.
+  const reportJumpRef = useRef('');
+  useEffect(() => {
+    if (!reportId || !reportPayload || reportJumpRef.current === reportId) return;
+    reportJumpRef.current = reportId;
+    const dates = (reportPayload.sheets || []).map((sh) => sh.rdo_date);
+    if (dates.length && !dates.includes(currentDate)) setCurrentDate(dates[0]);
+  }, [reportId, reportPayload, currentDate]);
+  useEffect(() => {
+    if (!reportId) reportJumpRef.current = '';
+  }, [reportId]);
+
+  const handleGenerateReportSheets = async () => {
+    setReportGenerating(true);
+    try {
+      setReportPayload(await apiRequest('/api/rdo/report-sheets/generate', { method: 'POST', body: JSON.stringify({ report_id: Number(reportId) }) }));
+    } catch (err) {
+      setErrorMessage(err.message || 'Erro ao gerar as folhas do relatório.');
+    } finally {
+      setReportGenerating(false);
+    }
+  };
+
+  // Calendário e contagem: folhas diárias ou, com relatório escolhido, as folhas dele.
+  const calendarRdos = useMemo(
+    () => (reportId ? (reportPayload?.sheets || []).map((sh) => ({ id: sh.id, rdo_date: sh.rdo_date, folio_number: sh.folio_number, status: sh.status })) : existingRdos),
+    [reportId, reportPayload, existingRdos]
+  );
+
   // Filtered RDO pills within interval
   const filteredRdos = useMemo(() => {
-    return existingRdos.filter((r) => inPeriod(r.rdo_date, fromDate, toDate));
-  }, [existingRdos, fromDate, toDate]);
+    return calendarRdos.filter((r) => inPeriod(r.rdo_date, fromDate, toDate));
+  }, [calendarRdos, fromDate, toDate]);
 
   // Contagem do intervalo: mesma regra do painel (lib/rdoCounts), mesmo escopo da lista acima.
-  const periodCounts = useMemo(() => countRdos(existingRdos, { fromDate, toDate }), [existingRdos, fromDate, toDate]);
+  const periodCounts = useMemo(() => countRdos(calendarRdos, { fromDate, toDate }), [calendarRdos, fromDate, toDate]);
 
   // Count how many photo dates exist in current selected period
   const photoDatesInPeriod = useMemo(() => {
@@ -1090,7 +1156,6 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     }));
   };
   const [closingOpen, setClosingOpen] = useState(false);
-  const [byReportOpen, setByReportOpen] = useState(false);
   const [refreshingMonth, setRefreshingMonth] = useState(false);
   const [applyUpdatesReason, setApplyUpdatesReason] = useState('');
   const [pendingBusy, setPendingBusy] = useState(false);
@@ -2082,17 +2147,6 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
 
           <button
             type="button"
-            onClick={() => setByReportOpen(true)}
-            disabled={!targetProjectId || targetProjectId === 'ALL'}
-            title={!targetProjectId || targetProjectId === 'ALL' ? 'Escolha uma obra' : 'RDO próprio de cada relatório fotográfico criado'}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition disabled:opacity-50"
-          >
-            <FileText className="w-4 h-4 text-indigo-200" />
-            RDO por relatório
-          </button>
-
-          <button
-            type="button"
             onClick={() => setExportModalOpen(true)}
             className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold shadow-xs transition"
           >
@@ -2102,7 +2156,13 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
 
           <button
             type="button"
-            onClick={() => handlePrintA4Rdo()}
+            onClick={() => {
+              if (!reportId) return handlePrintA4Rdo();
+              const sheet = (reportPayload?.sheets || []).find((sh) => sh.rdo_date === currentDate);
+              if (sheet) handlePrintA4Rdo([sheetPrintRecord(sheet)]);
+              else if (reportPayload?.sheets?.length) handlePrintA4Rdo(reportPayload.sheets.map(sheetPrintRecord));
+              else alert('Este relatório ainda não tem folhas RDO. Gere as folhas primeiro.');
+            }}
             className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold shadow-xs transition"
           >
             <Printer className="w-4 h-4" />
@@ -2218,6 +2278,32 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
           </div>
         </div>
 
+        {/* Relatório fotográfico: o RDO fica vinculado ao relatório escolhido (folhas próprias dele) */}
+        <div className="flex flex-wrap items-center gap-2 min-w-0 pt-2 border-t border-slate-100">
+          <FileText className="w-4 h-4 text-indigo-500 shrink-0" />
+          <span className="text-xs font-bold text-slate-700 shrink-0">Relatório fotográfico:</span>
+          <select
+            data-testid="rdo-report-select"
+            value={reportId}
+            onChange={(e) => setReportId(e.target.value)}
+            disabled={!targetProjectId || targetProjectId === 'ALL'}
+            className={`w-full sm:w-auto max-w-full truncate px-3 py-1.5 rounded-lg border text-xs font-semibold bg-white ${
+              reportId ? 'border-indigo-400 text-indigo-800' : 'border-slate-300'
+            }`}
+          >
+            <option value="">Folha diária (todas as fotos de relatório)</option>
+            {reportOptions.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.title} · {r.period_start ? `${brDate(r.period_start)} a ${brDate(r.report_date)}` : brDate(r.report_date)}
+                {Number(r.rdo_sheet_count) > 0 ? ` · ${r.rdo_sheet_count} folha(s)` : ' · sem RDO'}
+              </option>
+            ))}
+          </select>
+          {reportId && (
+            <span className="text-[11px] text-indigo-700">O RDO abaixo é o deste relatório: folhas, numeração e finalização próprias.</span>
+          )}
+        </div>
+
         {/* Existing RDO Pills Bar */}
         <div className="pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center justify-between gap-1 mb-2">
@@ -2242,7 +2328,8 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             </span>
           </div>
           <p data-testid="rdo-period-scope" className="text-[11px] text-slate-500 mb-2">
-            Escopo da contagem: obra <strong>{currentProject.code || '—'}</strong> • de <strong>{brDate(fromDate)}</strong> até <strong>{brDate(toDate)}</strong> • status: rascunho e finalizado
+            Escopo da contagem: obra <strong>{currentProject.code || '—'}</strong>
+            {reportId && reportPayload ? <> • relatório <strong>{reportPayload.report.title}</strong></> : null} • de <strong>{brDate(fromDate)}</strong> até <strong>{brDate(toDate)}</strong> • status: rascunho e finalizado
           </p>
 
           {rdoListState.status === 'error' ? (
@@ -2283,6 +2370,18 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         </div>
       </div>
 
+      {reportId ? (
+        <ReportSheetDayPanel
+          payload={reportPayload}
+          date={currentDate}
+          perms={{ canCreate: canCreateRdo, canEdit: canEditRdo, canFinalize: canFinalizeRdo, canReopen: canReopenRdo }}
+          onPayload={(res) => setReportPayload(res)}
+          onPrint={(records) => handlePrintA4Rdo(records)}
+          onGenerate={handleGenerateReportSheets}
+          generating={reportGenerating}
+        />
+      ) : (
+      <>
       {/* =========================================================================
           ITEM 2: INTERACTIVE CUSTOM CALENDAR POPOVER & NAVIGATION
           - Ponto colorido para dias com registro fotográfico (🟠)
@@ -3273,6 +3372,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         </div>
       )}
 
+      </>
+      )}
+
       {/* =========================================================================
           BATCH GENERATION MODAL (GERAR RDOS EM LOTE)
          ========================================================================= */}
@@ -3484,14 +3586,6 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
           </div>
         </div>
       )}
-
-      <RdoByReportModal
-        isOpen={byReportOpen}
-        onClose={() => setByReportOpen(false)}
-        projectId={targetProjectId}
-        onPrint={(records) => handlePrintA4Rdo(records)}
-        perms={{ canCreate: canCreateRdo, canEdit: canEditRdo, canFinalize: canFinalizeRdo, canReopen: canReopenRdo }}
-      />
 
       <MonthClosingModal
         isOpen={closingOpen}
