@@ -5,7 +5,7 @@
       "pr": 64,
       "data": "2026-12-21",
       "modulos": ["rdo"],
-      "novidades": ["Botão RDO por relatório: emite as folhas RDO de um relatório fotográfico criado (uma por dia com foto escolhida, só com os serviços e laudos dele, numeração própria do relatório)."]
+      "novidades": ["RDO por relatório: cada relatório fotográfico criado gera folhas RDO salvas (uma por dia com foto escolhida, só com os serviços e laudos dele), com numeração, rascunho, finalização e reabertura próprias."]
     },
     {
       "pr": 63,

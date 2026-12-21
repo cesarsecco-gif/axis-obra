@@ -2084,7 +2084,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             type="button"
             onClick={() => setByReportOpen(true)}
             disabled={!targetProjectId || targetProjectId === 'ALL'}
-            title={!targetProjectId || targetProjectId === 'ALL' ? 'Escolha uma obra' : 'Emitir o RDO de um relatório fotográfico criado'}
+            title={!targetProjectId || targetProjectId === 'ALL' ? 'Escolha uma obra' : 'RDO próprio de cada relatório fotográfico criado'}
             className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition disabled:opacity-50"
           >
             <FileText className="w-4 h-4 text-indigo-200" />
@@ -3490,6 +3490,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         onClose={() => setByReportOpen(false)}
         projectId={targetProjectId}
         onPrint={(records) => handlePrintA4Rdo(records)}
+        perms={{ canCreate: canCreateRdo, canEdit: canEditRdo, canFinalize: canFinalizeRdo, canReopen: canReopenRdo }}
       />
 
       <MonthClosingModal

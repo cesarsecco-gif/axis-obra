@@ -317,7 +317,7 @@ test('folha finalizada: título da foto editado vira atualização que troca o s
   assert.deepEqual(JSON.parse(ap.data.services_developed), ['MEIO-FIO EXTRUSADO']);
 });
 
-test('RDO por relatório: uma folha por dia das fotos escolhidas, numeração do relatório', async () => {
+test('RDO próprio do relatório: gerar, acompanhar fotos, finalizar, reabrir', async () => {
   const [a, b] = photos;
   await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: '2029-09-03', is_service: 1, title: 'Topografia eixo', description: 'Locação do eixo' } });
   await api(`/api/photos/${b.id}`, { method: 'PUT', token, body: { taken_at: '2029-09-01', is_service: 1, title: 'Topografia bordo' } });
@@ -325,19 +325,59 @@ test('RDO por relatório: uma folha por dia das fotos escolhidas, numeração do
     method: 'POST', token, body: { project_id: 1, title: 'Topografia setembro', period_start: '2029-09-01', period_end: '2029-09-30', photo_ids: [a.id, b.id] }
   });
   assert.equal(r.status, 201, JSON.stringify(r.data));
-  const s = await api(`/api/photos/reports/${r.data.id}/rdo-sheets`, { token });
-  assert.equal(s.status, 200, JSON.stringify(s.data));
-  assert.equal(s.data.total, 2);
-  assert.deepEqual(s.data.sheets.map((x) => [x.date, x.folio, x.services]), [
+
+  // Antes de gerar: nenhuma folha, mas os dias aparecem como faltando.
+  const antes = await api(`/api/rdo/report-sheets?reportId=${r.data.id}`, { token });
+  assert.equal(antes.data.total, 0);
+  assert.deepEqual(antes.data.days_without_sheet, ['2029-09-01', '2029-09-03']);
+
+  const g = await api('/api/rdo/report-sheets/generate', { method: 'POST', token, body: { report_id: r.data.id } });
+  assert.equal(g.status, 200, JSON.stringify(g.data));
+  assert.deepEqual(g.data.sheets.map((x) => [x.rdo_date, x.folio_number, JSON.parse(x.services_developed)]), [
     ['2029-09-01', 1, ['TOPOGRAFIA BORDO']],
     ['2029-09-03', 2, ['TOPOGRAFIA EIXO']]
   ]);
-  assert.equal(s.data.sheets[1].report_laudos[0].laudos[0].laudo, 'Locação do eixo');
-  assert.equal(s.data.sheets[0].report_laudos.length, 0);
+  assert.match(g.data.sheets[1].report_laudos_text, /Locação do eixo/);
+  assert.equal(g.data.sheets[0].report_total, 2);
 
-  // Foto desmarcada de "Serviço executado" não gera folha.
-  await api(`/api/photos/${b.id}`, { method: 'PUT', token, body: { is_service: 0 } });
-  const s2 = await api(`/api/photos/reports/${r.data.id}/rdo-sheets`, { token });
-  assert.deepEqual(s2.data.sheets.map((x) => x.date), ['2029-09-03']);
-  await api(`/api/photos/${b.id}`, { method: 'PUT', token, body: { is_service: 1 } });
+  // Folha diária não é criada nem muda de número por causa das folhas do relatório.
+  const diaria = await api('/api/rdo/by-date?projectId=1&date=2029-09-01', { token });
+  assert.ok(!diaria.data.id);
+
+  // Rascunho acompanha a foto (título editado).
+  await api(`/api/photos/${b.id}`, { method: 'PUT', token, body: { title: 'Topografia bordo esquerdo' } });
+  let l = await api(`/api/rdo/report-sheets?reportId=${r.data.id}`, { token });
+  assert.deepEqual(JSON.parse(l.data.sheets[0].services_developed), ['TOPOGRAFIA BORDO ESQUERDO']);
+
+  // Editar e finalizar a folha 1.
+  const id1 = l.data.sheets[0].id;
+  const fin = await api(`/api/rdo/report-sheets/${id1}`, {
+    method: 'PUT', token, body: { services_developed: ['TOPOGRAFIA BORDO ESQUERDO', 'NIVELAMENTO'], contractor_notes: 'Equipe de topografia', status: 'final' }
+  });
+  assert.equal(fin.status, 200, JSON.stringify(fin.data));
+  assert.equal(fin.data.sheet.status, 'final');
+  assert.deepEqual(JSON.parse(fin.data.sheet.services_developed), ['TOPOGRAFIA BORDO ESQUERDO', 'NIVELAMENTO']);
+  assert.equal(fin.data.finalized, 1);
+
+  // Finalizada não muda: troca de título vira pendência.
+  await api(`/api/photos/${b.id}`, { method: 'PUT', token, body: { title: 'Topografia bordo direito' } });
+  l = await api(`/api/rdo/report-sheets?reportId=${r.data.id}`, { token });
+  assert.deepEqual(JSON.parse(l.data.sheets[0].services_developed), ['TOPOGRAFIA BORDO ESQUERDO', 'NIVELAMENTO']);
+  assert.deepEqual(l.data.sheets[0].pending_updates.map((u) => u.kind).sort(), ['servico', 'servico_removido']);
+  assert.equal((await api(`/api/rdo/report-sheets/${id1}`, { method: 'PUT', token, body: { contractor_notes: 'x' } })).status, 409);
+
+  // Relatório com folha finalizada não pode ser excluído.
+  assert.equal((await api(`/api/photos/reports/${r.data.id}`, { method: 'DELETE', token })).status, 409);
+
+  // Reabrir exige motivo e aplica as fotos.
+  assert.equal((await api(`/api/rdo/report-sheets/${id1}`, { method: 'PUT', token, body: { status: 'draft' } })).status, 400);
+  const re = await api(`/api/rdo/report-sheets/${id1}`, { method: 'PUT', token, body: { status: 'draft', reopened_reason: 'título corrigido' } });
+  assert.equal(re.status, 200, JSON.stringify(re.data));
+  assert.deepEqual(JSON.parse(re.data.sheet.services_developed), ['NIVELAMENTO', 'TOPOGRAFIA BORDO DIREITO']);
+
+  // Foto sai do relatório: rascunho do dia sai e a numeração refaz.
+  await api(`/api/photos/reports/${r.data.id}`, { method: 'PUT', token, body: { photo_ids: [a.id] } });
+  l = await api(`/api/rdo/report-sheets?reportId=${r.data.id}`, { token });
+  assert.deepEqual(l.data.sheets.map((x) => [x.rdo_date, x.folio_number]), [['2029-09-03', 1]]);
+  assert.equal((await api(`/api/photos/reports/${r.data.id}`, { method: 'DELETE', token })).status, 200);
 });

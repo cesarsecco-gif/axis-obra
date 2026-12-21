@@ -2846,6 +2846,7 @@ function savePhotoReportItems(reportId, photoIds) {
   const ins = db.prepare('INSERT INTO photo_report_items (report_id, photo_id, position) VALUES (?, ?, ?)');
   photoIds.forEach((pid, idx) => ins.run(reportId, pid, idx));
   syncPhotoDays([...before, ...photoDaysOfReport(reportId)]);
+  syncReportRdoSheets(reportId);
 }
 
 // Dias (obra, data) das fotos de um relatório: o RDO desses dias muda quando a foto entra ou sai do relatório.
@@ -2899,7 +2900,9 @@ app.get('/api/photos/reports', authenticate, (req, res) => {
     .prepare(
       `SELECT r.*, p.name AS project_name, p.code AS project_code, u.name AS author_name,
               rr.folio_number AS rdo_folio, rr.rdo_date AS rdo_date, rr.status AS rdo_status,
-              (SELECT COUNT(*) FROM photo_report_items i WHERE i.report_id = r.id) AS photo_count
+              (SELECT COUNT(*) FROM photo_report_items i WHERE i.report_id = r.id) AS photo_count,
+              (SELECT COUNT(*) FROM report_rdo_sheets rs WHERE rs.report_id = r.id) AS rdo_sheet_count,
+              (SELECT COUNT(*) FROM report_rdo_sheets rs WHERE rs.report_id = r.id AND rs.status = 'final') AS rdo_sheet_final
        FROM photo_reports r
        JOIN projects p ON p.id = r.project_id
        LEFT JOIN users u ON u.id = r.created_by
@@ -2918,39 +2921,6 @@ app.get('/api/photos/reports/:id', authenticate, (req, res) => {
   if (!canUserAccessProject(req.user, report.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
   const photos = photoReportPhotos(report.id);
   res.json({ ...report, photo_ids: photos.map((p) => p.id), photos });
-});
-
-// RDO emitido pelo relatório fotográfico: uma folha por dia com foto escolhida no relatório,
-// só com os serviços (títulos) e laudos dessas fotos. Clima, efetivo e cabeçalho vêm da folha diária
-// (a tela busca /api/rdo/by-date de cada dia). Numeração própria do relatório: 1..n na ordem das datas.
-app.get('/api/photos/reports/:id/rdo-sheets', authenticate, (req, res) => {
-  const report = photoReportRow(req.params.id);
-  if (!report) return res.status(404).json({ error: 'Relatório fotográfico não encontrado.' });
-  if (!canUserAccessProject(req.user, report.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
-  const byDay = new Map();
-  for (const ph of photoReportPhotos(report.id)) {
-    if (Number(ph.is_service ?? 1) !== 1 || !ph.taken_at) continue;
-    if (!byDay.has(ph.taken_at)) byDay.set(ph.taken_at, []);
-    byDay.get(ph.taken_at).push(ph);
-  }
-  const sheets = [...byDay.keys()].sort().map((date, idx) => {
-    const photos = byDay.get(date).sort((a, b) => a.id - b.id);
-    const services = [...new Set(photos.map((ph) => normServiceText(ph.title)).filter(Boolean))];
-    const laudos = photos
-      .filter((ph) => String(ph.description || '').trim())
-      .map((ph) => ({ photo_id: ph.id, title: normServiceText(ph.title), laudo: String(ph.description || '').trim(), date }));
-    const daily = db.prepare('SELECT id, folio_number, status FROM rdo_records WHERE project_id = ? AND rdo_date = ?').get(Number(photos[0].project_id), date);
-    return {
-      date,
-      folio: idx + 1,
-      project_id: Number(photos[0].project_id),
-      photo_count: photos.length,
-      services,
-      report_laudos: laudos.length ? [{ kind: 'fotos', report_id: 'fotos-do-dia', title: 'Fotos do dia', photo_count: laudos.length, laudos }] : [],
-      daily_rdo: daily ? { id: daily.id, folio_number: daily.folio_number, status: daily.status } : null
-    };
-  });
-  res.json({ report, total: sheets.length, sheets });
 });
 
 app.post('/api/photos/reports', authenticate, (req, res) => {
@@ -2994,6 +2964,10 @@ app.delete('/api/photos/reports/:id', authenticate, (req, res) => {
   const existing = db.prepare('SELECT * FROM photo_reports WHERE id = ?').get(Number(req.params.id));
   if (!existing) return res.status(404).json({ error: 'Relatório fotográfico não encontrado.' });
   if (!canUserAccessProject(req.user, existing.project_id)) return res.status(403).json({ error: 'Sem permissão.' });
+  const finals = db.prepare("SELECT COUNT(*) AS c FROM report_rdo_sheets WHERE report_id = ? AND status = 'final'").get(existing.id).c;
+  if (finals) {
+    return res.status(409).json({ error: `Este relatório tem ${finals} folha(s) RDO finalizada(s). Reabra as folhas no Módulo 2 antes de excluir o relatório.` });
+  }
   inPhotoReportTx(() => {
     const days = photoDaysOfReport(existing.id);
     db.prepare('DELETE FROM photo_report_items WHERE report_id = ?').run(existing.id);
@@ -3407,6 +3381,7 @@ app.put('/api/photos/:id', authenticate, upload.single('image'), (req, res) => {
   }
   // Laudo/título da foto vai para as folhas dos relatórios fotográficos em que ela está.
   syncReportsOfPhoto(existing.id);
+  syncReportSheetsOfPhoto(existing.id);
   res.json(resolvePhotoWeather(withFileSize(updated)));
 });
 
@@ -3437,7 +3412,9 @@ app.delete('/api/photos/:id', authenticate, (req, res) => {
   const reportDays = db
     .prepare('SELECT DISTINCT r.project_id, r.report_date FROM photo_reports r JOIN photo_report_items i ON i.report_id = r.id WHERE i.photo_id = ?')
     .all(photoId);
+  const photoReportIds = db.prepare('SELECT DISTINCT report_id FROM photo_report_items WHERE photo_id = ?').all(photoId).map((r) => r.report_id);
   db.prepare('DELETE FROM photos WHERE id = ?').run(photoId);
+  photoReportIds.forEach((rid) => syncReportRdoSheets(rid));
   removeUnusedPhotoFile(existing.image_url);
   syncRdoFromPhotos(existing.project_id, existing.taken_at);
   syncReportsOfPhoto(photoId, reportDays);
@@ -5628,16 +5605,8 @@ app.get('/api/rdo', authenticate, (req, res) => {
   res.json(rows.map(readRdo));
 });
 
-app.get('/api/rdo/by-date', authenticate, (req, res) => {
-  const { projectId, date } = req.query;
-  if (!projectId || !date) {
-    return res.status(400).json({ error: 'Informe a obra e a data do RDO.' });
-  }
-
-  const pid = Number(projectId);
-  if (!canUserAccessProject(req.user, pid)) {
-    return res.status(403).json({ error: 'Sem acesso a esta obra.' });
-  }
+// Folha do dia como a tela e a impressão a veem: a gravada (com fontes ao vivo) ou a prévia de folha nova.
+function rdoDayView(pid, date) {
 
   const existing = db
     .prepare(`
@@ -5673,7 +5642,7 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
   if (existing) {
     const out = readRdo(existing);
     // Mês fechado: pluviometria e cabeçalho vêm da cópia gravada na emissão.
-    return res.json({
+    return ({
       exists: true,
       ...out,
       photos_count: photos.length,
@@ -5690,7 +5659,7 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
 
   const nextFolio = folioForDate(pid, date);
 
-  res.json({
+  return {
     exists: false,
     id: null,
     project_id: pid,
@@ -5725,7 +5694,256 @@ app.get('/api/rdo/by-date', authenticate, (req, res) => {
     rain_station_name: rainStationName,
     settings,
     status: 'draft'
-  });
+  };
+}
+
+// ----------------------------------------------------------------------------
+// RDO PRÓPRIO DO RELATÓRIO FOTOGRÁFICO (2026-12-21, opção escolhida pelo cesar)
+// "Gerar RDO" no relatório cria uma folha salva por dia com foto escolhida nele (e marcada
+// "Serviço executado"): só os serviços e laudos dessas fotos, numeração do relatório (1..n por data),
+// rascunho → finalizada → reaberta com motivo. Cabeçalho, efetivo e pluviometria vêm da folha diária
+// (rdoDayView); ao finalizar, essa base é copiada em snapshot e a folha não muda mais.
+// Rascunho acompanha as fotos sozinho; finalizada mostra o que mudou como atualização pendente.
+// Mês fechado (Fechamento do mês) bloqueia gerar, editar e reabrir.
+// ----------------------------------------------------------------------------
+
+function reportSheetDays(reportId) {
+  const byDay = new Map();
+  for (const ph of photoReportPhotos(reportId)) {
+    if (Number(ph.is_service ?? 1) !== 1 || !ph.taken_at) continue;
+    if (!byDay.has(ph.taken_at)) byDay.set(ph.taken_at, []);
+    byDay.get(ph.taken_at).push(ph);
+  }
+  const out = new Map();
+  for (const [date, list] of byDay) {
+    const photos = list.sort((x, y) => x.id - y.id);
+    const services = [...new Set(photos.map((ph) => normServiceText(ph.title)).filter(Boolean))];
+    const laudos = photos
+      .filter((ph) => String(ph.description || '').trim())
+      .map((ph) => ({ photo_id: ph.id, title: normServiceText(ph.title), laudo: String(ph.description || '').trim(), date }));
+    out.set(date, {
+      services,
+      photo_count: photos.length,
+      report_laudos: laudos.length ? [{ kind: 'fotos', report_id: 'fotos-do-dia', title: 'Fotos do dia', photo_count: laudos.length, laudos }] : []
+    });
+  }
+  return out;
+}
+
+// create = true: "Gerar RDO" (cria as folhas que faltam). false: só acompanha um relatório que já tem folhas.
+function syncReportRdoSheets(reportId, { create = false } = {}) {
+  const report = db.prepare('SELECT * FROM photo_reports WHERE id = ?').get(Number(reportId));
+  if (!report) return;
+  const sheets = db.prepare('SELECT * FROM report_rdo_sheets WHERE report_id = ?').all(report.id);
+  if (!create && !sheets.length) return;
+  const days = reportSheetDays(report.id);
+  const byDate = new Map(sheets.map((sh) => [sh.rdo_date, sh]));
+  const pid = Number(report.project_id);
+  for (const [date, day] of days) {
+    if (getActiveClosure(pid, monthOf(date))) continue;
+    const sh = byDate.get(date);
+    if (!sh) {
+      db.prepare(
+        `INSERT INTO report_rdo_sheets (report_id, project_id, rdo_date, services_developed, photo_services, report_laudos)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(report.id, pid, date, JSON.stringify(day.services), JSON.stringify(day.services), JSON.stringify(day.report_laudos));
+    } else if (sh.status !== 'final') {
+      const lines = mergePhotoServices(parseServiceLines(sh.services_developed), parseJsonList(sh.photo_services), day.services);
+      db.prepare(
+        "UPDATE report_rdo_sheets SET services_developed = ?, photo_services = ?, report_laudos = ?, orphan = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+      ).run(JSON.stringify(lines), JSON.stringify(day.services), JSON.stringify(day.report_laudos), sh.id);
+    } else if (Number(sh.orphan)) {
+      db.prepare('UPDATE report_rdo_sheets SET orphan = 0 WHERE id = ?').run(sh.id);
+    }
+  }
+  for (const sh of sheets) {
+    if (days.has(sh.rdo_date) || getActiveClosure(pid, monthOf(sh.rdo_date))) continue;
+    // Dia sem foto escolhida: rascunho sai; finalizada fica, marcada para conferência.
+    if (sh.status === 'final') db.prepare('UPDATE report_rdo_sheets SET orphan = 1 WHERE id = ?').run(sh.id);
+    else db.prepare('DELETE FROM report_rdo_sheets WHERE id = ?').run(sh.id);
+  }
+  db.prepare('SELECT id FROM report_rdo_sheets WHERE report_id = ? ORDER BY rdo_date ASC')
+    .all(report.id)
+    .forEach((row, idx) => db.prepare('UPDATE report_rdo_sheets SET folio_number = ? WHERE id = ?').run(idx + 1, row.id));
+}
+
+function syncReportSheetsOfPhoto(photoId) {
+  db.prepare('SELECT DISTINCT report_id FROM photo_report_items WHERE photo_id = ?')
+    .all(Number(photoId))
+    .forEach((r) => syncReportRdoSheets(r.report_id));
+}
+
+function reportSheetPending(sh, day) {
+  if (sh.status !== 'final') return [];
+  const items = [];
+  if (Number(sh.orphan) || !day) {
+    items.push({ kind: 'sem_fotos', text: 'Nenhuma foto do relatório neste dia agora; a folha finalizada foi mantida' });
+    return items;
+  }
+  const lines = new Set(parseServiceLines(sh.services_developed).map(normServiceText).filter(Boolean));
+  day.services.filter((sv) => !lines.has(sv)).forEach((sv) => items.push({ kind: 'servico', text: `Serviço novo das fotos: ${sv}` }));
+  parseJsonList(sh.photo_services)
+    .map(normServiceText)
+    .filter((sv) => sv && !day.services.includes(sv) && lines.has(sv))
+    .forEach((sv) => items.push({ kind: 'servico_removido', text: `Serviço sem foto no relatório (título mudou ou foto saiu): ${sv}` }));
+  if (laudosSignature(day.report_laudos) !== laudosSignature(sh.report_laudos)) items.push({ kind: 'laudos', text: 'Laudos das fotos mudaram' });
+  return items;
+}
+
+const parseSnapshotJson = (raw) => {
+  try {
+    const v = JSON.parse(raw || '');
+    return v && typeof v === 'object' ? v : null;
+  } catch {
+    return null;
+  }
+};
+
+// Folha do relatório pronta para a tela e a impressão (mesmo formato de /api/rdo/by-date).
+function reportSheetView(sh, report, total, days) {
+  const frozen = sh.status === 'final' ? parseSnapshotJson(sh.snapshot) : null;
+  const base = frozen || rdoDayView(sh.project_id, sh.rdo_date);
+  const weather = sh.weather_condition || base.weather_condition;
+  return {
+    ...base,
+    exists: true,
+    id: sh.id,
+    sheet_id: sh.id,
+    daily_rdo_id: base.id || null,
+    daily_folio_number: base.folio_number,
+    report_id: report.id,
+    report_title: report.title,
+    report_total: total,
+    folio_number: sh.folio_number,
+    rdo_date: sh.rdo_date,
+    status: sh.status,
+    weather_condition: weather,
+    weather_own: sh.weather_condition ? 1 : 0,
+    services_developed: sh.services_developed,
+    photo_services_base: parseJsonList(sh.photo_services),
+    report_laudos: parseReportLaudos(sh.report_laudos),
+    report_laudos_text: reportLaudosText(sh.report_laudos),
+    contractor_notes: sh.contractor_notes || '',
+    supervisor_notes: sh.supervisor_notes === null || sh.supervisor_notes === undefined ? base.supervisor_notes || '' : sh.supervisor_notes,
+    fiscal_notes: sh.fiscal_notes || '',
+    final_signature: sh.final_signature,
+    finalized_at: sh.finalized_at,
+    reopened_reason: sh.reopened_reason,
+    orphan: Number(sh.orphan) ? 1 : 0,
+    pending_updates: reportSheetPending(sh, days.get(sh.rdo_date)),
+    auto_changes: [],
+    recurring_suggestions: []
+  };
+}
+
+function reportSheetsPayload(report) {
+  const rows = db.prepare('SELECT * FROM report_rdo_sheets WHERE report_id = ? ORDER BY rdo_date ASC').all(report.id);
+  const days = reportSheetDays(report.id);
+  const sheets = rows.map((sh) => reportSheetView(sh, report, rows.length, days));
+  const pendingDays = [...days.keys()].filter((d) => !rows.some((r) => r.rdo_date === d)).sort();
+  return {
+    report,
+    total: rows.length,
+    finalized: rows.filter((r) => r.status === 'final').length,
+    days_without_sheet: pendingDays,
+    sheets
+  };
+}
+
+function reportForRequest(req, res, reportId) {
+  const report = photoReportRow(reportId);
+  if (!report) {
+    res.status(404).json({ error: 'Relatório fotográfico não encontrado.' });
+    return null;
+  }
+  if (!canUserAccessProject(req.user, report.project_id)) {
+    res.status(403).json({ error: 'Sem acesso a esta obra.' });
+    return null;
+  }
+  return report;
+}
+
+app.get('/api/rdo/report-sheets', authenticate, (req, res) => {
+  const report = reportForRequest(req, res, req.query.reportId);
+  if (!report) return;
+  res.json(reportSheetsPayload(report));
+});
+
+app.post('/api/rdo/report-sheets/generate', authenticate, (req, res) => {
+  const report = reportForRequest(req, res, req.body?.report_id);
+  if (!report) return;
+  if (!can(req, 'RDO', 'create')) return res.status(403).json({ error: 'Seu perfil não permite cadastrar RDO.' });
+  if (!reportSheetDays(report.id).size) {
+    return res.status(400).json({ error: 'O relatório não tem foto marcada como Serviço executado: não há folha para gerar.' });
+  }
+  syncReportRdoSheets(report.id, { create: true });
+  res.json(reportSheetsPayload(photoReportRow(report.id)));
+});
+
+app.put('/api/rdo/report-sheets/:id', authenticate, (req, res) => {
+  const sh = db.prepare('SELECT * FROM report_rdo_sheets WHERE id = ?').get(Number(req.params.id));
+  if (!sh) return res.status(404).json({ error: 'Folha não encontrada.' });
+  if (!canUserAccessProject(req.user, sh.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const closedError = closedMonthError(sh.project_id, sh.rdo_date);
+  if (closedError) return res.status(409).json({ error: closedError });
+  const body = req.body || {};
+  const wanted = body.status === 'final' ? 'final' : body.status === 'draft' ? 'draft' : sh.status;
+
+  if (sh.status === 'final') {
+    if (wanted !== 'draft') return res.status(409).json({ error: 'Esta folha está FINALIZADA. Reabra a folha para fazer correções.' });
+    if (!can(req, 'RDO', 'reopen')) return res.status(403).json({ error: 'Seu perfil não permite reabrir um RDO finalizado.' });
+    const reason = String(body.reopened_reason || '').trim();
+    if (!reason) return res.status(400).json({ error: 'Informe o motivo da reabertura da folha.' });
+    db.prepare(
+      "UPDATE report_rdo_sheets SET status = 'draft', reopened_reason = ?, finalized_at = '', snapshot = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+    ).run(reason, sh.id);
+    syncReportRdoSheets(sh.report_id);
+  } else {
+    if (wanted === 'final' && !can(req, 'RDO', 'finalize')) return res.status(403).json({ error: 'Seu perfil não permite finalizar o RDO.' });
+    const services =
+      body.services_developed !== undefined
+        ? JSON.stringify(
+            mergePhotoServices(
+              parseServiceLines(Array.isArray(body.services_developed) ? JSON.stringify(body.services_developed) : body.services_developed),
+              Array.isArray(body.photo_services_base) ? body.photo_services_base : parseJsonList(sh.photo_services),
+              parseJsonList(sh.photo_services)
+            )
+          )
+        : sh.services_developed;
+    const text = (k, cur) => (body[k] !== undefined ? String(body[k] || '') : cur);
+    db.prepare(
+      `UPDATE report_rdo_sheets SET services_developed = ?, contractor_notes = ?, supervisor_notes = ?, fiscal_notes = ?,
+         weather_condition = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
+    ).run(
+      services,
+      text('contractor_notes', sh.contractor_notes || ''),
+      body.supervisor_notes !== undefined ? String(body.supervisor_notes || '') : sh.supervisor_notes,
+      text('fiscal_notes', sh.fiscal_notes || ''),
+      body.weather_condition !== undefined ? String(body.weather_condition || '') : sh.weather_condition || '',
+      sh.id
+    );
+    if (wanted === 'final') {
+      const base = rdoDayView(sh.project_id, sh.rdo_date);
+      db.prepare(
+        "UPDATE report_rdo_sheets SET status = 'final', snapshot = ?, final_signature = ?, finalized_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+      ).run(JSON.stringify(base), String(body.final_signature || req.user.name || ''), new Date().toISOString(), sh.id);
+    }
+  }
+  const report = photoReportRow(sh.report_id);
+  const payload = reportSheetsPayload(report);
+  res.json({ ...payload, sheet: payload.sheets.find((x) => x.id === sh.id) || null });
+});
+
+app.get('/api/rdo/by-date', authenticate, (req, res) => {
+  const { projectId, date } = req.query;
+  if (!projectId || !date) {
+    return res.status(400).json({ error: 'Informe a obra e a data do RDO.' });
+  }
+  const pid = Number(projectId);
+  if (!canUserAccessProject(req.user, pid)) {
+    return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  }
+  res.json(rdoDayView(pid, date));
 });
 
 const logRdoHistory = (rdoId, user, action, note) => {

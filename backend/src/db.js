@@ -816,6 +816,38 @@ function ensurePhotoReportTables() {
   // Vazio = relatório de um dia só (report_date).
   const cols = db.prepare('PRAGMA table_info(photo_reports)').all().map((c) => c.name);
   if (!cols.includes('period_start')) db.exec("ALTER TABLE photo_reports ADD COLUMN period_start TEXT DEFAULT ''");
+
+  // RDO próprio do relatório fotográfico (2026-12-21, opção escolhida pelo cesar): uma folha salva por dia
+  // com foto escolhida no relatório, numeração do relatório, rascunho/finalizada/reaberta.
+  // Cabeçalho, efetivo e pluviometria vêm da folha diária; ao finalizar, a cópia fica em snapshot.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS report_rdo_sheets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      report_id INTEGER NOT NULL,
+      project_id INTEGER NOT NULL,
+      rdo_date TEXT NOT NULL,
+      folio_number INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'draft',
+      services_developed TEXT DEFAULT '[]',
+      photo_services TEXT DEFAULT '[]',
+      report_laudos TEXT DEFAULT '[]',
+      weather_condition TEXT DEFAULT '',
+      contractor_notes TEXT DEFAULT '',
+      supervisor_notes TEXT,
+      fiscal_notes TEXT DEFAULT '',
+      orphan INTEGER NOT NULL DEFAULT 0,
+      snapshot TEXT DEFAULT '',
+      final_signature TEXT DEFAULT '',
+      finalized_at TEXT DEFAULT '',
+      reopened_reason TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (report_id, rdo_date),
+      FOREIGN KEY (report_id) REFERENCES photo_reports(id) ON DELETE CASCADE,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_report_rdo_sheets_project ON report_rdo_sheets(project_id, rdo_date);
+  `);
 }
 
 function ensureSignatoriesTable() {
