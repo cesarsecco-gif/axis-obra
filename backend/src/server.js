@@ -2920,6 +2920,39 @@ app.get('/api/photos/reports/:id', authenticate, (req, res) => {
   res.json({ ...report, photo_ids: photos.map((p) => p.id), photos });
 });
 
+// RDO emitido pelo relatório fotográfico: uma folha por dia com foto escolhida no relatório,
+// só com os serviços (títulos) e laudos dessas fotos. Clima, efetivo e cabeçalho vêm da folha diária
+// (a tela busca /api/rdo/by-date de cada dia). Numeração própria do relatório: 1..n na ordem das datas.
+app.get('/api/photos/reports/:id/rdo-sheets', authenticate, (req, res) => {
+  const report = photoReportRow(req.params.id);
+  if (!report) return res.status(404).json({ error: 'Relatório fotográfico não encontrado.' });
+  if (!canUserAccessProject(req.user, report.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const byDay = new Map();
+  for (const ph of photoReportPhotos(report.id)) {
+    if (Number(ph.is_service ?? 1) !== 1 || !ph.taken_at) continue;
+    if (!byDay.has(ph.taken_at)) byDay.set(ph.taken_at, []);
+    byDay.get(ph.taken_at).push(ph);
+  }
+  const sheets = [...byDay.keys()].sort().map((date, idx) => {
+    const photos = byDay.get(date).sort((a, b) => a.id - b.id);
+    const services = [...new Set(photos.map((ph) => normServiceText(ph.title)).filter(Boolean))];
+    const laudos = photos
+      .filter((ph) => String(ph.description || '').trim())
+      .map((ph) => ({ photo_id: ph.id, title: normServiceText(ph.title), laudo: String(ph.description || '').trim(), date }));
+    const daily = db.prepare('SELECT id, folio_number, status FROM rdo_records WHERE project_id = ? AND rdo_date = ?').get(Number(photos[0].project_id), date);
+    return {
+      date,
+      folio: idx + 1,
+      project_id: Number(photos[0].project_id),
+      photo_count: photos.length,
+      services,
+      report_laudos: laudos.length ? [{ kind: 'fotos', report_id: 'fotos-do-dia', title: 'Fotos do dia', photo_count: laudos.length, laudos }] : [],
+      daily_rdo: daily ? { id: daily.id, folio_number: daily.folio_number, status: daily.status } : null
+    };
+  });
+  res.json({ report, total: sheets.length, sheets });
+});
+
 app.post('/api/photos/reports', authenticate, (req, res) => {
   const parsed = parsePhotoReportBody(req);
   if (parsed.error) return res.status(parsed.status || 400).json({ error: parsed.error });

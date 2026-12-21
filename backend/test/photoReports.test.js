@@ -316,3 +316,28 @@ test('folha finalizada: título da foto editado vira atualização que troca o s
   assert.equal(ap.status, 200, JSON.stringify(ap.data));
   assert.deepEqual(JSON.parse(ap.data.services_developed), ['MEIO-FIO EXTRUSADO']);
 });
+
+test('RDO por relatório: uma folha por dia das fotos escolhidas, numeração do relatório', async () => {
+  const [a, b] = photos;
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: '2029-09-03', is_service: 1, title: 'Topografia eixo', description: 'Locação do eixo' } });
+  await api(`/api/photos/${b.id}`, { method: 'PUT', token, body: { taken_at: '2029-09-01', is_service: 1, title: 'Topografia bordo' } });
+  const r = await api('/api/photos/reports', {
+    method: 'POST', token, body: { project_id: 1, title: 'Topografia setembro', period_start: '2029-09-01', period_end: '2029-09-30', photo_ids: [a.id, b.id] }
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  const s = await api(`/api/photos/reports/${r.data.id}/rdo-sheets`, { token });
+  assert.equal(s.status, 200, JSON.stringify(s.data));
+  assert.equal(s.data.total, 2);
+  assert.deepEqual(s.data.sheets.map((x) => [x.date, x.folio, x.services]), [
+    ['2029-09-01', 1, ['TOPOGRAFIA BORDO']],
+    ['2029-09-03', 2, ['TOPOGRAFIA EIXO']]
+  ]);
+  assert.equal(s.data.sheets[1].report_laudos[0].laudos[0].laudo, 'Locação do eixo');
+  assert.equal(s.data.sheets[0].report_laudos.length, 0);
+
+  // Foto desmarcada de "Serviço executado" não gera folha.
+  await api(`/api/photos/${b.id}`, { method: 'PUT', token, body: { is_service: 0 } });
+  const s2 = await api(`/api/photos/reports/${r.data.id}/rdo-sheets`, { token });
+  assert.deepEqual(s2.data.sheets.map((x) => x.date), ['2029-09-03']);
+  await api(`/api/photos/${b.id}`, { method: 'PUT', token, body: { is_service: 1 } });
+});

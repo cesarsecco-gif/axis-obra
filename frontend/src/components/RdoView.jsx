@@ -34,6 +34,7 @@ import { SkeletonBlock, LoadError, RefreshingBadge, EmptyState } from './LoadSta
 import RdoBatchConfirmModal from './RdoBatchConfirmModal';
 import RdoMonthCalendar from './RdoMonthCalendar';
 import MonthClosingModal from './MonthClosingModal';
+import RdoByReportModal from './RdoByReportModal';
 import RecurringRdoActivitiesModal from './RecurringRdoActivitiesModal';
 import { createLatestGate } from '../lib/latestGate';
 import { parseReportLaudos, reportLaudosText } from '../lib/reportLaudos';
@@ -1089,6 +1090,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     }));
   };
   const [closingOpen, setClosingOpen] = useState(false);
+  const [byReportOpen, setByReportOpen] = useState(false);
   const [refreshingMonth, setRefreshingMonth] = useState(false);
   const [applyUpdatesReason, setApplyUpdatesReason] = useState('');
   const [pendingBusy, setPendingBusy] = useState(false);
@@ -1289,6 +1291,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       const contractorNotesText = [stoppageNote(rdo), rdo.contractor_notes || '', laudosHtml].filter(Boolean).join(' ');
       const emissionTag = rdo.month_closure
         ? `EMISSÃO ${monthLabel(rdo.month_closure.month)} · REV. ${String(rdo.month_closure.revision).padStart(2, '0')} - `
+        : '';
+      const reportTag = rdo.emission_report
+        ? `RELATÓRIO FOTOGRÁFICO "${String(rdo.emission_report).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}" - `
         : '';
       const pCount = Math.max(1, Math.ceil(activeLines.length / 12));
 
@@ -1508,7 +1513,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
             </div>
 
             <div class="page-footer-note">
-              ${isFinal ? '' : 'RASCUNHO - '}FOLHA ${rdo.folio_number || 1} - ${emissionTag}PÁGINA ${pIdx + 1} DE ${pCount}
+              ${isFinal ? '' : 'RASCUNHO - '}${reportTag}FOLHA ${rdo.folio_number || 1}${rdo.emission_report_total ? ` DE ${rdo.emission_report_total}` : ''} - ${emissionTag}PÁGINA ${pIdx + 1} DE ${pCount}
             </div>
           </div>
         `;
@@ -2073,6 +2078,17 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
           >
             <ClipboardCheck className="w-4 h-4 text-indigo-200" />
             Fechamento do mês
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setByReportOpen(true)}
+            disabled={!targetProjectId || targetProjectId === 'ALL'}
+            title={!targetProjectId || targetProjectId === 'ALL' ? 'Escolha uma obra' : 'Emitir o RDO de um relatório fotográfico criado'}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition disabled:opacity-50"
+          >
+            <FileText className="w-4 h-4 text-indigo-200" />
+            RDO por relatório
           </button>
 
           <button
@@ -3468,6 +3484,13 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
           </div>
         </div>
       )}
+
+      <RdoByReportModal
+        isOpen={byReportOpen}
+        onClose={() => setByReportOpen(false)}
+        projectId={targetProjectId}
+        onPrint={(records) => handlePrintA4Rdo(records)}
+      />
 
       <MonthClosingModal
         isOpen={closingOpen}
