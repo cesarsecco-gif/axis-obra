@@ -154,7 +154,7 @@ test('perfil só de visualização não cria relatório', async () => {
   assert.ok([201, 403].includes(r.status), JSON.stringify(r.data));
 });
 
-test('opção A: relatório liga à folha da data dele (cria rascunho) e cita o relatório; o laudo vai para o dia da foto', async () => {
+test('opção A: relatório liga à folha da data dele (cria rascunho) e cita o relatório; o laudo vira serviço no dia da foto', async () => {
   const [a, b] = photos;
   const fotoDia = '2029-02-10';
   await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: fotoDia, is_service: 1, description: 'Trinca no concreto' } });
@@ -177,13 +177,13 @@ test('opção A: relatório liga à folha da data dele (cria rascunho) e cita o 
 
   // A foto entrou num relatório: título vira serviço e laudo vai para a folha do dia dela.
   const dia = await api(`/api/rdo/by-date?projectId=1&date=${fotoDia}`, { token });
-  assert.ok(JSON.parse(dia.data.services_developed).includes(String(a.title).trim().replace(/\s+/g, ' ').toUpperCase()));
-  assert.match(dia.data.report_laudos_text, /LAUDOS DAS FOTOS DO DIA: .*Trinca no concreto/);
+  assert.ok(JSON.parse(dia.data.services_developed).includes('TRINCA NO CONCRETO'), 'o laudo é a linha de serviço');
+  assert.doesNotMatch(dia.data.report_laudos_text || '', /Trinca/i, 'laudo não se repete nas observações');
 
   // Editar o laudo da foto atualiza a folha rascunho do dia.
   await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { description: 'Trinca corrigida' } });
   const dia2 = await api(`/api/rdo/by-date?projectId=1&date=${fotoDia}`, { token });
-  assert.match(dia2.data.report_laudos_text, /Trinca corrigida/);
+  assert.deepEqual(JSON.parse(dia2.data.services_developed).filter((x) => /TRINCA/.test(x)), ['TRINCA CORRIGIDA']);
 
   // Folha finalizada não muda sozinha: novo relatório vira atualização pendente.
   const fin = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date, status: 'final' } });
@@ -235,30 +235,35 @@ test('relatório por período liga à folha da data final; por data volta a ser 
   assert.equal(up.data.rdo_date, '2029-04-03');
 });
 
-test('só foto escolhida num relatório criado vai para o RDO (serviço e laudo), uma vez só', async () => {
+test('só foto escolhida num relatório criado vai para o RDO; o laudo é a linha de serviço, uma vez só', async () => {
   const [, , c] = photos.length >= 3 ? photos : [null, null, photos[1]];
   const date = '2029-05-10';
   const nova = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date } });
   assert.equal(nova.status, 200, JSON.stringify(nova.data));
-  const svc = String(c.title).trim().replace(/\s+/g, ' ').toUpperCase();
+  const svc = 'BUEIRO DESOBSTRUÍDO';
 
   // Foto avulsa (fora de relatório criado): nada vai para a folha.
   await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, description: 'Bueiro desobstruído' } });
   const avulsa = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
   assert.ok(!JSON.parse(avulsa.data.services_developed).includes(svc));
-  assert.ok(!avulsa.data.report_laudos.some((r) => r.kind === 'fotos'));
 
-  // Escolhida em dois relatórios: serviço e laudo entram na folha do dia, uma vez só.
+  // Escolhida em dois relatórios: o laudo entra como serviço na folha do dia, uma vez só.
   const r1 = await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Bueiros', report_date: '2029-05-31', photo_ids: [c.id] } });
   await api('/api/photos/reports', { method: 'POST', token, body: { project_id: 1, title: 'Bueiros 2', report_date: date, photo_ids: [c.id] } });
   const dentro = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
-  assert.ok(JSON.parse(dentro.data.services_developed).includes(svc));
-  assert.equal((dentro.data.report_laudos_text.match(/Bueiro desobstruído/g) || []).length, 1);
+  assert.equal(JSON.parse(dentro.data.services_developed).filter((x) => x === svc).length, 1);
+  assert.doesNotMatch(dentro.data.report_laudos_text || '', /desobstru/i);
+  // Sem laudo, a linha volta a ser o título.
+  await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { description: '' } });
+  const semLaudo = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
+  const tit = String(c.title).trim().replace(/\s+/g, ' ').toUpperCase();
+  assert.ok(JSON.parse(semLaudo.data.services_developed).includes(tit));
+  assert.ok(!JSON.parse(semLaudo.data.services_developed).includes(svc));
+  await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { description: 'Bueiro desobstruído' } });
 
   // Desmarcar "Serviço executado" tira mesmo estando no relatório.
   await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { is_service: 0 } });
   const sem = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
-  assert.ok(!sem.data.report_laudos.some((r) => r.kind === 'fotos'));
   assert.ok(!JSON.parse(sem.data.services_developed).includes(svc));
   await api(`/api/photos/${c.id}`, { method: 'PUT', token, body: { is_service: 1 } });
 
@@ -272,21 +277,20 @@ test('só foto escolhida num relatório criado vai para o RDO (serviço e laudo)
   assert.ok(!JSON.parse(fora.data.services_developed).includes(svc), JSON.stringify(fora.data.services_developed));
 });
 
-test('folha nova (prévia) já mostra o laudo das fotos de serviço do dia', async () => {
+test('folha nova (prévia) já traz o laudo da foto como serviço do dia', async () => {
   const [a] = photos;
   const date = '2029-06-02';
   await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, description: 'Base compactada' } });
   const previa = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
   assert.ok(!previa.data.id);
-  assert.match(previa.data.report_laudos_text, /Base compactada/);
-  const nova = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date } });
-  assert.match(JSON.stringify(nova.data.report_laudos), /Base compactada/);
+  assert.deepEqual(previa.data.suggested_services, ['BASE COMPACTADA']);
+  assert.deepEqual(JSON.parse(previa.data.services_developed), ['BASE COMPACTADA']);
 });
 
 test('título da foto editado com a folha aberta: salvar a tela não volta o serviço antigo', async () => {
   const [a] = photos;
   const date = '2029-07-10';
-  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, title: 'Canaleta' } });
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, title: 'Canaleta', description: '' } });
   const nova = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date, services_developed: ['CANALETA', 'LIMPEZA MANUAL'] } });
   assert.equal(nova.status, 200, JSON.stringify(nova.data));
   const aberta = await api(`/api/rdo/by-date?projectId=1&date=${date}`, { token });
@@ -304,7 +308,7 @@ test('título da foto editado com a folha aberta: salvar a tela não volta o ser
 test('folha finalizada: título da foto editado vira atualização que troca o serviço', async () => {
   const [a] = photos;
   const date = '2029-08-05';
-  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, title: 'Meio-fio' } });
+  await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: date, is_service: 1, title: 'Meio-fio', description: '' } });
   await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date, services_developed: ['MEIO-FIO'] } });
   const fin = await api('/api/rdo', { method: 'POST', token, body: { project_id: 1, rdo_date: date, services_developed: ['MEIO-FIO'], status: 'final' } });
   assert.equal(fin.status, 200, JSON.stringify(fin.data));
@@ -320,7 +324,7 @@ test('folha finalizada: título da foto editado vira atualização que troca o s
 test('RDO próprio do relatório: gerar, acompanhar fotos, finalizar, reabrir', async () => {
   const [a, b] = photos;
   await api(`/api/photos/${a.id}`, { method: 'PUT', token, body: { taken_at: '2029-09-03', is_service: 1, title: 'Topografia eixo', description: 'Locação do eixo' } });
-  await api(`/api/photos/${b.id}`, { method: 'PUT', token, body: { taken_at: '2029-09-01', is_service: 1, title: 'Topografia bordo' } });
+  await api(`/api/photos/${b.id}`, { method: 'PUT', token, body: { taken_at: '2029-09-01', is_service: 1, title: 'Topografia bordo', description: '' } });
   const r = await api('/api/photos/reports', {
     method: 'POST', token, body: { project_id: 1, title: 'Topografia setembro', period_start: '2029-09-01', period_end: '2029-09-30', photo_ids: [a.id, b.id] }
   });
@@ -335,9 +339,9 @@ test('RDO próprio do relatório: gerar, acompanhar fotos, finalizar, reabrir', 
   assert.equal(g.status, 200, JSON.stringify(g.data));
   assert.deepEqual(g.data.sheets.map((x) => [x.rdo_date, x.folio_number, JSON.parse(x.services_developed)]), [
     ['2029-09-01', 1, ['TOPOGRAFIA BORDO']],
-    ['2029-09-03', 2, ['TOPOGRAFIA EIXO']]
+    ['2029-09-03', 2, ['LOCAÇÃO DO EIXO']]
   ]);
-  assert.match(g.data.sheets[1].report_laudos_text, /Locação do eixo/);
+  assert.equal(g.data.sheets[1].report_laudos_text, '', 'laudo é a linha, não repete nas observações');
   assert.equal(g.data.sheets[0].report_total, 2);
 
   // Folha diária não é criada nem muda de número por causa das folhas do relatório.

@@ -2987,7 +2987,7 @@ app.delete('/api/photos/reports/:id', authenticate, (req, res) => {
 
 // Laudos que a folha de (obra, data) deve mostrar (2026-12-21, pedido do cesar: o RDO só usa fotos de relatório criado).
 // - Fotos do dia que estão em algum relatório fotográfico criado (e marcadas "Serviço executado"):
-//   o título vira serviço e o laudo vai para as observações da folha do dia da foto.
+//   o laudo (ou o título, sem laudo) vira a linha de serviço da folha do dia da foto (2026-12-22).
 // - Relatório ligado a esta data (opção A): fica só a referência "RELATÓRIO FOTOGRÁFICO ... (n fotos)",
 //   sem repetir os laudos, que já saíram nas folhas dos dias das fotos.
 function reportLaudosFor(projectId, date) {
@@ -2998,16 +2998,9 @@ function reportLaudosFor(projectId, date) {
     )
     .all(Number(projectId), date);
   const fromReports = reports.map((r) => ({ report_id: r.id, title: r.title, photo_count: Number(r.photo_count) || 0, laudos: [] }));
-  const dayLaudos = db
-    .prepare(
-      `SELECT id, title, description, taken_at FROM photos
-       WHERE project_id = ? AND taken_at = ? AND ${SERVICE_PHOTO} AND TRIM(COALESCE(description, '')) <> ''
-       ORDER BY id ASC`
-    )
-    .all(Number(projectId), date)
-    .map((ph) => ({ photo_id: ph.id, title: String(ph.title || '').trim().replace(/\s+/g, ' ').toUpperCase(), laudo: String(ph.description || '').trim(), date: ph.taken_at }));
-  if (!dayLaudos.length) return fromReports;
-  return [{ kind: 'fotos', report_id: 'fotos-do-dia', title: 'Fotos do dia', photo_count: dayLaudos.length, laudos: dayLaudos }, ...fromReports];
+  // Desde 2026-12-22 o laudo da foto é o próprio texto da linha de serviço (photoServiceText):
+  // não sai mais repetido nas observações.
+  return fromReports;
 }
 
 const isDayPhotosEntry = (r) => r && r.kind === 'fotos';
@@ -4801,10 +4794,10 @@ const SERVICE_PHOTO =
   'COALESCE(is_service, 1) = 1 AND EXISTS (SELECT 1 FROM photo_report_items pri JOIN photo_reports prr ON prr.id = pri.report_id WHERE pri.photo_id = photos.id AND prr.project_id = photos.project_id)';
 const photoServicesFor = (projectId, date) => {
   const set = new Set();
-  db.prepare(`SELECT title FROM photos WHERE project_id = ? AND taken_at = ? AND ${SERVICE_PHOTO} ORDER BY id ASC`)
+  db.prepare(`SELECT title, description FROM photos WHERE project_id = ? AND taken_at = ? AND ${SERVICE_PHOTO} ORDER BY id ASC`)
     .all(Number(projectId), date)
     .forEach((p) => {
-      const t = String(p.title || '').trim().replace(/\s+/g, ' ').toUpperCase();
+      const t = photoServiceText(p);
       if (t) set.add(t);
     });
   return [...set];
@@ -5131,6 +5124,9 @@ const parseServiceLines = (raw) => {
 };
 
 const normServiceText = (v) => String(v || '').trim().replace(/\s+/g, ' ').toUpperCase();
+// Texto da linha de serviço que vem da foto (2026-12-22, pedido do cesar na folha 22):
+// o laudo / observação técnica da foto; sem laudo, o título.
+const photoServiceText = (ph) => normServiceText(String(ph?.description || '').trim() ? ph.description : ph?.title);
 
 function ruleAppliesOn(rule, date) {
   if (rule.valid_from && date < rule.valid_from) return false;
@@ -5632,7 +5628,7 @@ function rdoDayView(pid, date) {
   // Extract unique upper-cased services from photos of this day
   const serviceSet = new Set();
   photos.forEach((p) => {
-    const t = String(p.title || '').trim().replace(/\s+/g, ' ').toUpperCase();
+    const t = photoServiceText(p);
     if (t) serviceSet.add(t);
   });
   const autoServices = [...serviceSet];
@@ -5717,15 +5713,9 @@ function reportSheetDays(reportId) {
   const out = new Map();
   for (const [date, list] of byDay) {
     const photos = list.sort((x, y) => x.id - y.id);
-    const services = [...new Set(photos.map((ph) => normServiceText(ph.title)).filter(Boolean))];
-    const laudos = photos
-      .filter((ph) => String(ph.description || '').trim())
-      .map((ph) => ({ photo_id: ph.id, title: normServiceText(ph.title), laudo: String(ph.description || '').trim(), date }));
-    out.set(date, {
-      services,
-      photo_count: photos.length,
-      report_laudos: laudos.length ? [{ kind: 'fotos', report_id: 'fotos-do-dia', title: 'Fotos do dia', photo_count: laudos.length, laudos }] : []
-    });
+    const services = [...new Set(photos.map((ph) => photoServiceText(ph)).filter(Boolean))];
+    // O laudo já é o texto da linha de serviço (photoServiceText): nada a repetir nas observações.
+    out.set(date, { services, photo_count: photos.length, report_laudos: [] });
   }
   return out;
 }
@@ -6198,7 +6188,7 @@ function planRdoBatch(pid, { include_empty = false, fromDate, toDate } = {}) {
     return { status: 400, error: 'Informe datas válidas no formato AAAA-MM-DD.' };
   }
   const photos = db
-    .prepare(`SELECT id, taken_at, title FROM photos WHERE project_id = ? AND ${SERVICE_PHOTO} ORDER BY taken_at ASC`)
+    .prepare(`SELECT id, taken_at, title, description FROM photos WHERE project_id = ? AND ${SERVICE_PHOTO} ORDER BY taken_at ASC`)
     .all(pid);
   const photoDates = [...new Set(photos.map((p) => p.taken_at).filter(Boolean))].sort();
 
@@ -6365,7 +6355,7 @@ app.post('/api/rdo/batch', authenticate, (req, res) => {
       const dayPhotos = photos.filter((p) => p.taken_at === date);
       const serviceSet = new Set();
       dayPhotos.forEach((p) => {
-        const t = String(p.title || '').trim().replace(/\s+/g, ' ').toUpperCase();
+        const t = photoServiceText(p);
         if (t) serviceSet.add(t);
       });
       const servicesList = [...serviceSet];
@@ -6466,7 +6456,7 @@ app.post('/api/rdo/sync-services', authenticate, (req, res) => {
 
   const serviceSet = new Set();
   photos.forEach((p) => {
-    const t = String(p.title || '').trim().replace(/\s+/g, ' ').toUpperCase();
+    const t = photoServiceText(p);
     if (t) serviceSet.add(t);
   });
   const services = [...serviceSet];
