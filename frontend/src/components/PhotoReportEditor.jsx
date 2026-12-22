@@ -163,7 +163,7 @@ export default function PhotoReportEditor({ photos, projects, report = null, ini
                 {editing ? 'Editar relatório fotográfico' : 'Novo relatório fotográfico'}
               </h3>
               <p className="text-xs text-slate-500">
-                Só as fotos escolhidas vão para o RDO: título e laudo de cada uma entram na folha do dia da foto. Uma foto pode estar em mais de um relatório.
+                Só as fotos escolhidas vão para o RDO: o laudo de cada uma (ou o título, sem laudo) vira serviço na folha do dia da foto. Uma foto pode estar em mais de um relatório.
               </p>
             </div>
             <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-600" aria-label="Fechar">
