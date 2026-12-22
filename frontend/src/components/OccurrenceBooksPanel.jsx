@@ -1,10 +1,39 @@
 import React, { useMemo, useState } from 'react';
-import { BookOpen, Plus, Printer, Pencil, Trash2, ArrowLeft, X, Search, Check } from 'lucide-react';
+import { BookOpen, Plus, Printer, Pencil, Trash2, ArrowLeft, X, Search, Check, ImageOff, FilePlus } from 'lucide-react';
 import { apiRequest, formatDateBR } from '../api';
 import { BOOK_COLORS, bookColor, bookItems, bookCandidates } from '../lib/occurrenceBooks';
 
 // Livros de ocorrências (2026-12-22, pedido do cesar): livros por tema (drenagem, não conformidades,
 // inacabados...). A mesma ocorrência pode estar em mais de um livro; cada livro imprime o próprio relatório.
+
+// Miniatura da primeira foto da ocorrência; clique amplia (galeria com todas as fotos)
+function OccThumb({ oc, onPreview, size = 'w-14 h-14' }) {
+  const photos = Array.isArray(oc.photos) ? oc.photos : [];
+  if (!photos.length) {
+    return (
+      <span className={`${size} shrink-0 rounded-md border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center`} title="Sem foto">
+        <ImageOff className="w-4 h-4 text-slate-300" aria-label="Sem foto" />
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onPreview?.(oc, 0);
+      }}
+      title="Ampliar foto"
+      className={`${size} shrink-0 relative rounded-md overflow-hidden border border-slate-200 bg-slate-100 hover:ring-2 hover:ring-indigo-400 transition`}
+    >
+      <img src={photos[0].image_url} alt={photos[0].caption || oc.title} loading="lazy" className="w-full h-full object-cover" />
+      {photos.length > 1 && (
+        <span className="absolute bottom-0 right-0 px-1 rounded-tl bg-slate-900/75 text-[10px] font-bold text-white">+{photos.length - 1}</span>
+      )}
+    </button>
+  );
+}
 
 const projectLabel = (p) => `${p.code} — ${p.name}${p.is_group ? ' (obra principal: inclui as sub-obras)' : ''}`;
 
@@ -122,7 +151,9 @@ export default function OccurrenceBooksPanel({
   statusInfo,
   onBooksChanged,
   onPrint,
-  onOpenOccurrence
+  onOpenOccurrence,
+  onCreateOccurrence,
+  onPreviewPhotos
 }) {
   const [openId, setOpenId] = useState(null);
   const [formBook, setFormBook] = useState(null); // null fechado | {} novo | livro
@@ -297,6 +328,12 @@ export default function OccurrenceBooksPanel({
                 Adicionar ocorrências
               </button>
             )}
+            {onCreateOccurrence && (
+              <button type="button" onClick={() => onCreateOccurrence(book)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">
+                <FilePlus className="w-4 h-4" />
+                Registrar ocorrência no livro
+              </button>
+            )}
             <button type="button" disabled={!items.length} onClick={() => onPrint(book)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold">
               <Printer className="w-4 h-4" />
               Relatório do livro
@@ -355,18 +392,25 @@ export default function OccurrenceBooksPanel({
               Adicionar {picked.size || ''} ao livro
             </button>
           </div>
-          <div className="max-h-72 overflow-auto bg-white rounded-lg border border-slate-200 divide-y">
+          <div className="max-h-[28rem] overflow-auto bg-white rounded-lg border border-slate-200 divide-y">
             {candidates.length === 0 ? (
               <p className="p-3 text-xs text-slate-500">Nenhuma ocorrência para adicionar{query ? ' com essa busca' : ''}.</p>
             ) : (
               candidates.map((oc) => (
-                <label key={oc.id} className="flex items-center gap-2 p-2 text-xs cursor-pointer hover:bg-slate-50">
-                  <input type="checkbox" checked={picked.has(oc.id)} onChange={() => togglePick(oc.id)} />
-                  <span className="font-mono text-slate-500">#{oc.id}</span>
-                  <span className="text-slate-500">{formatDateBR(oc.occurrence_date)}</span>
-                  <span className="text-slate-500">{oc.project_code}</span>
-                  <span className="font-semibold text-slate-800 truncate">{oc.title}</span>
-                </label>
+                <div key={oc.id} className={`flex items-center gap-3 p-2 text-xs hover:bg-slate-50 ${picked.has(oc.id) ? 'bg-indigo-50/70' : ''}`}>
+                  <OccThumb oc={oc} onPreview={onPreviewPhotos} />
+                  <label className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer self-stretch">
+                    <input type="checkbox" checked={picked.has(oc.id)} onChange={() => togglePick(oc.id)} />
+                    <span className="min-w-0">
+                      <span className="block font-semibold text-slate-800 truncate">{oc.title}</span>
+                      <span className="block text-slate-500">
+                        <span className="font-mono">#{oc.id}</span> · {formatDateBR(oc.occurrence_date)} · {oc.project_code}
+                        {oc.location_area ? ` · ${oc.location_area}` : ''}
+                      </span>
+                      {oc.description && <span className="block text-slate-400 truncate">{oc.description}</span>}
+                    </span>
+                  </label>
+                </div>
               ))
             )}
           </div>
@@ -376,13 +420,14 @@ export default function OccurrenceBooksPanel({
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm divide-y">
         {items.length === 0 ? (
           <p className="p-6 text-center text-sm text-slate-500">
-            Livro vazio.{canEdit ? ' Use “Adicionar ocorrências” ou marque o livro ao registrar/editar uma ocorrência.' : ''}
+            Livro vazio.{canEdit ? ' Use “Adicionar ocorrências”, “Registrar ocorrência no livro” ou marque o livro ao editar uma ocorrência.' : ''}
           </p>
         ) : (
           items.map((oc) => {
             const st = statusInfo(oc.status);
             return (
               <div key={oc.id} className="flex items-center gap-3 p-3 text-sm">
+                <OccThumb oc={oc} onPreview={onPreviewPhotos} size="w-12 h-12" />
                 <button type="button" onClick={() => onOpenOccurrence(oc)} className="flex-1 min-w-0 text-left flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="font-mono text-xs text-slate-500">#{oc.id}</span>
                   <span className="text-xs text-slate-500 tabular-nums">{formatDateBR(oc.occurrence_date)}</span>
