@@ -41,10 +41,11 @@ app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
 // Lançamentos (RDO, fotos, ocorrências, chuva, recursos e movimentações) ficam sempre numa
-// sub-obra: a obra principal só agrupa. Cadastro de obras e contas ficam de fora da regra.
+// sub-obra: a obra principal só agrupa. Cadastro de obras e contas ficam de fora da regra, e os livros de
+// ocorrências também (livro da principal reúne ocorrências das sub-obras).
 app.use('/api', (req, res, next) => {
   if (req.method !== 'POST' && req.method !== 'PUT') return next();
-  if (/^\/(projects|users|auth|roles|signatories|rain-stations|report-settings)\b/.test(req.path)) return next();
+  if (/^\/(projects|users|auth|roles|signatories|rain-stations|report-settings|occurrence-books)\b/.test(req.path)) return next();
   const b = req.body || {};
   const targets = [b.project_id, b.to_project_id].filter((v) => v !== undefined && v !== null && v !== '');
   if (targets.some((t) => isGroupProject(t))) return res.status(400).json({ error: GROUP_TARGET_ERROR });
@@ -3915,6 +3916,8 @@ app.post('/api/occurrences/:id/move', authenticate, (req, res) => {
   try {
     db.prepare('UPDATE occurrences SET project_id = ?, updated_at = ? WHERE id = ?').run(to.id, new Date().toISOString(), occId);
     db.prepare('UPDATE notifications SET project_id = ? WHERE occurrence_id = ?').run(to.id, occId);
+    // Livro da sub-obra de origem não guarda ocorrência de outra sub-obra (o da principal continua valendo)
+    db.prepare('DELETE FROM occurrence_book_items WHERE occurrence_id = ? AND book_id IN (SELECT id FROM occurrence_books WHERE project_id = ?)').run(occId, from.id);
     for (const ph of ownPhotos) db.prepare('UPDATE photos SET project_id = ? WHERE id = ?').run(to.id, ph.id);
     logOccurrenceHistory(occId, req.user, occ.status, occ.status, `Movida de ${from.code} — ${from.name} para ${to.code} — ${to.name}${req.body?.reason ? `. Motivo: ${String(req.body.reason).slice(0, 300)}` : ''}`);
     db.exec('COMMIT');
@@ -3930,6 +3933,171 @@ app.post('/api/occurrences/:id/move', authenticate, (req, res) => {
     syncRdoFromPhotos(to.id, day);
   }
   res.json({ success: true, project: { id: to.id, code: to.code, name: to.name }, photos_moved: ownPhotos.length });
+});
+
+// ----------------------------------------------------------------------------
+// LIVROS DE OCORRÊNCIAS (2026-12-22, pedido do cesar)
+// Vários livros por obra, um por tema (drenagem, não conformidades, inacabados...).
+// Uma ocorrência pode estar em vários livros. O livro da obra principal aceita as ocorrências
+// das sub-obras; o livro de uma sub-obra só as dela. Cada usuário vê no livro só as ocorrências
+// das obras que acessa.
+// ----------------------------------------------------------------------------
+const BOOK_COLORS = new Set(['indigo', 'sky', 'emerald', 'amber', 'rose', 'violet', 'slate', 'orange', 'teal']);
+
+// Obras cujas ocorrências podem entrar no livro
+function bookProjectIds(book) {
+  const ids = [Number(book.project_id)];
+  if (isGroupProject(book.project_id)) {
+    for (const r of db.prepare('SELECT id FROM projects WHERE parent_id = ?').all(Number(book.project_id))) ids.push(Number(r.id));
+  }
+  return ids;
+}
+
+function occurrenceBookRow(req, id) {
+  const book = db
+    .prepare(
+      `SELECT b.*, p.code AS project_code, p.name AS project_name, COALESCE(p.is_group, 0) AS project_is_group, u.name AS author_name
+       FROM occurrence_books b JOIN projects p ON p.id = b.project_id LEFT JOIN users u ON u.id = b.created_by
+       WHERE b.id = ?`
+    )
+    .get(Number(id));
+  if (!book) return null;
+  const accessible = new Set((req.accessibleProjectIds || []).map(Number));
+  const items = db
+    .prepare(
+      `SELECT i.occurrence_id, o.project_id FROM occurrence_book_items i JOIN occurrences o ON o.id = i.occurrence_id
+       WHERE i.book_id = ? ORDER BY o.occurrence_date ASC, o.id ASC`
+    )
+    .all(book.id);
+  return { ...book, occurrence_ids: items.filter((r) => accessible.has(Number(r.project_id))).map((r) => r.occurrence_id) };
+}
+
+function parseOccurrenceBookBody(body, existing) {
+  const name = String(body?.name ?? existing?.name ?? '').trim().slice(0, 120);
+  if (!name) return { error: 'Dê um nome ao livro (ex.: Drenagem, Não conformidades, Inacabados).' };
+  const description = String(body?.description ?? existing?.description ?? '').trim().slice(0, 1000);
+  const rawColor = String(body?.color ?? existing?.color ?? 'indigo');
+  const color = BOOK_COLORS.has(rawColor) ? rawColor : 'indigo';
+  return { name, description, color };
+}
+
+const bookNameTaken = (projectId, name, exceptId = 0) =>
+  Boolean(
+    db
+      .prepare('SELECT 1 FROM occurrence_books WHERE project_id = ? AND lower(name) = lower(?) AND id <> ?')
+      .get(Number(projectId), name, Number(exceptId))
+  );
+
+app.get('/api/occurrence-books', authenticate, (req, res) => {
+  const accessible = req.accessibleProjectIds;
+  if (!accessible.length) return res.json([]);
+  let base = accessible.map(Number);
+  const { projectId } = req.query;
+  if (projectId && projectId !== 'ALL') {
+    const pid = Number(projectId);
+    if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+    base = [pid, ...expandProjectTarget(req, pid)];
+  }
+  // Livros das obras e das obras principais delas (o livro da principal vale para a sub-obra)
+  const ids = new Set(base);
+  for (const pid of base) {
+    const parent = db.prepare('SELECT parent_id FROM projects WHERE id = ?').get(pid)?.parent_id;
+    if (parent) ids.add(Number(parent));
+  }
+  const list = [...ids];
+  const rows = db
+    .prepare(`SELECT id FROM occurrence_books WHERE project_id IN (${list.map(() => '?').join(',')}) ORDER BY lower(name) ASC, id ASC`)
+    .all(...list);
+  res.json(rows.map((r) => occurrenceBookRow(req, r.id)));
+});
+
+app.post('/api/occurrence-books', authenticate, (req, res) => {
+  const pid = Number(req.body?.project_id);
+  const project = pid ? db.prepare('SELECT id FROM projects WHERE id = ?').get(pid) : null;
+  if (!project) return res.status(400).json({ error: 'Escolha a obra do livro.' });
+  if (!canUserAccessProject(req.user, pid)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const parsed = parseOccurrenceBookBody(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  if (bookNameTaken(pid, parsed.name)) return res.status(409).json({ error: `Já existe um livro "${parsed.name}" nesta obra.` });
+  const info = db
+    .prepare('INSERT INTO occurrence_books (project_id, name, description, color, created_by) VALUES (?, ?, ?, ?, ?)')
+    .run(pid, parsed.name, parsed.description, parsed.color, req.user.id || null);
+  const bookId = Number(info.lastInsertRowid);
+  const ids = Array.isArray(req.body?.occurrence_ids) ? req.body.occurrence_ids : [];
+  if (ids.length) {
+    const result = changeBookItems(req, db.prepare('SELECT * FROM occurrence_books WHERE id = ?').get(bookId), ids, []);
+    if (result.error) {
+      db.prepare('DELETE FROM occurrence_books WHERE id = ?').run(bookId);
+      return res.status(result.status || 400).json({ error: result.error });
+    }
+  }
+  res.status(201).json(occurrenceBookRow(req, bookId));
+});
+
+app.put('/api/occurrence-books/:id', authenticate, (req, res) => {
+  const existing = db.prepare('SELECT * FROM occurrence_books WHERE id = ?').get(Number(req.params.id));
+  if (!existing) return res.status(404).json({ error: 'Livro não encontrado.' });
+  if (!canUserAccessProject(req.user, existing.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const parsed = parseOccurrenceBookBody(req.body, existing);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  if (bookNameTaken(existing.project_id, parsed.name, existing.id)) {
+    return res.status(409).json({ error: `Já existe um livro "${parsed.name}" nesta obra.` });
+  }
+  db.prepare("UPDATE occurrence_books SET name = ?, description = ?, color = ?, updated_at = datetime('now') WHERE id = ?").run(
+    parsed.name,
+    parsed.description,
+    parsed.color,
+    existing.id
+  );
+  res.json(occurrenceBookRow(req, existing.id));
+});
+
+// Coloca e tira ocorrências do livro. Só entram ocorrências das obras do livro que o usuário acessa.
+function changeBookItems(req, book, add, remove) {
+  const allowed = new Set(bookProjectIds(book));
+  const toAdd = [...new Set((add || []).map(Number).filter(Boolean))];
+  const toRemove = [...new Set((remove || []).map(Number).filter(Boolean))];
+  for (const occId of [...toAdd, ...toRemove]) {
+    const occ = db.prepare('SELECT id, project_id FROM occurrences WHERE id = ?').get(occId);
+    if (!occ) return { status: 404, error: `Ocorrência #${occId} não encontrada.` };
+    if (!canUserAccessProject(req.user, occ.project_id)) return { status: 403, error: `Sem acesso à ocorrência #${occId}.` };
+    if (toAdd.includes(occId) && !allowed.has(Number(occ.project_id))) {
+      return { status: 400, error: `A ocorrência #${occId} é de outra obra e não pode entrar neste livro.` };
+    }
+  }
+  db.exec('BEGIN');
+  try {
+    const ins = db.prepare('INSERT OR IGNORE INTO occurrence_book_items (book_id, occurrence_id, added_by) VALUES (?, ?, ?)');
+    const del = db.prepare('DELETE FROM occurrence_book_items WHERE book_id = ? AND occurrence_id = ?');
+    for (const occId of toAdd) ins.run(book.id, occId, req.user.id || null);
+    for (const occId of toRemove) del.run(book.id, occId);
+    db.prepare("UPDATE occurrence_books SET updated_at = datetime('now') WHERE id = ?").run(book.id);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return { status: 500, error: `Falha ao atualizar o livro: ${err.message}` };
+  }
+  return {};
+}
+
+app.put('/api/occurrence-books/:id/items', authenticate, (req, res) => {
+  const book = db.prepare('SELECT * FROM occurrence_books WHERE id = ?').get(Number(req.params.id));
+  if (!book) return res.status(404).json({ error: 'Livro não encontrado.' });
+  if (!canUserAccessProject(req.user, book.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  const add = Array.isArray(req.body?.add) ? req.body.add : [];
+  const remove = Array.isArray(req.body?.remove) ? req.body.remove : [];
+  const result = changeBookItems(req, book, add, remove);
+  if (result.error) return res.status(result.status || 400).json({ error: result.error });
+  res.json(occurrenceBookRow(req, book.id));
+});
+
+// Excluir o livro não exclui as ocorrências: só a lista do livro.
+app.delete('/api/occurrence-books/:id', authenticate, (req, res) => {
+  const book = db.prepare('SELECT * FROM occurrence_books WHERE id = ?').get(Number(req.params.id));
+  if (!book) return res.status(404).json({ error: 'Livro não encontrado.' });
+  if (!canUserAccessProject(req.user, book.project_id)) return res.status(403).json({ error: 'Sem acesso a esta obra.' });
+  db.prepare('DELETE FROM occurrence_books WHERE id = ?').run(book.id);
+  res.json({ success: true });
 });
 
 app.delete('/api/occurrences/:id', authenticate, (req, res) => {
