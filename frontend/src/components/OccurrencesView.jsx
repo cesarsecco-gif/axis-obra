@@ -1,4 +1,6 @@
 import OccurrenceReportControls from './OccurrenceReportControls';
+import OccurrenceBooksPanel from './OccurrenceBooksPanel';
+import { bookAcceptsProject, bookChanges, bookColor, booksOfOccurrence } from '../lib/occurrenceBooks';
 import { breakdown, dateFields, dimensions, initialFilters, matchesReport, localDate } from '../lib/occurrenceReport';
 import { escapeHtml } from '../lib/resourceReports';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -43,7 +45,8 @@ import {
   List as ListIcon,
   LayoutGrid,
   ArrowUpDown,
-  Star
+  Star,
+  BookOpen
 } from 'lucide-react';
 import { apiRequest, formatDateBR, can } from '../api';
 import { isTouchDevice } from '../imageUtils';
@@ -213,7 +216,12 @@ export default function OccurrencesView({
   const canEditFields = can(currentUser, 'SETTINGS', 'edit');
   // Galeria única: as fotos da ocorrência moram no Registro Fotográfico (editor e ★ seguem as regras de lá)
   const canEditGalleryPhoto = can(currentUser, 'PHOTOS', 'edit');
-  const [activeView, setActiveView] = useState('LIST'); // 'LIST' | 'REPORT' | 'PARAMS'
+  const [activeView, setActiveView] = useState('LIST'); // 'LIST' | 'BOOKS' | 'REPORT' | 'PARAMS'
+  // Livros de ocorrências por tema (drenagem, não conformidades...); uma ocorrência pode estar em vários
+  const [books, setBooks] = useState([]);
+  const [bookFilter, setBookFilter] = useState('ALL'); // lista: só as ocorrências de um livro
+  const [reportBookId, setReportBookId] = useState(null); // relatório montado a partir de um livro
+  const [formBookIds, setFormBookIds] = useState([]); // livros marcados no formulário da ocorrência
   const [occurrences, setOccurrences] = useState([]);
   const [paramsList, setParamsList] = useState([]);
   const [reportSettings, setReportSettings] = useState(null);
@@ -282,6 +290,7 @@ export default function OccurrencesView({
   const resetReport = () => {
     setCriteria(initialFilters);
     setSelection(null);
+    setReportBookId(null);
     setPeriod(['', '']);
     setReportStatusGroup('ALL');
     setReportTypeFilter('ALL');
@@ -416,9 +425,22 @@ export default function OccurrencesView({
     loadReportSettings();
   }, []);
 
+  const loadBooks = async () => {
+    try {
+      const params = new URLSearchParams();
+      if (selectedProjectId && selectedProjectId !== 'ALL') params.set('projectId', selectedProjectId);
+      const data = await apiRequest(`/api/occurrence-books?${params.toString()}`);
+      setBooks(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error('Erro ao carregar livros de ocorrências:', err);
+    }
+  };
+
   useEffect(() => {
     resetReport();
+    setBookFilter('ALL');
     loadOccurrences();
+    loadBooks();
   }, [selectedProjectId]);
 
   useEffect(() => {
@@ -512,6 +534,7 @@ export default function OccurrencesView({
       if (typeFilter !== 'ALL' && oc.type !== typeFilter) return false;
       if (severityFilter !== 'ALL' && oc.severity !== severityFilter) return false;
       if (sectorFilter !== 'ALL' && oc.location_area !== sectorFilter) return false;
+      if (bookFilter !== 'ALL' && !books.find((b) => String(b.id) === bookFilter)?.occurrence_ids.includes(oc.id)) return false;
       if (dateFromFilter && String(oc.occurrence_date).slice(0, 10) < dateFromFilter) return false;
       if (dateToFilter && String(oc.occurrence_date).slice(0, 10) > dateToFilter) return false;
 
@@ -532,6 +555,8 @@ export default function OccurrencesView({
     typeFilter,
     severityFilter,
     sectorFilter,
+    bookFilter,
+    books,
     dateFromFilter,
     dateToFilter,
     searchQuery,
@@ -723,7 +748,18 @@ export default function OccurrencesView({
     return null;
   }, [projects, selectedProjectId]);
 
+  const reportBook = reportBookId ? books.find((b) => b.id === reportBookId) || null : null;
+  // Relatório do livro: limpa os filtros e seleciona as ocorrências do livro
+  const openBookReport = (book) => {
+    resetReport();
+    if (book) {
+      setReportBookId(book.id);
+      setSelection(new Set(book.occurrence_ids));
+    }
+    setActiveView('REPORT');
+  };
   const reportCaption = [
+    reportBook && `Livro: ${reportBook.name}`,
     reportDateFrom || reportDateTo
       ? `${dateFields[criteria.date]} · ${reportDateFrom ? formatDateBR(reportDateFrom) : 'Início'} a ${reportDateTo ? formatDateBR(reportDateTo) : 'sem limite final'}`
       : 'Todo o período',
@@ -734,7 +770,7 @@ export default function OccurrencesView({
     reportSeverityFilter !== 'ALL' && resolveParamInfo('SEVERITY', reportSeverityFilter).label,
     criteria.deadline && (criteria.deadline === 'late' ? 'Abertas vencidas' : 'Sem prazo'),
     criteria.photos && (criteria.photos === 'yes' ? 'Com fotos' : 'Sem fotos'),
-    criteria.query && `Busca “${criteria.query}”`, selection !== null && 'Seleção manual'
+    criteria.query && `Busca “${criteria.query}”`, selection !== null && !reportBook && 'Seleção manual'
   ].filter(Boolean).join(' · ');
   const columns = [criteria.group === 'month' ? `Mês · ${dateFields[criteria.date]}` : dimensions[criteria.group], 'Total', 'Em aberto', 'Atendidas', '% atendidas'];
   const statRows = stats.map(g => [g.label, g.total, g.total-g.resolved, g.resolved, Math.round(100*g.resolved/g.total) + '%']);
@@ -800,6 +836,7 @@ export default function OccurrencesView({
       action_taken: '',
       responsible: currentUser?.name || ''
     });
+    setFormBookIds(bookFilter !== 'ALL' ? [Number(bookFilter)] : []);
     setShowModal(true);
   };
 
@@ -827,6 +864,7 @@ export default function OccurrencesView({
       setMoveTarget('');
       setPhotoMsg('');
       await loadOccurrences();
+      loadBooks();
       if (onRefreshDashboard) onRefreshDashboard();
       window.alert(`Ocorrência movida para ${r.project.code} — ${r.project.name}.${r.photos_moved ? ` ${r.photos_moved} foto(s) foram junto.` : ''}`);
     } catch (err) {
@@ -858,6 +896,7 @@ export default function OccurrencesView({
       action_taken: item.action_taken || '',
       responsible: item.responsible || ''
     });
+    setFormBookIds(booksOfOccurrence(books, item.id).map((b) => b.id));
     setShowModal(true);
   };
 
@@ -984,16 +1023,29 @@ export default function OccurrencesView({
         }))
       };
 
+      let saved;
       if (editingItem) {
-        await apiRequest(`/api/occurrences/${editingItem.id}`, {
+        saved = await apiRequest(`/api/occurrences/${editingItem.id}`, {
           method: 'PUT',
           body: JSON.stringify(payload)
         });
       } else {
-        await apiRequest('/api/occurrences', {
+        saved = await apiRequest('/api/occurrences', {
           method: 'POST',
           body: JSON.stringify(payload)
         });
+      }
+      const occId = editingItem?.id || saved?.id;
+      if (occId && canEditOcc) {
+        // Livros marcados no formulário (só os que aceitam a obra da ocorrência)
+        const chosen = formBookIds.filter((id) => bookAcceptsProject(books.find((b) => b.id === id), form.project_id, projects));
+        const { add, remove } = bookChanges(books, occId, chosen);
+        try {
+          for (const id of add) await apiRequest(`/api/occurrence-books/${id}/items`, { method: 'PUT', body: JSON.stringify({ add: [occId] }) });
+          for (const id of remove) await apiRequest(`/api/occurrence-books/${id}/items`, { method: 'PUT', body: JSON.stringify({ remove: [occId] }) });
+        } finally {
+          if (add.length || remove.length) loadBooks();
+        }
       }
       setShowModal(false);
       await loadOccurrences();
@@ -1082,6 +1134,7 @@ export default function OccurrencesView({
     try {
       await apiRequest(`/api/occurrences/${id}`, { method: 'DELETE' });
       await loadOccurrences();
+      loadBooks();
       if (onRefreshDashboard) onRefreshDashboard();
     } catch (err) {
       alert(err.message);
@@ -1134,7 +1187,7 @@ export default function OccurrencesView({
         </style>
       </head>
       <body>
-        <h3>RELATÓRIO DE OCORRÊNCIAS POR STATUS — AXIS OBRA</h3>
+        <h3>${reportBook ? `LIVRO DE OCORRÊNCIAS — ${escapeHtml(reportBook.name.toUpperCase())}` : 'RELATÓRIO DE OCORRÊNCIAS POR STATUS'} — AXIS OBRA</h3>
         <p>${escapeHtml(statusTitle)} · ${escapeHtml(reportCaption)} · ${rows.length} ocorrência(s)</p>
         ${showStats ? `<p>Atendimento: ${reportMetrics.resolutionRate}% | Vencidas em aberto: ${reportMetrics.overdueCount} | Prazo médio (dias): ${reportMetrics.avgResolutionDays ?? '—'}</p>
         <table><tr>${columns.map(c => '<th>' + escapeHtml(c) + '</th>').join('')}</tr>
@@ -1498,6 +1551,23 @@ export default function OccurrencesView({
     <div className={`${inCard ? 'px-3.5 pb-3.5' : 'px-4 pb-4 pt-1 sm:pl-[72px] bg-slate-50'} space-y-3 text-sm`}>
       <p className="text-slate-800 leading-relaxed whitespace-pre-line">{item.description}</p>
 
+      {booksOfOccurrence(books, item.id).length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <BookOpen className="w-3.5 h-3.5 text-slate-400" aria-label="Livros" />
+          {booksOfOccurrence(books, item.id).map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              onClick={() => setBookFilter(String(b.id))}
+              title="Ver só as ocorrências deste livro"
+              className={`px-2 py-0.5 rounded-full border font-semibold ${bookColor(b).chip}`}
+            >
+              {b.name}
+            </button>
+          ))}
+        </div>
+      )}
+
       {item.action_taken && (
         <div className="p-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-700">
           <span className="font-bold text-slate-900 block mb-0.5">Providências Adotadas / Plano de Ação:</span>
@@ -1761,6 +1831,18 @@ export default function OccurrencesView({
               }`}
             >
               Livro de Ocorrências ({occurrences.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('BOOKS')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition ${
+                activeView === 'BOOKS'
+                  ? 'bg-white text-indigo-700 shadow-xs'
+                  : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              Livros por tema ({books.length})
             </button>
             <button
               type="button"
@@ -2139,6 +2221,23 @@ export default function OccurrencesView({
       {/* =====================================================================
           VIEW 3: GERADOR DE RELATÓRIOS POR STATUS (PDF A4 + EXCEL)
          ===================================================================== */}
+      {activeView === 'BOOKS' && (
+        <OccurrenceBooksPanel
+          books={books}
+          occurrences={occurrences}
+          projects={projects}
+          selectedProjectId={selectedProjectId}
+          canCreate={canCreateOcc}
+          canEdit={canEditOcc}
+          canDelete={canDeleteOcc}
+          isResolved={isOccurrenceResolved}
+          statusInfo={(code) => resolveParamInfo('STATUS', code)}
+          onBooksChanged={setBooks}
+          onPrint={openBookReport}
+          onOpenOccurrence={(oc) => setFlowTarget(oc)}
+        />
+      )}
+
       {activeView === 'REPORT' && (
         <div className="space-y-5">
           {/* Barra de Configuração do Relatório (Não sai na impressão) */}
@@ -2279,6 +2378,23 @@ export default function OccurrencesView({
                 </div>
               </div>
 
+              {books.length > 0 && (
+                <label className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-700">
+                  <BookOpen className="w-4 h-4 text-indigo-600" />
+                  Relatório de um livro:
+                  <select
+                    value={reportBookId || ''}
+                    onChange={(e) => openBookReport(books.find((b) => String(b.id) === e.target.value) || null)}
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-normal"
+                  >
+                    <option value="">Nenhum (todas as ocorrências)</option>
+                    {books.map((b) => (
+                      <option key={b.id} value={b.id}>{b.name} · {b.project_code} ({b.occurrence_ids.length})</option>
+                    ))}
+                  </select>
+                  {reportBook && <span className="font-normal text-slate-500">Os filtros abaixo ainda podem recortar o livro.</span>}
+                </label>
+              )}
               <OccurrenceReportControls filters={criteria} setFilters={setCriteria} reset={resetReport}
                 setPeriod={setPeriod} rows={occurrences} matches={reportMatches} count={reportOccurrences.length}
                 selected={selection} setSelected={setSelection} invalid={invalidPeriod} />
@@ -2328,7 +2444,7 @@ export default function OccurrencesView({
             {/* Título do Relatório de Status */}
             <div className="border border-slate-900 bg-slate-900 text-white px-3 py-1.5 mb-3 flex items-center justify-between">
               <span className="text-xs font-extrabold uppercase tracking-wider">
-                RELATÓRIO DE OCORRÊNCIAS POR STATUS —{' '}
+                {reportBook ? `LIVRO DE OCORRÊNCIAS — ${reportBook.name.toUpperCase()}` : 'RELATÓRIO DE OCORRÊNCIAS POR STATUS'} —{' '}
                 {statusTitle.toUpperCase()}
               </span>
               <span className="text-[11px] font-semibold text-amber-400">
@@ -2337,6 +2453,7 @@ export default function OccurrencesView({
             </div>
 
             {/* Bloco Resumo de Indicadores (KPIs) no Relatório */}
+            {reportBook?.description && <p className="mt-2 text-xs text-slate-700 whitespace-pre-line">{reportBook.description}</p>}
             <p className="my-2 text-xs break-words">{reportCaption}</p>
             {showStats && (
               <div className="mb-4">
@@ -2789,8 +2906,8 @@ export default function OccurrencesView({
               >
                 <Filter className="w-4 h-4" />
                 Filtros
-                {[typeFilter, severityFilter, sectorFilter].filter((f) => f !== 'ALL').length > 0 &&
-                  ` (${[typeFilter, severityFilter, sectorFilter].filter((f) => f !== 'ALL').length})`}
+                {[typeFilter, severityFilter, sectorFilter, bookFilter].filter((f) => f !== 'ALL').length > 0 &&
+                  ` (${[typeFilter, severityFilter, sectorFilter, bookFilter].filter((f) => f !== 'ALL').length})`}
               </button>
             </div>
 
@@ -2854,12 +2971,28 @@ export default function OccurrencesView({
                   </option>
                 ))}
               </select>
+              {books.length > 0 && (
+                <select
+                  value={bookFilter}
+                  onChange={(e) => setBookFilter(e.target.value)}
+                  aria-label="Livro"
+                  className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-amber-500"
+                >
+                  <option value="ALL">Todos os livros</option>
+                  {books.map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      📘 {b.name} ({b.occurrence_ids.length})
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             {(statusFilter !== 'ALL' ||
               typeFilter !== 'ALL' ||
               severityFilter !== 'ALL' ||
               sectorFilter !== 'ALL' ||
+              bookFilter !== 'ALL' ||
               searchQuery) && (
               <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
                 <span className="text-slate-500">
@@ -2872,6 +3005,7 @@ export default function OccurrencesView({
                     setTypeFilter('ALL');
                     setSeverityFilter('ALL');
                     setSectorFilter('ALL');
+                    setBookFilter('ALL');
                     setSearchQuery('');
                   }}
                   className="text-rose-600 hover:text-rose-700 font-bold"
@@ -3706,6 +3840,38 @@ export default function OccurrencesView({
                   </div>
                 )}
               </div>
+
+              {canEditOcc && books.some((b) => bookAcceptsProject(b, form.project_id, projects)) && (
+                <fieldset className="p-3 rounded-lg border border-indigo-200 bg-indigo-50/60">
+                  <legend className="px-1 text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5" />
+                    Livros de ocorrências
+                  </legend>
+                  <p className="text-[11px] text-slate-600 mb-2">Marque em quais livros esta ocorrência entra (pode ser mais de um).</p>
+                  <div className="flex flex-wrap gap-2">
+                    {books
+                      .filter((b) => bookAcceptsProject(b, form.project_id, projects))
+                      .map((b) => {
+                        const on = formBookIds.includes(b.id);
+                        return (
+                          <button
+                            key={b.id}
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() => setFormBookIds((prev) => (on ? prev.filter((id) => id !== b.id) : [...prev, b.id]))}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold transition ${
+                              on ? bookColor(b).chip + ' ring-1 ring-current' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            <span className={`w-2 h-2 rounded-full ${bookColor(b).dot}`} />
+                            {b.name}
+                            {on && <span aria-hidden="true">✓</span>}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </fieldset>
+              )}
 
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
                 <button

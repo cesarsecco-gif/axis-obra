@@ -323,6 +323,7 @@ function initDatabase() {
   ensureRdoColumns();
   ensureRdoRecurringActivitiesTable();
   ensurePhotoReportTables();
+  ensureOccurrenceBookTables();
   ensureSignatoriesTable();
   ensureEmployeeColumns();
   ensureOccurrenceColumns();
@@ -779,6 +780,39 @@ function ensureRdoRecurringActivitiesTable() {
     );
     CREATE INDEX IF NOT EXISTS idx_rdo_recurring_activities_project
       ON rdo_recurring_activities(project_id, active);
+  `);
+}
+
+// Livros de ocorrências (2026-12-22, pedido do cesar): vários livros por obra, um por tema
+// (drenagem, não conformidades, inacabados...). Cada livro tem nome, descrição e cor; uma ocorrência
+// pode estar em vários livros. Livro da obra principal aceita ocorrências das sub-obras.
+function ensureOccurrenceBookTables() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS occurrence_books (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      color TEXT DEFAULT 'indigo',
+      created_by INTEGER,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_occurrence_books_project ON occurrence_books(project_id);
+
+    CREATE TABLE IF NOT EXISTS occurrence_book_items (
+      book_id INTEGER NOT NULL,
+      occurrence_id INTEGER NOT NULL,
+      added_by INTEGER,
+      added_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (book_id, occurrence_id),
+      FOREIGN KEY (book_id) REFERENCES occurrence_books(id) ON DELETE CASCADE,
+      FOREIGN KEY (occurrence_id) REFERENCES occurrences(id) ON DELETE CASCADE,
+      FOREIGN KEY (added_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_occurrence_book_items_occ ON occurrence_book_items(occurrence_id);
   `);
 }
 

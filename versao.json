@@ -2,6 +2,12 @@
   "_como_usar": "Cada PR soma 1 na casa do modulo que mudou (fotos, rdo, ocorrencias, cadastros, geral) e entra no topo do historico com o numero do PR, na ordem real dos merges (o topo e o ultimo merge, mesmo que o numero do PR seja menor). Versao = PR.fotos.rdo.ocorrencias.cadastros.geral. As casas nunca zeram. Modulos: fotos = Registro Fotografico; rdo = Diario de Obras e Pluviometria; ocorrencias = Registro de Ocorrencias; cadastros = Funcionarios, Equipamentos, Obras e Contas; geral = painel, configuracoes, login e o resto.",
   "historico": [
     {
+      "pr": 67,
+      "data": "2026-12-22",
+      "modulos": ["ocorrencias"],
+      "novidades": ["Livros de ocorrências por tema: crie vários livros na obra (drenagem, não conformidades, inacabados...), escolha as ocorrências de cada um (a mesma pode estar em mais de um), marque os livros ao registrar ou editar, filtre a lista por livro e imprima o relatório do livro."]
+    },
+    {
       "pr": 66,
       "data": "2026-12-22",
       "modulos": ["fotos", "rdo"],
