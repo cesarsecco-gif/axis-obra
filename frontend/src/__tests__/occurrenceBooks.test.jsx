@@ -19,7 +19,7 @@ const projects = [
 ];
 const occurrences = [
   { id: 1, project_id: 1, project_code: 'OBR-1', title: 'Sarjeta quebrada', occurrence_date: '2026-12-01', status: 'ABERTA' },
-  { id: 2, project_id: 2, project_code: 'OBR-2', title: 'Placa torta', occurrence_date: '2026-12-02', status: 'RESOLVIDA' },
+  { id: 2, project_id: 2, project_code: 'OBR-2', photos: [{ id: 5, image_url: '/u/a.jpg' }, { id: 6, image_url: '/u/b.jpg' }], title: 'Placa torta', occurrence_date: '2026-12-02', status: 'RESOLVIDA' },
   { id: 3, project_id: 3, project_code: 'OBR-3', title: 'Bueiro entupido', occurrence_date: '2026-12-03', status: 'ABERTA' }
 ];
 const drenagem = { id: 7, project_id: 10, project_code: 'PR-317', project_name: 'Principal', project_is_group: 1, name: 'Drenagem', color: 'sky', occurrence_ids: [1, 99] };
@@ -96,5 +96,18 @@ describe('OccurrenceBooksPanel', () => {
     const [url, opts] = apiRequest.mock.calls[0];
     expect(url).toBe('/api/occurrence-books');
     expect(JSON.parse(opts.body)).toMatchObject({ name: 'Não conformidades', project_id: 1, color: 'indigo' });
+  });
+
+  it('miniatura amplia a foto e o livro registra ocorrência nova', () => {
+    const p = props({ onCreateOccurrence: vi.fn(), onPreviewPhotos: vi.fn() });
+    render(<OccurrenceBooksPanel {...p} />);
+    fireEvent.click(screen.getByText('Drenagem'));
+    fireEvent.click(screen.getByText('Registrar ocorrência no livro'));
+    expect(p.onCreateOccurrence).toHaveBeenCalledWith(drenagem);
+    fireEvent.click(screen.getByText('Adicionar ocorrências'));
+    expect(screen.getByText('+1')).toBeTruthy();
+    fireEvent.click(screen.getByTitle('Ampliar foto'));
+    expect(p.onPreviewPhotos).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }), 0);
+    expect(screen.getByLabelText(/Placa torta/).checked).toBe(false);
   });
 });

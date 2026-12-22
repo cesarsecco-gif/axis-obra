@@ -840,6 +840,19 @@ export default function OccurrencesView({
     setShowModal(true);
   };
 
+  // Registrar ocorrência de dentro do livro: já vem marcada no livro e numa obra que o livro aceita
+  const openCreateInBook = (book) => {
+    openCreateModal();
+    const current = selectedProjectId !== 'ALL' ? selectedProjectId : '';
+    const pid = bookAcceptsProject(book, current, projects) && !projects.find((p) => String(p.id) === String(current))?.is_group
+      ? current
+      : book.project_is_group
+        ? projects.find((p) => Number(p.parent_id) === Number(book.project_id))?.id
+        : book.project_id;
+    if (pid) setForm((prev) => ({ ...prev, project_id: pid }));
+    setFormBookIds([book.id]);
+  };
+
   // Mover para outra sub-obra da mesma obra principal (só quem abriu a ocorrência ou o administrador)
   const [moveTarget, setMoveTarget] = useState('');
   const [moving, setMoving] = useState(false);
@@ -2235,6 +2248,8 @@ export default function OccurrencesView({
           onBooksChanged={setBooks}
           onPrint={openBookReport}
           onOpenOccurrence={(oc) => setFlowTarget(oc)}
+          onCreateOccurrence={canCreateOcc ? openCreateInBook : null}
+          onPreviewPhotos={(oc, index = 0) => setLightboxState({ occurrence: oc, photos: oc.photos || [], index })}
         />
       )}
 
