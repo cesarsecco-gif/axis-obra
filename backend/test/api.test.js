@@ -315,6 +315,29 @@ test('numeração da folha recomeça em 1 a cada mês e segue a ordem das datas'
   assert.equal(await folio('2028-03-10'), 2);
 });
 
+test('folha já criada continua mostrando as atividades recorrentes do dia e permite voltar atrás no "Ignorar"', async () => {
+  const admin = await login('cesarsecco@gmail.com');
+  const save = (date, body = {}) => api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: date, ...body } });
+  const regra = await api('/api/rdo/recurring-activities', {
+    method: 'POST', token: admin, body: { project_id: 1, activity: 'Guarda de equipamentos', days_of_week: [6], valid_from: '2029-01-01' }
+  });
+  assert.equal(regra.status, 201);
+  // Sábado 2029-01-06: folha nova traz a sugestão; ao salvar, descarta.
+  const novo = await api('/api/rdo/by-date?projectId=1&date=2029-01-06', { token: admin });
+  assert.deepEqual(novo.data.recurring_for_day.map((r) => r.id), [regra.data.id]);
+  const salvo = await save('2029-01-06', { recurring_suggestions: [], recurring_ignored: [regra.data.id] });
+  assert.deepEqual(salvo.data.recurring_ignored, [regra.data.id]);
+  const aberto = await api('/api/rdo/by-date?projectId=1&date=2029-01-06', { token: admin });
+  assert.deepEqual(aberto.data.recurring_suggestions, []);
+  assert.deepEqual(aberto.data.recurring_for_day.map((r) => r.id), [regra.data.id], 'continua visível para rever');
+  assert.deepEqual(aberto.data.recurring_ignored, [regra.data.id]);
+  // Incluir depois: sai da lista de descartadas.
+  const incluido = await save('2029-01-06', {
+    services_developed: ['Guarda de equipamentos'], recurring_suggestions: [], recurring_ignored: [], recurring_unignored: [regra.data.id]
+  });
+  assert.deepEqual(incluido.data.recurring_ignored, []);
+});
+
 test('regra recorrente pode ser aplicada em folhas existentes com prévia, sem mexer em finalizadas, ignoradas ou mês fechado', async () => {
   const admin = await login('cesarsecco@gmail.com');
   const save = (date, body = {}) => api('/api/rdo', { method: 'POST', token: admin, body: { project_id: 1, rdo_date: date, ...body } });

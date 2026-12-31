@@ -150,6 +150,12 @@ const showResourcesBlock = (settings) => {
 };
 
 const normService = (v) => String(v || '').trim().replace(/\s+/g, ' ').toUpperCase();
+// Depois de salvar: o servidor devolve as atividades do dia e as descartadas já gravadas.
+const savedRecurringState = (res) => ({
+  recurring_for_day: Array.isArray(res?.recurring_for_day) ? res.recurring_for_day : [],
+  recurring_ignored: Array.isArray(res?.recurring_ignored) ? res.recurring_ignored.map(Number) : [],
+  recurring_unignored: []
+});
 
 const SIGNATORY_LABELS = [
   ['CONTRACT_MANAGER', 'Gerente de contrato'],
@@ -396,6 +402,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     fiscal_notes: '',
     services_developed: [],
     recurring_suggestions: [],
+    recurring_for_day: [],
+    recurring_ignored: [],
+    recurring_unignored: [],
     status: 'draft',
     final_signature: '',
     finalized_at: '',
@@ -420,6 +429,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
   });
   const [includeEmptyBatch, setIncludeEmptyBatch] = useState(false);
   const [recurringActivitiesOpen, setRecurringActivitiesOpen] = useState(false);
+  const [recurringReviewOpen, setRecurringReviewOpen] = useState(false);
 
   // Export Modal State
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -517,7 +527,9 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         ...data,
         services_developed: parsedServices,
         recurring_suggestions: Array.isArray(data.recurring_suggestions) ? data.recurring_suggestions : [],
-        recurring_ignored: [],
+        recurring_for_day: Array.isArray(data.recurring_for_day) ? data.recurring_for_day : [],
+        recurring_ignored: Array.isArray(data.recurring_ignored) ? data.recurring_ignored.map(Number) : [],
+        recurring_unignored: [],
         weather_condition: data.weather_condition || 'BOM',
         status: data.status || 'draft'
       });
@@ -783,6 +795,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         services_developed: cleanServices,
         recurring_suggestions: rdoData.recurring_suggestions || [],
         recurring_ignored: rdoData.recurring_ignored || [],
+        recurring_unignored: rdoData.recurring_unignored || [],
         status: 'draft'
       };
 
@@ -797,6 +810,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         ...res,
         services_developed: cleanServices,
         recurring_suggestions: res.recurring_suggestions || [],
+        ...savedRecurringState(res),
         status: 'draft'
       }));
 
@@ -893,6 +907,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         photo_services_base: photoServicesBase(rdoData.photo_services),
         recurring_suggestions: rdoData.recurring_suggestions || [],
         recurring_ignored: rdoData.recurring_ignored || [],
+        recurring_unignored: rdoData.recurring_unignored || [],
         status: newStatus,
         reopened_reason: reopenReason
       };
@@ -917,6 +932,7 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         ...res,
         services_developed: savedServices,
         recurring_suggestions: res.recurring_suggestions || [],
+        ...savedRecurringState(res),
         status: res.status || newStatus
       }));
 
@@ -1026,6 +1042,19 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
     setServicesLines(updated);
   };
 
+  // Apaga a linha e sobe as de baixo. Se era uma atividade recorrente, ela fica como descartada neste dia.
+  const handleRemoveLine = (index) => {
+    if (isLocked) return;
+    const text = servicesLines[index];
+    const rule = (rdoData.recurring_for_day || []).find((r) => normService(r.activity) === normService(text));
+    setServicesLines((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      while (next.length < 12 || next.length % 12 !== 0) next.push('');
+      return next;
+    });
+    if (rule) markRecurring(rule, 'ignored');
+  };
+
   const handleAddLine = () => {
     if (rdoData.status === 'final') return;
     setServicesLines((prev) => [...prev, '']);
@@ -1129,10 +1158,32 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
       return next;
     });
   };
+  // Estado de uma atividade recorrente na folha: ignored = descartada; included/pending/removed vêm das linhas.
+  const markRecurring = (suggestion, state) => {
+    const id = Number(suggestion.id);
+    const hasId = Number.isInteger(id);
+    setRdoData((prev) => ({
+      ...prev,
+      // Ignorada aqui não volta quando a regra for aplicada em folhas existentes.
+      recurring_ignored: hasId
+        ? state === 'ignored'
+          ? [...new Set([...(prev.recurring_ignored || []), id])]
+          : (prev.recurring_ignored || []).filter((x) => Number(x) !== id)
+        : prev.recurring_ignored || [],
+      recurring_unignored: hasId
+        ? state === 'ignored'
+          ? (prev.recurring_unignored || []).filter((x) => Number(x) !== id)
+          : [...new Set([...(prev.recurring_unignored || []), id])]
+        : prev.recurring_unignored || [],
+      recurring_suggestions: (prev.recurring_suggestions || []).filter((item) =>
+        String(item.id ?? item.activity) !== String(suggestion.id ?? suggestion.activity)
+      )
+    }));
+  };
   const resolveRecurringSuggestion = (suggestion, include) => {
     if (isLocked) return;
+    const activity = String(suggestion.activity || suggestion.name || '').trim();
     if (include) {
-      const activity = String(suggestion.activity || suggestion.name || '').trim();
       if (activity) {
         setServicesLines((prev) => {
           if (prev.some((line) => normService(line) === normService(activity))) return prev;
@@ -1143,18 +1194,37 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
           return next;
         });
       }
+      markRecurring(suggestion, 'included');
+    } else {
+      // Ignorar ou remover depois de incluída: tira a linha da folha e sobe as de baixo.
+      if (activity) {
+        setServicesLines((prev) => {
+          if (!prev.some((line) => normService(line) === normService(activity))) return prev;
+          const next = prev.filter((line) => normService(line) !== normService(activity));
+          while (next.length < 12 || next.length % 12 !== 0) next.push('');
+          return next;
+        });
+      }
+      markRecurring(suggestion, 'ignored');
     }
-    setRdoData((prev) => ({
-      ...prev,
-      // Ignorada aqui não volta quando a regra for aplicada em folhas existentes.
-      recurring_ignored: !include && Number.isInteger(Number(suggestion.id))
-        ? [...new Set([...(prev.recurring_ignored || []), Number(suggestion.id)])]
-        : prev.recurring_ignored || [],
-      recurring_suggestions: (prev.recurring_suggestions || []).filter((item) =>
-        String(item.id ?? item.activity) !== String(suggestion.id ?? suggestion.activity)
-      )
-    }));
   };
+  // Painel de atividades recorrentes: pendentes primeiro, depois as que já foram resolvidas (para rever).
+  const recurringRows = (() => {
+    const pendingKeys = new Set((rdoData.recurring_suggestions || []).map((sg) => String(sg.id ?? sg.activity)));
+    const ignored = new Set((rdoData.recurring_ignored || []).map(Number));
+    const all = [...(rdoData.recurring_suggestions || [])];
+    (rdoData.recurring_for_day || []).forEach((r) => {
+      if (!all.some((a) => String(a.id ?? a.activity) === String(r.id ?? r.activity))) all.push(r);
+    });
+    return all.map((sg) => {
+      const key = String(sg.id ?? sg.activity);
+      const onSheet = lineServiceSet.has(normService(sg.activity || sg.name));
+      const state = pendingKeys.has(key) ? 'pending' : onSheet ? 'included' : ignored.has(Number(sg.id)) ? 'ignored' : 'absent';
+      return { ...sg, state };
+    });
+  })();
+  const recurringPending = recurringRows.filter((r) => r.state === 'pending').length;
+  const recurringServiceSet = new Set((rdoData.recurring_for_day || []).map((r) => normService(r.activity)));
   const [closingOpen, setClosingOpen] = useState(false);
   const [refreshingMonth, setRefreshingMonth] = useState(false);
   const [applyUpdatesReason, setApplyUpdatesReason] = useState('');
@@ -2796,23 +2866,65 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
         </section>
       )}
 
-      {dayExists && (rdoData.recurring_suggestions || []).length > 0 && (
+      {dayExists && recurringRows.length > 0 && (
         <section className="rounded-xl border border-violet-200 bg-violet-50 p-4 space-y-3" aria-labelledby="recurring-suggestions-title">
-          <div>
-            <h3 id="recurring-suggestions-title" className="text-sm font-bold text-violet-950">Sugestões recorrentes para este dia</h3>
-            <p className="mt-1 text-xs text-violet-800">Ainda não são serviços confirmados. Para cada item, escolha incluir no RDO ou ignorar.</p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 id="recurring-suggestions-title" className="text-sm font-bold text-violet-950">
+                {recurringPending > 0 ? 'Sugestões recorrentes para este dia' : 'Atividades recorrentes deste dia'}
+              </h3>
+              <p className="mt-1 text-xs text-violet-800">
+                {recurringPending > 0
+                  ? 'Ainda não são serviços confirmados. Para cada item, escolha incluir no RDO ou ignorar.'
+                  : `${recurringRows.filter((r) => r.state === 'included').length} na folha, ${recurringRows.filter((r) => r.state !== 'included').length} fora. Você pode rever a escolha a qualquer momento.`}
+                {isLocked && ' Folha finalizada: reabra para alterar.'}
+              </p>
+            </div>
+            {recurringPending === 0 && (
+              <button
+                type="button"
+                onClick={() => setRecurringReviewOpen((v) => !v)}
+                className="rounded-lg border border-violet-300 bg-white px-3 py-1.5 text-xs font-bold text-violet-800 hover:bg-violet-100"
+                aria-expanded={recurringReviewOpen}
+              >
+                {recurringReviewOpen ? 'Fechar' : 'Rever sugestões'}
+              </button>
+            )}
           </div>
+          {(recurringPending > 0 || recurringReviewOpen) && (
           <ul className="space-y-2">
-            {(rdoData.recurring_suggestions || []).map((suggestion, index) => (
+            {recurringRows.map((suggestion, index) => (
               <li key={suggestion.id ?? `${suggestion.activity}-${index}`} className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg border border-violet-200 bg-white p-3">
                 <span className="flex-1 text-xs font-semibold text-slate-800">{suggestion.activity || suggestion.name}</span>
+                {suggestion.state !== 'pending' && (
+                  <span
+                    className={`self-start sm:self-auto rounded px-1.5 py-0.5 text-[10px] font-bold uppercase border ${
+                      suggestion.state === 'included'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-slate-50 text-slate-500 border-slate-200'
+                    }`}
+                  >
+                    {suggestion.state === 'included' ? 'Na folha' : suggestion.state === 'ignored' ? 'Ignorada' : 'Fora da folha'}
+                  </span>
+                )}
                 <div className="flex gap-2">
-                  <button type="button" disabled={isLocked} onClick={() => resolveRecurringSuggestion(suggestion, true)} className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50">Incluir</button>
-                  <button type="button" disabled={isLocked} onClick={() => resolveRecurringSuggestion(suggestion, false)} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Ignorar</button>
+                  {suggestion.state !== 'included' && (
+                    <button type="button" disabled={isLocked} onClick={() => resolveRecurringSuggestion(suggestion, true)} className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50">Incluir</button>
+                  )}
+                  {suggestion.state === 'pending' && (
+                    <button type="button" disabled={isLocked} onClick={() => resolveRecurringSuggestion(suggestion, false)} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Ignorar</button>
+                  )}
+                  {suggestion.state === 'included' && (
+                    <button type="button" disabled={isLocked} onClick={() => resolveRecurringSuggestion(suggestion, false)} className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50">Remover da folha</button>
+                  )}
                 </div>
               </li>
             ))}
           </ul>
+          )}
+          {recurringPending === 0 && !recurringReviewOpen && !isLocked && (
+            <p className="text-[11px] text-violet-700">Para tirar uma linha da folha, use também o × ao lado dela.</p>
+          )}
         </section>
       )}
 
@@ -3153,17 +3265,34 @@ export default function RdoView({ projects, selectedProjectId, currentUser }) {
                         placeholder={idx === 0 && !isLocked ? 'Ex: EXECUÇÃO DE BSTC Ø0,60' : ''}
                         className="flex-1 min-w-0 px-2.5 sm:px-3 py-2 sm:py-1.5 text-[11px] font-semibold text-slate-900 bg-transparent outline-none focus:bg-amber-50/40 uppercase disabled:text-slate-900"
                       />
-                      {String(lineText || '').trim() && (
-                        <span
-                          className={`mr-2 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase print:hidden ${
-                            photoServiceSet.has(normService(lineText))
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-slate-50 text-slate-400 border border-slate-200'
-                          }`}
-                          title={photoServiceSet.has(normService(lineText)) ? 'Veio do título de uma foto do dia (Módulo 1)' : 'Digitada na folha'}
+                      {String(lineText || '').trim() && (() => {
+                        const fromPhoto = photoServiceSet.has(normService(lineText));
+                        const fromRecurring = !fromPhoto && recurringServiceSet.has(normService(lineText));
+                        return (
+                          <span
+                            className={`mr-2 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase print:hidden ${
+                              fromPhoto
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : fromRecurring
+                                ? 'bg-violet-50 text-violet-700 border border-violet-200'
+                                : 'bg-slate-50 text-slate-400 border border-slate-200'
+                            }`}
+                            title={fromPhoto ? 'Veio do título de uma foto do dia (Módulo 1)' : fromRecurring ? 'Atividade recorrente deste dia' : 'Digitada na folha'}
+                          >
+                            {fromPhoto ? 'foto' : fromRecurring ? 'recorrente' : 'digitada'}
+                          </span>
+                        );
+                      })()}
+                      {String(lineText || '').trim() && !isLocked && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveLine(idx)}
+                          className="mr-2 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 print:hidden"
+                          title="Remover esta linha da folha"
+                          aria-label={`Remover linha ${idx + 1}`}
                         >
-                          {photoServiceSet.has(normService(lineText)) ? 'foto' : 'digitada'}
-                        </span>
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       )}
                     </div>
                   </React.Fragment>

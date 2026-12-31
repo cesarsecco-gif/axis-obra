@@ -5446,6 +5446,9 @@ const readRdo = (rdo) => {
   return {
     ...result,
     recurring_suggestions: parseRecurringSuggestions(result.recurring_suggestions),
+    // Atividades recorrentes que valem para o dia e as descartadas: a folha pode rever a escolha depois.
+    recurring_for_day: recurringActivitiesForDate(result.project_id, result.rdo_date),
+    recurring_ignored: parseIdList(rdo.recurring_ignored),
     report_laudos: parseReportLaudos(result.report_laudos),
     report_laudos_text: reportLaudosText(result.report_laudos),
     auto_changes: open && result.status !== 'final' ? parseJsonList(rdo.auto_changes) : [],
@@ -5849,6 +5852,8 @@ function rdoDayView(pid, date) {
     fiscal_notes: '',
     services_developed: JSON.stringify(autoServices),
     recurring_suggestions: recurringActivitiesForDate(pid, date),
+    recurring_for_day: recurringActivitiesForDate(pid, date),
+    recurring_ignored: [],
     photos_count: photos.length,
     available_photos: photos,
     suggested_services: autoServices,
@@ -6319,8 +6324,10 @@ app.post('/api/rdo', authenticate, (req, res) => {
     const fromPhotos = photoServicesFor(pid, rdo_date).filter((sv) => savedLines.has(sv));
     db.prepare('UPDATE rdo_records SET photo_services = ? WHERE project_id = ? AND rdo_date = ?').run(JSON.stringify(fromPhotos), pid, rdo_date);
   }
-  if (Array.isArray(req.body?.recurring_ignored)) {
-    const ignored = new Set([...parseIdList(existing?.recurring_ignored), ...parseIdList(req.body.recurring_ignored)]);
+  if (Array.isArray(req.body?.recurring_ignored) || Array.isArray(req.body?.recurring_unignored)) {
+    const ignored = new Set([...parseIdList(existing?.recurring_ignored), ...parseIdList(req.body?.recurring_ignored)]);
+    // Atividade descartada que voltou para a folha ("Incluir" depois de "Ignorar").
+    parseIdList(req.body?.recurring_unignored).forEach((id) => ignored.delete(id));
     db.prepare('UPDATE rdo_records SET recurring_ignored = ? WHERE project_id = ? AND rdo_date = ?').run(JSON.stringify([...ignored]), pid, rdo_date);
   }
   if (!existing) {
