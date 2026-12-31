@@ -1,6 +1,8 @@
 import { bannerHtml, normalizeBanner, escapeHtml } from '../lib/resourceReports';
 import { afternoonRain, bulletinSummary } from '../lib/rainSummary';
 import React, { useState, useEffect, useMemo } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { REPORT_TYPES, monthlyRows } from '../lib/pluviometryReport';
 import {
   CloudRain,
   Sun,
@@ -29,6 +31,7 @@ import {
 import { apiRequest, can, formatDateBR } from '../api';
 import InmetImportModal from './InmetImportModal';
 import RainStationsModal from './RainStationsModal';
+import PluviometryReportModal from './PluviometryReportModal';
 
 const WEATHER_OPTIONS = [
   { value: 'SOL', label: 'Sol / Tempo Bom', icon: Sun, badge: 'bg-amber-100 text-amber-800 border-amber-300' },
@@ -82,6 +85,452 @@ function getWeekdayShort(dateStr) {
   return WEEKDAYS_PT[dt.getDay()] || '—';
 }
 
+function computeAnalytics(chronologicalRecords, { isMonthlyChart = false, yearFilter = 'ALL' } = {}) {
+  const summary = bulletinSummary(chronologicalRecords);
+  const totalDays = chronologicalRecords.length;
+
+  let chartPoints = [];
+  let totalMm = 0;
+
+  if (isMonthlyChart) {
+    // Group records by Year-Month: YYYY-MM
+    const monthMap = new Map();
+
+    // If a specific year is chosen (e.g. 2026), list all 12 calendar months
+    if (yearFilter !== 'ALL') {
+      const yNum = parseInt(yearFilter, 10);
+      for (let m = 1; m <= 12; m++) {
+        const mKey = `${yNum}-${String(m).padStart(2, '0')}`;
+        const mNameShort = MONTH_NAMES[m - 1].slice(0, 3);
+        monthMap.set(mKey, {
+          key: mKey,
+          periodMm: 0,
+          label: mNameShort,
+          fullLabel: `${MONTH_NAMES[m - 1]}/${yNum}`
+        });
+      }
+    }
+
+    chronologicalRecords.forEach((r) => {
+      const dStr = String(r.record_date || '').slice(0, 10);
+      const mKey = dStr.slice(0, 7);
+      if (!mKey || mKey.length < 7) return;
+
+      if (!monthMap.has(mKey)) {
+        const [y, m] = mKey.split('-').map(Number);
+        const mNameShort = MONTH_NAMES[m - 1] ? MONTH_NAMES[m - 1].slice(0, 3) : mKey;
+        const label = yearFilter === 'ALL' ? `${mNameShort}/${String(y).slice(-2)}` : mNameShort;
+        monthMap.set(mKey, {
+          key: mKey,
+          periodMm: 0,
+          label,
+          fullLabel: `${MONTH_NAMES[m - 1] || mKey} ${y}`
+        });
+      }
+
+      const mObj = monthMap.get(mKey);
+      const mm = Number(r.rainfall_mm) || 0;
+      mObj.periodMm = Number((mObj.periodMm + mm).toFixed(1));
+    });
+
+    const sortedMonths = Array.from(monthMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+    let cum = 0;
+    chartPoints = sortedMonths.map((m) => {
+      cum = Number((cum + m.periodMm).toFixed(1));
+      return {
+        id: m.key,
+        periodMm: m.periodMm,
+        cumulativeMm: cum,
+        xLabel: m.label,
+        fullLabel: m.fullLabel
+      };
+    });
+
+    totalMm = cum;
+  } else {
+    let cum = 0;
+    chartPoints = chronologicalRecords.map((r) => {
+      const daily = Number(r.rainfall_mm) || 0;
+      cum = Number((cum + daily).toFixed(1));
+      return {
+        ...r,
+        id: r.id || r.record_date,
+        periodMm: daily,
+        cumulativeMm: cum,
+        xLabel: formatDateBR(r.record_date).slice(0, 5),
+        fullLabel: formatDateBR(r.record_date)
+      };
+    });
+
+    totalMm = cum;
+  }
+
+  // 1. DISTRIBUIÇÃO DOS BOLETINS POR CLASSE DE CHUVA
+  const classes = [
+    { key: 'NONE', label: 'Sem chuva', range: '0 mm', days: 0, mm: 0 },
+    { key: 'LIGHT', label: 'Chuva fraca', range: '> 0 e < 10 mm', days: 0, mm: 0 },
+    { key: 'MOD', label: 'Chuva moderada', range: '10 a < 30 mm', days: 0, mm: 0 },
+    { key: 'HEAVY', label: 'Chuva forte', range: '≥ 30 mm', days: 0, mm: 0 }
+  ];
+
+  chronologicalRecords.forEach((r) => {
+    const val = Number(r.rainfall_mm) || 0;
+    if (val <= 0) {
+      classes[0].days += 1;
+    } else if (val < 10) {
+      classes[1].days += 1;
+      classes[1].mm = Number((classes[1].mm + val).toFixed(1));
+    } else if (val < 30) {
+      classes[2].days += 1;
+      classes[2].mm = Number((classes[2].mm + val).toFixed(1));
+    } else {
+      classes[3].days += 1;
+      classes[3].mm = Number((classes[3].mm + val).toFixed(1));
+    }
+  });
+
+  const classDistribution = classes.map((c) => ({
+    ...c,
+    pctDays: totalDays > 0 ? Math.round((c.days / totalDays) * 100) : 0,
+    pctMm: totalMm > 0 ? Math.round((c.mm / totalMm) * 100) : 0
+  }));
+
+  // 2. TOP 5 BOLETINS COM MAIS CHUVA
+  const top5RainyDays = [...chronologicalRecords]
+    .filter((r) => Number(r.rainfall_mm) > 0)
+    .sort((a, b) => Number(b.rainfall_mm) - Number(a.rainfall_mm))
+    .slice(0, 5)
+    .map((r, idx) => ({
+      rank: idx + 1,
+      dateFormatted: formatDateBR(r.record_date),
+      project: r.project_code || r.project_name || '—',
+      weekday: getWeekdayShort(r.record_date),
+      mm: Number(r.rainfall_mm) || 0,
+      rainClass: getRainClassLabel(r.rainfall_mm),
+      production: Number(r.production_tons) || 0,
+      hoursLost: Number(r.hours_lost) || 0
+    }));
+
+  // 3. PRECIPITAÇÃO POR SEMANA DO MÊS (Semana 1 a Semana 6)
+  const weeks = [1, 2, 3, 4, 5, 6].map((wNum) => ({
+    label: `Semana ${wNum}`,
+    mm: 0,
+    rainyDays: 0,
+    impracticableDays: 0,
+    production: 0,
+    firstDate: null,
+    lastDate: null
+  }));
+
+  chronologicalRecords.forEach((r) => {
+    const dStr = String(r.record_date || '').slice(0, 10);
+    const [y, m, d] = dStr.split('-').map(Number);
+    if (!y || !m || !d) return;
+    const firstOfMonth = new Date(y, m - 1, 1);
+    const offset = firstOfMonth.getDay(); // 0 (Dom) .. 6 (Sáb)
+    const weekIndex = Math.min(5, Math.floor((d + offset - 1) / 7));
+    const wk = weeks[weekIndex];
+
+    const val = Number(r.rainfall_mm) || 0;
+    wk.mm = Number((wk.mm + val).toFixed(1));
+    if (val > 0) wk.rainyDays += 1;
+    if (
+      val >= 10 ||
+      r.work_impact === 'PARALISACAO_TOTAL' ||
+      r.work_impact === 'IMPACTO_PARCIAL' ||
+      r.afternoon_weather === 'IMPRATICAVEL'
+    ) {
+      wk.impracticableDays += 1;
+    }
+    wk.production = Number((wk.production + (Number(r.production_tons) || 0)).toFixed(1));
+    const shortD = formatDateBR(dStr).slice(0, 5);
+    if (!wk.firstDate) wk.firstDate = shortD;
+    wk.lastDate = shortD;
+  });
+
+  const maxWeekMm = Math.max(1, ...weeks.map((w) => w.mm));
+
+  // 4. PRECIPITAÇÃO POR TURNO (Manhã, Tarde, Noite)
+  let morningTotal = 0;
+  let afternoonTotal = 0;
+  let nightTotal = 0;
+
+  chronologicalRecords.forEach((r) => {
+    const mVal = Number(r.morning_mm) || 0;
+    const nVal = Number(r.night_mm) || 0;
+    const aVal = afternoonRain(r);
+    morningTotal = Number((morningTotal + mVal).toFixed(1));
+    afternoonTotal = Number((afternoonTotal + aVal).toFixed(1));
+    nightTotal = Number((nightTotal + nVal).toFixed(1));
+  });
+
+  const shiftSum = Math.max(0.0001, morningTotal + afternoonTotal + nightTotal);
+  const shifts = [
+    {
+      label: 'Manhã',
+      mm: morningTotal,
+      pct: morningTotal + afternoonTotal + nightTotal > 0 ? Math.round((morningTotal / shiftSum) * 100) : 0
+    },
+    {
+      label: 'Tarde',
+      mm: afternoonTotal,
+      pct: morningTotal + afternoonTotal + nightTotal > 0 ? Math.round((afternoonTotal / shiftSum) * 100) : 0
+    },
+    {
+      label: 'Noite',
+      mm: nightTotal,
+      pct: morningTotal + afternoonTotal + nightTotal > 0 ? Math.round((nightTotal / shiftSum) * 100) : 0
+    }
+  ];
+
+  const totalRainyDays = classes[1].days + classes[2].days + classes[3].days;
+  const totalImpracticableDays = weeks.reduce((acc, w) => acc + w.impracticableDays, 0);
+  const totalProduction = weeks.reduce((acc, w) => acc + w.production, 0);
+  const totalHoursLost = chronologicalRecords.reduce((acc, r) => acc + (Number(r.hours_lost) || 0), 0);
+
+  return {
+    summary,
+    totalDays,
+    totalMm,
+    isMonthlyChart,
+    totalRainyDays,
+    totalImpracticableDays,
+    totalProduction,
+    totalHoursLost,
+    chartPoints,
+    classDistribution,
+    top5RainyDays,
+    weeks,
+    maxWeekMm,
+    shifts
+  };
+}
+
+function renderDualAxisSvgChart(analytics, width = 960, height = 310) {
+  const pts = analytics.chartPoints;
+  if (pts.length === 0) return null;
+  const isMonthly = analytics.isMonthlyChart;
+
+  const padLeft = 56;
+  const padRight = 58;
+  const padTop = 48;
+  const padBottom = 42;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const maxPeriodRaw = Math.max(10, ...pts.map((p) => p.periodMm));
+  const stepAxis = maxPeriodRaw > 200 ? 50 : maxPeriodRaw > 100 ? 25 : 10;
+  const maxPeriodAxis = Math.ceil(maxPeriodRaw / stepAxis) * stepAxis + stepAxis;
+
+  const maxCumRaw = Math.max(50, analytics.totalMm);
+  const cumStepAxis = maxCumRaw > 500 ? 100 : 50;
+  const maxCumAxis = Math.ceil(maxCumRaw / cumStepAxis) * cumStepAxis;
+
+  const n = pts.length;
+  const stepX = plotW / Math.max(1, n);
+  const barWidth = isMonthly
+    ? Math.max(22, Math.min(56, stepX * 0.52))
+    : Math.max(8, Math.min(26, stepX * 0.62));
+
+  const polylinePoints = pts
+    .map((p, idx) => {
+      const cx = padLeft + idx * stepX + stepX / 2;
+      const cy = padTop + plotH - (p.cumulativeMm / maxCumAxis) * plotH;
+      return `${cx.toFixed(1)},${cy.toFixed(1)}`;
+    })
+    .join(' ');
+
+  const leftTicks = [0, 0.2, 0.4, 0.6, 0.8, 1].map((t) => ({
+    val: (maxPeriodAxis * t).toFixed(1).replace('.', ','),
+    y: padTop + plotH - t * plotH
+  }));
+
+  const rightTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
+    val: (maxCumAxis * t).toFixed(1).replace('.', ','),
+    y: padTop + plotH - t * plotH
+  }));
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="w-full h-auto select-none"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <rect width={width} height={height} fill="#ffffff" rx="8" />
+
+      {/* Chart Title & Legend */}
+      <text
+        x={width / 2}
+        y={20}
+        textAnchor="middle"
+        fontSize="14"
+        fontWeight="bold"
+        fill="#334155"
+      >
+        {isMonthly
+          ? 'Precipitação mensal e acumulada (mm)'
+          : 'Precipitação diária e acumulada (mm)'}
+      </text>
+
+      {/* Legend */}
+      <g transform={`translate(${width / 2 - 130}, 29)`}>
+        <rect x="0" y="2" width="22" height="8" fill="#2563eb" rx="1" />
+        <text x="27" y="10" fontSize="11" fill="#475569">
+          {isMonthly ? 'Chuva mensal (mm)' : 'Chuva diária (mm)'}
+        </text>
+        <line x1="145" y1="6" x2="170" y2="6" stroke="#dc2626" strokeWidth="2.5" />
+        <text x="175" y="10" fontSize="11" fill="#475569">
+          Acumulado (mm)
+        </text>
+      </g>
+
+      {/* Horizontal Gridlines & Left Y Axis */}
+      {leftTicks.map((tk, i) => (
+        <g key={i}>
+          <line
+            x1={padLeft}
+            y1={tk.y}
+            x2={width - padRight}
+            y2={tk.y}
+            stroke="#e2e8f0"
+            strokeWidth="1"
+          />
+          <text
+            x={padLeft - 6}
+            y={tk.y + 3.5}
+            textAnchor="end"
+            fontSize="10"
+            fill="#64748b"
+          >
+            {tk.val}
+          </text>
+        </g>
+      ))}
+
+      {/* Right Y Axis Labels */}
+      {rightTicks.map((tk, i) => (
+        <text
+          key={i}
+          x={width - padRight + 6}
+          y={tk.y + 3.5}
+          textAnchor="start"
+          fontSize="10"
+          fill="#64748b"
+        >
+          {tk.val}
+        </text>
+      ))}
+
+      {/* Axis Titles */}
+      <text
+        x={14}
+        y={padTop + plotH / 2}
+        transform={`rotate(-90, 14, ${padTop + plotH / 2})`}
+        textAnchor="middle"
+        fontSize="11"
+        fill="#475569"
+      >
+        {isMonthly ? 'mm/mês' : 'mm/dia'}
+      </text>
+      <text
+        x={width - 10}
+        y={padTop + plotH / 2}
+        transform={`rotate(-90, ${width - 10}, ${padTop + plotH / 2})`}
+        textAnchor="middle"
+        fontSize="11"
+        fill="#475569"
+      >
+        mm acumulado
+      </text>
+
+      {/* Bars (Blue) */}
+      {pts.map((p, idx) => {
+        const cx = padLeft + idx * stepX + stepX / 2;
+        const barH = (p.periodMm / maxPeriodAxis) * plotH;
+        const by = padTop + plotH - barH;
+        const showXLabel = isMonthly || n <= 16 || idx % 2 === 0 || idx === n - 1;
+
+        return (
+          <g key={p.id || idx}>
+            {p.periodMm > 0 && (
+              <>
+                <rect
+                  x={cx - barWidth / 2}
+                  y={by}
+                  width={barWidth}
+                  height={Math.max(2, barH)}
+                  fill="#2563eb"
+                  rx={isMonthly ? 2 : 1}
+                />
+                <text
+                  x={cx}
+                  y={Math.max(padTop + 8, by - 5)}
+                  textAnchor="middle"
+                  fontSize={isMonthly ? '10.5' : '9.5'}
+                  fontWeight="600"
+                  fill="#1e293b"
+                >
+                  {formatNumBR(p.periodMm)}
+                </text>
+              </>
+            )}
+            {showXLabel && (
+              <text
+                x={cx}
+                y={padTop + plotH + 16}
+                textAnchor="middle"
+                fontSize={isMonthly ? '10.5' : '9.5'}
+                fontWeight={isMonthly ? '600' : 'normal'}
+                fill={isMonthly ? '#1e293b' : '#475569'}
+              >
+                {p.xLabel}
+              </text>
+            )}
+          </g>
+        );
+      })}
+
+      {/* Cumulative Line (Red) */}
+      {pts.length > 1 && (
+        <polyline
+          fill="none"
+          stroke="#dc2626"
+          strokeWidth="2.5"
+          points={polylinePoints}
+        />
+      )}
+    </svg>
+  );
+}
+
+// Seções de cada tipo de relatório (ver lib/pluviometryReport.js).
+function sectionsFor(type) {
+  return {
+    chart: type !== 'DIARIO',
+    tables: type === 'COMPLETO' || type === 'RESUMO',
+    monthly: type === 'MENSAL',
+    daily: type === 'COMPLETO' || type === 'DIARIO'
+  };
+}
+
+// Dados de um relatório escolhido no "Gerar relatório": boletins do período, quadros e gráfico.
+function buildReport({ type, range, rows }) {
+  const analytics = computeAnalytics(rows, {
+    isMonthlyChart: type === 'MENSAL' || Boolean(range.monthly),
+    yearFilter: range.year && range.year !== 'ALL' && range.monthly ? range.year : 'ALL'
+  });
+  const chart = rows.length ? renderDualAxisSvgChart(analytics, 960, 310) : null;
+  return {
+    analytics,
+    chronologicalRecords: rows,
+    svgMarkup: chart ? renderToStaticMarkup(chart) : '',
+    periodLabel: range.label,
+    type,
+    typeLabel: (REPORT_TYPES.find((t) => t.value === type) || REPORT_TYPES[0]).label,
+    monthRows: monthlyRows(rows)
+  };
+}
+
 export default function PluviometryView({ projects, treeProjects, selectedProjectId, currentUser, onRefreshDashboard }) {
   const canCreate = can(currentUser, 'PLUVIOMETRY', 'create');
   const canEdit = can(currentUser, 'PLUVIOMETRY', 'edit');
@@ -103,6 +552,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
   const [editingItem, setEditingItem] = useState(null);
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [showStationsModal, setShowStationsModal] = useState(false);
+  const [showReportModal, setShowReportModal] = useState(false);
   const [importNotice, setImportNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -285,433 +735,18 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
     );
   }, [filteredRecords]);
 
-  const analytics = useMemo(() => {
-    const summary = bulletinSummary(chronologicalRecords);
-    const totalDays = chronologicalRecords.length;
-    // Monthly view when "Todos os Meses" is selected and no custom date range is set
-    const isMonthlyChart = monthFilter === 'ALL' && !dateFrom && !dateTo;
+  const analytics = useMemo(
+    () => computeAnalytics(chronologicalRecords, { isMonthlyChart: monthFilter === 'ALL' && !dateFrom && !dateTo, yearFilter }),
+    [chronologicalRecords, monthFilter, dateFrom, dateTo, yearFilter]
+  );
 
-    let chartPoints = [];
-    let totalMm = 0;
-
-    if (isMonthlyChart) {
-      // Group records by Year-Month: YYYY-MM
-      const monthMap = new Map();
-
-      // If a specific year is chosen (e.g. 2026), list all 12 calendar months
-      if (yearFilter !== 'ALL') {
-        const yNum = parseInt(yearFilter, 10);
-        for (let m = 1; m <= 12; m++) {
-          const mKey = `${yNum}-${String(m).padStart(2, '0')}`;
-          const mNameShort = MONTH_NAMES[m - 1].slice(0, 3);
-          monthMap.set(mKey, {
-            key: mKey,
-            periodMm: 0,
-            label: mNameShort,
-            fullLabel: `${MONTH_NAMES[m - 1]}/${yNum}`
-          });
-        }
-      }
-
-      chronologicalRecords.forEach((r) => {
-        const dStr = String(r.record_date || '').slice(0, 10);
-        const mKey = dStr.slice(0, 7);
-        if (!mKey || mKey.length < 7) return;
-
-        if (!monthMap.has(mKey)) {
-          const [y, m] = mKey.split('-').map(Number);
-          const mNameShort = MONTH_NAMES[m - 1] ? MONTH_NAMES[m - 1].slice(0, 3) : mKey;
-          const label = yearFilter === 'ALL' ? `${mNameShort}/${String(y).slice(-2)}` : mNameShort;
-          monthMap.set(mKey, {
-            key: mKey,
-            periodMm: 0,
-            label,
-            fullLabel: `${MONTH_NAMES[m - 1] || mKey} ${y}`
-          });
-        }
-
-        const mObj = monthMap.get(mKey);
-        const mm = Number(r.rainfall_mm) || 0;
-        mObj.periodMm = Number((mObj.periodMm + mm).toFixed(1));
-      });
-
-      const sortedMonths = Array.from(monthMap.values()).sort((a, b) => a.key.localeCompare(b.key));
-      let cum = 0;
-      chartPoints = sortedMonths.map((m) => {
-        cum = Number((cum + m.periodMm).toFixed(1));
-        return {
-          id: m.key,
-          periodMm: m.periodMm,
-          cumulativeMm: cum,
-          xLabel: m.label,
-          fullLabel: m.fullLabel
-        };
-      });
-
-      totalMm = cum;
-    } else {
-      let cum = 0;
-      chartPoints = chronologicalRecords.map((r) => {
-        const daily = Number(r.rainfall_mm) || 0;
-        cum = Number((cum + daily).toFixed(1));
-        return {
-          ...r,
-          id: r.id || r.record_date,
-          periodMm: daily,
-          cumulativeMm: cum,
-          xLabel: formatDateBR(r.record_date).slice(0, 5),
-          fullLabel: formatDateBR(r.record_date)
-        };
-      });
-
-      totalMm = cum;
-    }
-
-    // 1. DISTRIBUIÇÃO DOS BOLETINS POR CLASSE DE CHUVA
-    const classes = [
-      { key: 'NONE', label: 'Sem chuva', range: '0 mm', days: 0, mm: 0 },
-      { key: 'LIGHT', label: 'Chuva fraca', range: '> 0 e < 10 mm', days: 0, mm: 0 },
-      { key: 'MOD', label: 'Chuva moderada', range: '10 a < 30 mm', days: 0, mm: 0 },
-      { key: 'HEAVY', label: 'Chuva forte', range: '≥ 30 mm', days: 0, mm: 0 }
-    ];
-
-    chronologicalRecords.forEach((r) => {
-      const val = Number(r.rainfall_mm) || 0;
-      if (val <= 0) {
-        classes[0].days += 1;
-      } else if (val < 10) {
-        classes[1].days += 1;
-        classes[1].mm = Number((classes[1].mm + val).toFixed(1));
-      } else if (val < 30) {
-        classes[2].days += 1;
-        classes[2].mm = Number((classes[2].mm + val).toFixed(1));
-      } else {
-        classes[3].days += 1;
-        classes[3].mm = Number((classes[3].mm + val).toFixed(1));
-      }
-    });
-
-    const classDistribution = classes.map((c) => ({
-      ...c,
-      pctDays: totalDays > 0 ? Math.round((c.days / totalDays) * 100) : 0,
-      pctMm: totalMm > 0 ? Math.round((c.mm / totalMm) * 100) : 0
-    }));
-
-    // 2. TOP 5 BOLETINS COM MAIS CHUVA
-    const top5RainyDays = [...chronologicalRecords]
-      .filter((r) => Number(r.rainfall_mm) > 0)
-      .sort((a, b) => Number(b.rainfall_mm) - Number(a.rainfall_mm))
-      .slice(0, 5)
-      .map((r, idx) => ({
-        rank: idx + 1,
-        dateFormatted: formatDateBR(r.record_date),
-        project: r.project_code || r.project_name || '—',
-        weekday: getWeekdayShort(r.record_date),
-        mm: Number(r.rainfall_mm) || 0,
-        rainClass: getRainClassLabel(r.rainfall_mm),
-        production: Number(r.production_tons) || 0,
-        hoursLost: Number(r.hours_lost) || 0
-      }));
-
-    // 3. PRECIPITAÇÃO POR SEMANA DO MÊS (Semana 1 a Semana 6)
-    const weeks = [1, 2, 3, 4, 5, 6].map((wNum) => ({
-      label: `Semana ${wNum}`,
-      mm: 0,
-      rainyDays: 0,
-      impracticableDays: 0,
-      production: 0,
-      firstDate: null,
-      lastDate: null
-    }));
-
-    chronologicalRecords.forEach((r) => {
-      const dStr = String(r.record_date || '').slice(0, 10);
-      const [y, m, d] = dStr.split('-').map(Number);
-      if (!y || !m || !d) return;
-      const firstOfMonth = new Date(y, m - 1, 1);
-      const offset = firstOfMonth.getDay(); // 0 (Dom) .. 6 (Sáb)
-      const weekIndex = Math.min(5, Math.floor((d + offset - 1) / 7));
-      const wk = weeks[weekIndex];
-
-      const val = Number(r.rainfall_mm) || 0;
-      wk.mm = Number((wk.mm + val).toFixed(1));
-      if (val > 0) wk.rainyDays += 1;
-      if (
-        val >= 10 ||
-        r.work_impact === 'PARALISACAO_TOTAL' ||
-        r.work_impact === 'IMPACTO_PARCIAL' ||
-        r.afternoon_weather === 'IMPRATICAVEL'
-      ) {
-        wk.impracticableDays += 1;
-      }
-      wk.production = Number((wk.production + (Number(r.production_tons) || 0)).toFixed(1));
-      const shortD = formatDateBR(dStr).slice(0, 5);
-      if (!wk.firstDate) wk.firstDate = shortD;
-      wk.lastDate = shortD;
-    });
-
-    const maxWeekMm = Math.max(1, ...weeks.map((w) => w.mm));
-
-    // 4. PRECIPITAÇÃO POR TURNO (Manhã, Tarde, Noite)
-    let morningTotal = 0;
-    let afternoonTotal = 0;
-    let nightTotal = 0;
-
-    chronologicalRecords.forEach((r) => {
-      const mVal = Number(r.morning_mm) || 0;
-      const nVal = Number(r.night_mm) || 0;
-      const aVal = afternoonRain(r);
-      morningTotal = Number((morningTotal + mVal).toFixed(1));
-      afternoonTotal = Number((afternoonTotal + aVal).toFixed(1));
-      nightTotal = Number((nightTotal + nVal).toFixed(1));
-    });
-
-    const shiftSum = Math.max(0.0001, morningTotal + afternoonTotal + nightTotal);
-    const shifts = [
-      {
-        label: 'Manhã',
-        mm: morningTotal,
-        pct: morningTotal + afternoonTotal + nightTotal > 0 ? Math.round((morningTotal / shiftSum) * 100) : 0
-      },
-      {
-        label: 'Tarde',
-        mm: afternoonTotal,
-        pct: morningTotal + afternoonTotal + nightTotal > 0 ? Math.round((afternoonTotal / shiftSum) * 100) : 0
-      },
-      {
-        label: 'Noite',
-        mm: nightTotal,
-        pct: morningTotal + afternoonTotal + nightTotal > 0 ? Math.round((nightTotal / shiftSum) * 100) : 0
-      }
-    ];
-
-    const totalRainyDays = classes[1].days + classes[2].days + classes[3].days;
-    const totalImpracticableDays = weeks.reduce((acc, w) => acc + w.impracticableDays, 0);
-    const totalProduction = weeks.reduce((acc, w) => acc + w.production, 0);
-    const totalHoursLost = chronologicalRecords.reduce((acc, r) => acc + (Number(r.hours_lost) || 0), 0);
-
-    return {
-      summary,
-      totalDays,
-      totalMm,
-      isMonthlyChart,
-      totalRainyDays,
-      totalImpracticableDays,
-      totalProduction,
-      totalHoursLost,
-      chartPoints,
-      classDistribution,
-      top5RainyDays,
-      weeks,
-      maxWeekMm,
-      shifts
-    };
-  }, [chronologicalRecords, monthFilter, dateFrom, dateTo, yearFilter]);
-
-  // ============================================================================
-  // SVG DUAL-AXIS CHART GENERATOR (Monthly or Daily view with Cumulative Line)
-  // ============================================================================
-  const renderDualAxisSvgChart = (width = 960, height = 310) => {
-    const pts = analytics.chartPoints;
-    if (pts.length === 0) return null;
-    const isMonthly = analytics.isMonthlyChart;
-
-    const padLeft = 56;
-    const padRight = 58;
-    const padTop = 48;
-    const padBottom = 42;
-    const plotW = width - padLeft - padRight;
-    const plotH = height - padTop - padBottom;
-
-    const maxPeriodRaw = Math.max(10, ...pts.map((p) => p.periodMm));
-    const stepAxis = maxPeriodRaw > 200 ? 50 : maxPeriodRaw > 100 ? 25 : 10;
-    const maxPeriodAxis = Math.ceil(maxPeriodRaw / stepAxis) * stepAxis + stepAxis;
-
-    const maxCumRaw = Math.max(50, analytics.totalMm);
-    const cumStepAxis = maxCumRaw > 500 ? 100 : 50;
-    const maxCumAxis = Math.ceil(maxCumRaw / cumStepAxis) * cumStepAxis;
-
-    const n = pts.length;
-    const stepX = plotW / Math.max(1, n);
-    const barWidth = isMonthly
-      ? Math.max(22, Math.min(56, stepX * 0.52))
-      : Math.max(8, Math.min(26, stepX * 0.62));
-
-    const polylinePoints = pts
-      .map((p, idx) => {
-        const cx = padLeft + idx * stepX + stepX / 2;
-        const cy = padTop + plotH - (p.cumulativeMm / maxCumAxis) * plotH;
-        return `${cx.toFixed(1)},${cy.toFixed(1)}`;
-      })
-      .join(' ');
-
-    const leftTicks = [0, 0.2, 0.4, 0.6, 0.8, 1].map((t) => ({
-      val: (maxPeriodAxis * t).toFixed(1).replace('.', ','),
-      y: padTop + plotH - t * plotH
-    }));
-
-    const rightTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
-      val: (maxCumAxis * t).toFixed(1).replace('.', ','),
-      y: padTop + plotH - t * plotH
-    }));
-
-    return (
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="w-full h-auto select-none"
-        xmlns="http://www.w3.org/2000/svg"
-      >
-        <rect width={width} height={height} fill="#ffffff" rx="8" />
-
-        {/* Chart Title & Legend */}
-        <text
-          x={width / 2}
-          y={20}
-          textAnchor="middle"
-          fontSize="14"
-          fontWeight="bold"
-          fill="#334155"
-        >
-          {isMonthly
-            ? 'Precipitação mensal e acumulada (mm)'
-            : 'Precipitação diária e acumulada (mm)'}
-        </text>
-
-        {/* Legend */}
-        <g transform={`translate(${width / 2 - 130}, 29)`}>
-          <rect x="0" y="2" width="22" height="8" fill="#2563eb" rx="1" />
-          <text x="27" y="10" fontSize="11" fill="#475569">
-            {isMonthly ? 'Chuva mensal (mm)' : 'Chuva diária (mm)'}
-          </text>
-          <line x1="145" y1="6" x2="170" y2="6" stroke="#dc2626" strokeWidth="2.5" />
-          <text x="175" y="10" fontSize="11" fill="#475569">
-            Acumulado (mm)
-          </text>
-        </g>
-
-        {/* Horizontal Gridlines & Left Y Axis */}
-        {leftTicks.map((tk, i) => (
-          <g key={i}>
-            <line
-              x1={padLeft}
-              y1={tk.y}
-              x2={width - padRight}
-              y2={tk.y}
-              stroke="#e2e8f0"
-              strokeWidth="1"
-            />
-            <text
-              x={padLeft - 6}
-              y={tk.y + 3.5}
-              textAnchor="end"
-              fontSize="10"
-              fill="#64748b"
-            >
-              {tk.val}
-            </text>
-          </g>
-        ))}
-
-        {/* Right Y Axis Labels */}
-        {rightTicks.map((tk, i) => (
-          <text
-            key={i}
-            x={width - padRight + 6}
-            y={tk.y + 3.5}
-            textAnchor="start"
-            fontSize="10"
-            fill="#64748b"
-          >
-            {tk.val}
-          </text>
-        ))}
-
-        {/* Axis Titles */}
-        <text
-          x={14}
-          y={padTop + plotH / 2}
-          transform={`rotate(-90, 14, ${padTop + plotH / 2})`}
-          textAnchor="middle"
-          fontSize="11"
-          fill="#475569"
-        >
-          {isMonthly ? 'mm/mês' : 'mm/dia'}
-        </text>
-        <text
-          x={width - 10}
-          y={padTop + plotH / 2}
-          transform={`rotate(-90, ${width - 10}, ${padTop + plotH / 2})`}
-          textAnchor="middle"
-          fontSize="11"
-          fill="#475569"
-        >
-          mm acumulado
-        </text>
-
-        {/* Bars (Blue) */}
-        {pts.map((p, idx) => {
-          const cx = padLeft + idx * stepX + stepX / 2;
-          const barH = (p.periodMm / maxPeriodAxis) * plotH;
-          const by = padTop + plotH - barH;
-          const showXLabel = isMonthly || n <= 16 || idx % 2 === 0 || idx === n - 1;
-
-          return (
-            <g key={p.id || idx}>
-              {p.periodMm > 0 && (
-                <>
-                  <rect
-                    x={cx - barWidth / 2}
-                    y={by}
-                    width={barWidth}
-                    height={Math.max(2, barH)}
-                    fill="#2563eb"
-                    rx={isMonthly ? 2 : 1}
-                  />
-                  <text
-                    x={cx}
-                    y={Math.max(padTop + 8, by - 5)}
-                    textAnchor="middle"
-                    fontSize={isMonthly ? '10.5' : '9.5'}
-                    fontWeight="600"
-                    fill="#1e293b"
-                  >
-                    {formatNumBR(p.periodMm)}
-                  </text>
-                </>
-              )}
-              {showXLabel && (
-                <text
-                  x={cx}
-                  y={padTop + plotH + 16}
-                  textAnchor="middle"
-                  fontSize={isMonthly ? '10.5' : '9.5'}
-                  fontWeight={isMonthly ? '600' : 'normal'}
-                  fill={isMonthly ? '#1e293b' : '#475569'}
-                >
-                  {p.xLabel}
-                </text>
-              )}
-            </g>
-          );
-        })}
-
-        {/* Cumulative Line (Red) */}
-        {pts.length > 1 && (
-          <polyline
-            fill="none"
-            stroke="#dc2626"
-            strokeWidth="2.5"
-            points={polylinePoints}
-          />
-        )}
-      </svg>
-    );
-  };
 
   // ============================================================================
   // EXPORT TO PDF (ANALYTICAL REPORT WITH CHART + 4 TABLES + DAILY LOG)
   // ============================================================================
-  const handleExportPDF = () => {
+  const handleExportPDF = (report) => {
+    const { analytics, chronologicalRecords, svgMarkup, periodLabel, type, typeLabel, monthRows } = buildReport(report);
+    const show = sectionsFor(type);
     const printWin = window.open('', '_blank', 'width=1120,height=860');
     if (!printWin) {
       alert('Permita pop-ups no navegador para gerar o PDF Pluviométrico.');
@@ -727,14 +762,12 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
     const banner = normalizeBanner(customBanner?.use_default === false ? customBanner : null, reportSettings || {});
     const bannerMarkup = bannerHtml(banner, window.location.origin) ||
       'AXIS OBRA ENGENHARIA E CONSTRUÇÕES LTDA<br/>BOLETIM TÉCNICO DE CONTROLE PLUVIOMÉTRICO E CLIMÁTICO';
-    const subheaderLine =
+    const subheaderLine = `${
       reportSettings?.subheader_text ||
-      `OBRA: ${(activeProj?.name || 'CONSOLIDADO').toUpperCase()} | LOCAL: ${(activeProj?.city || 'OBRA').toUpperCase()}/${activeProj?.state || 'SP'} | TOTAL ACUMULADO: ${formatNumBR(analytics.totalMm)} mm`;
+      `OBRA: ${(activeProj?.name || 'CONSOLIDADO').toUpperCase()} | LOCAL: ${(activeProj?.city || 'OBRA').toUpperCase()}/${activeProj?.state || 'SP'}`
+    } | PERÍODO: ${periodLabel} | TOTAL ACUMULADO: ${formatNumBR(analytics.totalMm)} mm`;
     const footerText = reportSettings?.footer_text || 'Contrato n. CO141/2026 - DT';
 
-    // Capture the rendered SVG chart string
-    const svgContainer = document.getElementById('pluv-dual-chart-container');
-    const svgMarkup = svgContainer ? svgContainer.innerHTML : '';
 
     const classRowsHtml = analytics.classDistribution
       .map(
@@ -816,7 +849,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
       <html lang="pt-BR">
         <head>
           <meta charset="utf-8" />
-          <title>Relatório Pluviométrico — AXIS OBRA</title>
+          <title>Relatório Pluviométrico ${escapeHtml(periodLabel)} — AXIS OBRA</title>
           <style>
             @page { size: A4 portrait; margin: 10mm; }
             * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
@@ -836,9 +869,11 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
             tr.total-row td { font-weight: bold; background: #f1f5f9; }
             .footer { margin-top: 8px; padding-top: 4px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 10px; }
             .daily-log { margin-top: 8px; }
+            .monthly { margin-top: 10px; }
             @media print {
               .toolbar { display: none !important; }
               .daily-log { page-break-before: always; break-before: page; margin-top: 0; }
+              .daily-log.first { page-break-before: auto; break-before: auto; }
               .daily-log thead { display: table-header-group; }
               .daily-log tr, .footer { break-inside: avoid; }
               .daily-log td { overflow-wrap: anywhere; }
@@ -847,17 +882,20 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
         </head>
         <body>
           <div class="toolbar">
-            <span><strong>AXIS OBRA — Relatório Analítico de Pluviometria</strong></span>
+            <span><strong>AXIS OBRA — ${escapeHtml(typeLabel)} de Pluviometria (${escapeHtml(periodLabel)})</strong></span>
             <button onclick="window.print()">🖨️ Salvar em PDF / Imprimir</button>
           </div>
           <div class="sheet">
             <div class="banner">${bannerMarkup}</div>
             <div class="subheader">${subheaderLine.replace(/</g, '&lt;')}</div>
 
+            ${show.chart ? `
             <div class="chart-box">
               ${svgMarkup}
             </div>
 
+            ` : ''}
+            ${show.tables ? `
             <div class="tables-grid">
               <div>
                 <table>
@@ -953,8 +991,50 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                 </p>
               </div>
             </div>
+            ` : ''}
 
-            <table class="daily-log">
+            ${show.monthly ? `
+            <table class="monthly">
+              <thead>
+                <tr><th colspan="8" class="section-title">RESUMO POR MÊS (${escapeHtml(periodLabel)})</th></tr>
+                <tr>
+                  <th class="col-hdr">Mês</th>
+                  <th class="col-hdr">Boletins</th>
+                  <th class="col-hdr">Dias com chuva</th>
+                  <th class="col-hdr">Total (mm)</th>
+                  <th class="col-hdr">Maior chuva (mm)</th>
+                  <th class="col-hdr">Data da maior</th>
+                  <th class="col-hdr">Dias impraticáveis</th>
+                  <th class="col-hdr">Horas paradas</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${monthRows.map((m) => `
+                <tr>
+                  <td style="text-align:left;">${m.label}</td>
+                  <td>${m.bulletins}</td>
+                  <td>${m.rainyDays}</td>
+                  <td><strong>${formatNumBR(m.mm)}</strong></td>
+                  <td>${formatNumBR(m.maxMm)}</td>
+                  <td>${m.maxDate ? formatDateBR(m.maxDate) : '—'}</td>
+                  <td>${m.impracticable}</td>
+                  <td>${formatNumBR(m.hoursLost)}h</td>
+                </tr>`).join('')}
+                <tr class="total-row">
+                  <td style="text-align:left;">Total</td>
+                  <td>${analytics.totalDays}</td>
+                  <td>${analytics.totalRainyDays}</td>
+                  <td>${formatNumBR(analytics.totalMm)}</td>
+                  <td>${formatNumBR(Math.max(0, ...monthRows.map((m) => m.maxMm)))}</td>
+                  <td></td>
+                  <td>${monthRows.reduce((acc, m) => acc + m.impracticable, 0)}</td>
+                  <td>${formatNumBR(analytics.totalHoursLost)}h</td>
+                </tr>
+              </tbody>
+            </table>` : ''}
+
+            ${show.daily ? `
+            <table class="daily-log${show.chart || show.tables || show.monthly ? '' : ' first'}">
               <thead>
                 <tr><th colspan="9" class="section-title">REGISTROS DIÁRIOS DETALHADOS DO PERÍODO (${analytics.summary})</th></tr>
                 <tr>
@@ -973,6 +1053,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
                 ${dailyLogRowsHtml}
               </tbody>
             </table>
+            ` : ''}
 
             <div class="footer">
               <span>AXIS OBRA • Controle Meteorológico</span>
@@ -991,7 +1072,9 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
   // ============================================================================
   // EXPORT TO EXCEL (.XLS WITH THE 4 ANALYTICAL TABLES + FULL DAILY LOG)
   // ============================================================================
-  const handleExportExcel = () => {
+  const handleExportExcel = (report) => {
+    const { analytics, chronologicalRecords, periodLabel, type, typeLabel, monthRows } = buildReport(report);
+    const show = sectionsFor(type);
     const classRows = analytics.classDistribution
       .map(
         (c) => `
@@ -1069,8 +1152,10 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
       <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
         <head><meta charset="UTF-8" /></head>
         <body style="font-family:Arial, sans-serif; font-size:12px;">
-          <h3>RELATÓRIO ANALÍTICO DE PLUVIOMETRIA — AXIS OBRA</h3>
+          <h3>${escapeHtml(typeLabel).toUpperCase()} DE PLUVIOMETRIA — AXIS OBRA</h3>
+          <p><strong>Período:</strong> ${escapeHtml(periodLabel)} — ${analytics.summary} — ${formatNumBR(analytics.totalMm)} mm</p>
 
+          ${show.tables ? `
           <table border="1" style="border-collapse:collapse; margin-bottom:16px;">
             <tr style="background:#1e3a5f; color:#fff; font-weight:bold;"><td colspan="6">DISTRIBUIÇÃO DOS BOLETINS POR CLASSE DE CHUVA</td></tr>
             <tr style="background:#dbeafe; font-weight:bold;">
@@ -1108,7 +1193,26 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
             </tr>
             ${shiftRows}
           </table>
-
+          ` : ''}
+          ${show.monthly ? `
+          <table border="1" style="border-collapse:collapse; margin-bottom:16px;">
+            <tr style="background:#1e3a5f; color:#fff; font-weight:bold;"><td colspan="8">RESUMO POR MÊS</td></tr>
+            <tr style="background:#dbeafe; font-weight:bold;">
+              <th>Mês</th><th>Boletins</th><th>Dias com chuva</th><th>Total (mm)</th><th>Maior chuva (mm)</th><th>Data da maior</th><th>Dias impraticáveis</th><th>Horas paradas</th>
+            </tr>
+            ${monthRows.map((m) => `
+            <tr>
+              <td>${m.label}</td><td style="text-align:center;">${m.bulletins}</td><td style="text-align:center;">${m.rainyDays}</td>
+              <td style="text-align:right; font-weight:bold;">${formatNumBR(m.mm)}</td><td style="text-align:right;">${formatNumBR(m.maxMm)}</td>
+              <td style="text-align:center;">${m.maxDate ? formatDateBR(m.maxDate) : ''}</td><td style="text-align:center;">${m.impracticable}</td><td style="text-align:right;">${formatNumBR(m.hoursLost)}</td>
+            </tr>`).join('')}
+            <tr style="font-weight:bold; background:#f1f5f9;">
+              <td>Total</td><td style="text-align:center;">${analytics.totalDays}</td><td style="text-align:center;">${analytics.totalRainyDays}</td>
+              <td style="text-align:right;">${formatNumBR(analytics.totalMm)}</td><td></td><td></td>
+              <td style="text-align:center;">${monthRows.reduce((acc, m) => acc + m.impracticable, 0)}</td><td style="text-align:right;">${formatNumBR(analytics.totalHoursLost)}</td>
+            </tr>
+          </table>` : ''}
+          ${show.daily ? `
           <table border="1" style="border-collapse:collapse;">
             <tr style="background:#0f172a; color:#fff; font-weight:bold;"><td colspan="12">HISTÓRICO DIÁRIO DE PLUVIOMETRIA (${analytics.summary})</td></tr>
             <tr style="background:#dbeafe; font-weight:bold;">
@@ -1116,6 +1220,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
             </tr>
             ${dailyRows}
           </table>
+          ` : ''}
         </body>
       </html>
     `;
@@ -1126,7 +1231,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `Relatorio_Pluviometrico_Axis_Obra_${new Date().toISOString().slice(0, 10)}.xls`;
+    link.download = `Relatorio_Pluviometrico_${periodLabel.replace(/[^0-9A-Za-zÀ-ú]+/g, '_')}.xls`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1185,20 +1290,11 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
 
           <button
             type="button"
-            onClick={handleExportExcel}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs shadow-sm transition"
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            Exportar Excel (.xls)
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExportPDF}
+            onClick={() => setShowReportModal(true)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-400 font-semibold text-xs shadow-sm transition"
           >
             <Printer className="w-4 h-4" />
-            Relatório PDF
+            Gerar relatório (PDF / Excel)
           </button>
 
           {canCreate && (
@@ -1319,7 +1415,7 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
           </div>
         ) : (
           <div id="pluv-dual-chart-container" className="w-full overflow-x-auto">
-            {renderDualAxisSvgChart(960, 310)}
+            {renderDualAxisSvgChart(analytics, 960, 310)}
           </div>
         )}
       </div>
@@ -1690,6 +1786,21 @@ export default function PluviometryView({ projects, treeProjects, selectedProjec
           canManageStations={canImportInmet}
           onClose={() => setShowCsvModal(false)}
           onImported={handleImported}
+        />
+      )}
+
+      {/* Gerar relatório: tipo, período e intervalo de datas */}
+      {showReportModal && (
+        <PluviometryReportModal
+          records={records}
+          years={availableYears}
+          screen={{ year: yearFilter, month: monthFilter, from: dateFrom, to: dateTo }}
+          onClose={() => setShowReportModal(false)}
+          onGenerate={(report, format) => {
+            if (format === 'pdf') handleExportPDF(report);
+            else handleExportExcel(report);
+            setShowReportModal(false);
+          }}
         />
       )}
 
